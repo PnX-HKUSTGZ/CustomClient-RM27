@@ -22,8 +22,8 @@ public partial class HelpPanel : TerminalPanel
             "展开 / 收起战术地图",
             "仅地图激活时：进攻 / 防守 / 警戒",
             "远程兑换：弹量 / 血量 / 支援 / 能量",
-            "能量机关（本地演示）",
-            "部署（本地演示）",
+            "能量机关面板（实时模式下发送激活请求）",
+            "部署面板（RM2027 实时模式已移除）",
             "显示帮助，松开后关闭",
             "关闭当前面板",
             "地图内撤回最近标记（仅本地显示）",
@@ -40,6 +40,6 @@ public partial class HelpPanel : TerminalPanel
             desc.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         }
 
-        TextAt(Body, "验证版：F5 重置演示   /   F6 暂停计时   /   F8 查看结算", new Rect2(24f, 438f, 1012f, 24f), 17, UiKit.Muted);
+        TextAt(Body, "扩展快捷键：F8 查看比赛结算   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 438f, 1012f, 24f), 17, UiKit.Muted);
     }
 }

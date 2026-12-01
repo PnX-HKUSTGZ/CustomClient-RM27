@@ -15,3 +15,35 @@ public sealed record BaseHealthUpdatedEvent(
 public sealed record CreditsUpdatedEvent(int Credits) : IDomainEvent;
 
 public sealed record DemoStateResetEvent() : IDomainEvent;
+
+public sealed record MatchStageUpdatedEvent(
+    int CurrentRound,
+    int TotalRounds,
+    int CurrentStage,
+    int StageElapsedSeconds,
+    bool IsPaused,
+    int GameResult,
+    int EndReason) : IDomainEvent;
+
+public sealed record LogisticsUpdatedEvent(
+    int RemainingEconomy,
+    ulong TotalEconomyObtained,
+    int TechLevel,
+    int EncryptionLevel) : IDomainEvent;
+
+public sealed record SpecialMechanismUpdatedEvent(
+    int[] MechanismIds,
+    int[] MechanismTimeSeconds) : IDomainEvent;
+
+public sealed record RuneStatusUpdatedEvent(
+    int RuneStatus,
+    int ActivatedArms,
+    float AverageRings) : IDomainEvent;
+
+public sealed record TeamCombatStatsUpdatedEvent(
+    TeamSide Side,
+    int BaseStatus,
+    int BaseControlState,
+    int OutpostControlState,
+    int TotalDamage,
+    int TotalControlPoints) : IDomainEvent;

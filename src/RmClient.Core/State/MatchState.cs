@@ -23,6 +23,13 @@ public sealed class RobotState
     public float ChassisEnergy { get; set; } = 75f;
     public float ExpRatio { get; set; } = 0.65f;
     public NormalizedPoint MapPosition { get; set; } = NormalizedPoint.Zero;
+    public float YawDegrees { get; set; }
+    public float BufferEnergyLimit { get; set; } = 60f;
+    public float ChassisEnergyLimit { get; set; } = 100f;
+    public float HeatCooldownRate { get; set; }
+    public int CurrentExperience { get; set; }
+    public int ExperienceForUpgrade { get; set; }
+    public int TotalProjectilesFired { get; set; }
     public bool Online { get; set; } = true;
 }
 
@@ -33,6 +40,11 @@ public sealed class TeamState
     public int BaseHealth { get; set; } = 5000;
     public int BaseMaxHealth { get; set; } = 5000;
     public int OutpostHealth { get; set; } = 1500;
+    public int BaseStatus { get; set; }
+    public int BaseControlState { get; set; }
+    public int OutpostControlState { get; set; }
+    public int TotalDamage { get; set; }
+    public int TotalControlPoints { get; set; }
     public int Score { get; set; }
     public List<RobotState> Robots { get; } = new();
 
@@ -76,16 +88,39 @@ public sealed class MatchState
 {
     public int RemainingSeconds { get; set; } = DemoScenario.DurationSeconds;
     public int RoundIndex { get; set; } = 1;
+    public int TotalRounds { get; set; } = 1;
+    public int CurrentStage { get; set; } = 4;
+    public int StageElapsedSeconds { get; set; }
+    public bool MatchPaused { get; set; }
+    public int GameResult { get; set; } = 255;
+    public int EndReason { get; set; }
     public int Credits { get; set; } = 650;
+    public ulong TotalEconomyObtained { get; set; }
+    public int TechLevel { get; set; }
+    public int EncryptionLevel { get; set; }
+    public bool IsOutOfCombat { get; set; } = true;
+    public int OutOfCombatCountdown { get; set; }
+    public bool CanRemoteHeal { get; set; }
+    public bool CanRemoteAmmo { get; set; }
+    public bool IsPendingRespawn { get; set; }
+    public int RespawnProgress { get; set; }
+    public int RespawnTotal { get; set; }
+    public bool CanFreeRespawn { get; set; }
+    public int RespawnGoldCost { get; set; }
+    public bool CanPayRespawn { get; set; }
+    public RobotInjurySummary InjuryStat { get; set; } = RobotInjurySummary.Empty;
+    public bool HasInjuryStat { get; set; }
     public TeamState Red { get; set; } = new() { Side = TeamSide.Red, Title = "红方" };
     public TeamState Blue { get; set; } = new() { Side = TeamSide.Blue, Title = "蓝方" };
     public TeamSide ActiveTeam { get; set; } = TeamSide.Red;
     public int ActiveRobotId { get; set; } = 3;
     public Dictionary<string, bool> Modules { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, bool> StaleTopics { get; } = new(StringComparer.Ordinal);
     public List<string> Events { get; } = new();
     public string RobotMessage { get; set; } = "等待本地演示指令";
     public string ConnectionLabel { get; set; } = "演示数据 · 未连接";
     public bool IsConnected { get; set; }
+    public bool IsLiveMode { get; set; }
     public string VideoLabel { get; set; } = "图传 · 未启用";
 
     public TeamState GetTeam(TeamSide side) => side == TeamSide.Red ? Red : Blue;

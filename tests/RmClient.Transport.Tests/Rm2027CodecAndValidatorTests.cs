@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+using Google.Protobuf;
+using RmClient.Core.Commands;
+using RmClient.Core.State;
+using RmClient.Transport.Protocol.Rm2027;
+using RmClientDown;
+using RmClientUp;
+using Xunit;
+
+namespace RmClient.Transport.Tests;
+
+public sealed class Rm2027CodecAndValidatorTests
+{
+    [Fact]
+    public void All32ProtocolMessagesRoundTripThroughCodec()
+    {
+        IMessage[] uplinks =
+        {
+            new KeyboardMouseControl { MouseX = 10, MouseY = -5, MouseZ = 1, LeftButtonDown = true, KeyboardValue = 0x1234 },
+            new CustomControl { Data = ByteString.CopyFrom(new byte[60]) },
+            new MapClickCmd { IsSendAll = 0, RobotId = ByteString.CopyFrom(new byte[] { 3, 0, 0, 0, 0, 0, 0 }), Mode = 1, Type = 1, MapX = 10f, MapY = 5f },
+            new AssemblyCommand { Operation = 1, Difficulty = 3 },
+            new RobotPerformanceSelectionCommand { Shooter = 2, Chassis = 1, SentryControl = 1 },
+            new CommonCommand { CmdType = 1, Param = 20 },
+            new RuneActivateCommand { Activate = 1 },
+            new DartCommand { TargetId = 2, Open = true, LaunchConfirm = true },
+            new SentryCtrlCommand { CommandId = 5 },
+        };
+
+        Assert.Equal(9, Rm2027Topics.UplinkTopics.Count);
+        foreach (var msg in uplinks)
+        {
+            Assert.True(Rm2027Codec.TryEncodeUplink(msg, out var topic, out var payload, out var error), error);
+            Assert.Contains(topic, Rm2027Topics.UplinkTopics);
+            Assert.NotEmpty(payload);
+        }
+
+        var downlinks = new (string Topic, IMessage Message)[]
+        {
+            (Rm2027Topics.GameStatus, new GameStatus { CurrentRound = 1, TotalRounds = 3, RedScore = 10, BlueScore = 20, CurrentStage = 4, StageCountdownSec = 300 }),
+            (Rm2027Topics.GlobalUnitStatus, new GlobalUnitStatus { BaseHealth = 5000, OutpostRHealth = 1500, RobotHealth = { 350, 225, 225, 400, 350, 225, 225, 400 } }),
+            (Rm2027Topics.GlobalLogisticsStatus, new GlobalLogisticsStatus { RemainingEconomy = 500, TotalEconomyObtained = 1200, TechLevel = 2, EncryptionLevel = 1 }),
+            (Rm2027Topics.GlobalSpecialMechanism, new GlobalSpecialMechanism { MechanismId = { 1, 3 }, MechanismTimeSec = { 12, -8 } }),
+            (Rm2027Topics.Event, new Event { EventId = 5, Param = "2" }),
+            (Rm2027Topics.RobotInjuryStat, new RobotInjuryStat { TotalDamage = 120, SmallProjectileDamage = 80, KillerId = 103 }),
+            (Rm2027Topics.RobotRespawnStatus, new RobotRespawnStatus { IsPendingRespawn = true, CurrentRespawnProgress = 3, TotalRespawnProgress = 10 }),
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { ConnectionState = 1, RobotId = 3, Level = 2, MaxHealth = 250, MaxHeat = 240, MaxPower = 80 }),
+            (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHealth = 200, CurrentHeat = 55.5f, RemainingAmmo = 180, IsOutOfCombat = true }),
+            (Rm2027Topics.RobotModuleStatus, new RobotModuleStatus { PowerManager = 1, Rfid = 1, SmallShooter = 1, Uwb = 1, MainController = 1 }),
+            (Rm2027Topics.RobotPosition, new RobotPosition { X = 14.0f, Y = 7.5f, Yaw = 90.0f, RobotId = 3 }),
+            (Rm2027Topics.Buff, new Buff { RobotId = 3, BuffType = 2, BuffLevel = 50, BuffMaxTime = 30, BuffLeftTime = 15 }),
+            (Rm2027Topics.PenaltyInfo, new PenaltyInfo { PenaltyType = 1, PenaltyEffectSec = 5, TotalPenaltyNum = 1 }),
+            (Rm2027Topics.RobotPathPlanInfo, new RobotPathPlanInfo { Intention = 1, StartPosX = 10, StartPosY = 20, OffsetX = { 1, -1 }, OffsetY = { 2, 3 }, SenderId = 7 }),
+            (Rm2027Topics.MapClickInfo, new MapClickInfo { IsSendAll = 1, RobotId = ByteString.CopyFrom(new byte[7]), Mode = 2, Type = 1, MapX = 7f, MapY = 8f }),
+            (Rm2027Topics.RadarInfoToClient, BuildNestedRadar()),
+            (Rm2027Topics.CustomByteBlock, new CustomByteBlock { Data = ByteString.CopyFrom(new byte[] { 1, 2, 3 }) }),
+            (Rm2027Topics.TechCoreMotionStateSync, new TechCoreMotionStateSync { MaximumDifficultyLevel = 4, RemainTimeAll = 60, RemainTimeStep = 10 }),
+            (Rm2027Topics.RobotPerformanceSelectionSync, new RobotPerformanceSelectionSync { Shooter = 1, Chassis = 2, SentryControl = 0 }),
+            (Rm2027Topics.RuneStatusSync, new RuneStatusSync { RuneStatus = 1, ActivatedArms = 3, AverageRings = 7.5f }),
+            (Rm2027Topics.SentryStatusSync, new SentryStatusSync { PostureId = 2, IsWeakened = false, IsPowered = true }),
+            (Rm2027Topics.DartSelectTargetStatusSync, new DartSelectTargetStatusSync { TargetId = 1, Open = 1 }),
+            (Rm2027Topics.SentryCtrlResult, new SentryCtrlResult { CommandId = 5, ResultCode = 0 }),
+        };
+
+        Assert.Equal(23, Rm2027Topics.DownlinkTopics.Count);
+        Assert.Equal(23, downlinks.Length);
+        foreach (var (topic, msg) in downlinks)
+        {
+            var bytes = msg.ToByteArray();
+            Assert.True(Rm2027Codec.TryDecodeDownlink(topic, bytes, RadarWireFormat.NestedMessage, out var decoded, out var error), error);
+            Assert.NotNull(decoded);
+            Assert.Equal(msg.GetType(), decoded!.GetType());
+        }
+    }
+
+    [Fact]
+    public void RadarDecodesBothNestedAndFlatPackedWireFormats()
+    {
+        var nested = BuildNestedRadar();
+        Assert.True(Rm2027Codec.TryDecodeDownlink(
+            Rm2027Topics.RadarInfoToClient,
+            nested.ToByteArray(),
+            RadarWireFormat.NestedMessage,
+            out var decodedNested,
+            out _));
+        var nestedResult = Assert.IsType<RadarInfoToClient>(decodedNested);
+        Assert.Equal(8, nestedResult.RadarSingleRobotInfo.Count);
+        Assert.Equal(1400u, nestedResult.RadarSingleRobotInfo[0].TargetPosX);
+
+        var flat = new RmRadarFlat.RadarInfoToClient();
+        for (uint i = 0; i < 8; i++)
+        {
+            flat.RadarSingleRobotInfo.Add(1000u + i * 100u);
+            flat.RadarSingleRobotInfo.Add(500u + i * 50u);
+            flat.RadarSingleRobotInfo.Add(i % 2);
+        }
+
+        Assert.True(Rm2027Codec.TryDecodeDownlink(
+            Rm2027Topics.RadarInfoToClient,
+            flat.ToByteArray(),
+            RadarWireFormat.FlatPackedUint32,
+            out var decodedFlat,
+            out var error), error);
+        var flatResult = Assert.IsType<RadarInfoToClient>(decodedFlat);
+        Assert.Equal(8, flatResult.RadarSingleRobotInfo.Count);
+        Assert.Equal(1000u, flatResult.RadarSingleRobotInfo[0].TargetPosX);
+        Assert.Equal(850u, flatResult.RadarSingleRobotInfo[7].TargetPosY);
+        Assert.Equal(1u, flatResult.RadarSingleRobotInfo[7].IsHighLight);
+    }
+
+    [Fact]
+    public void MalformedPayloadReturnsFalseWithoutThrowing()
+    {
+        var corrupted = new byte[] { 0xFF, 0xFF, 0xFF, 0x01 };
+        Assert.False(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.GameStatus, corrupted, RadarWireFormat.NestedMessage, out var msg, out var error));
+        Assert.Null(msg);
+        Assert.NotEmpty(error);
+
+        Assert.False(Rm2027Codec.TryDecodeDownlink("UnknownTopic", Array.Empty<byte>(), RadarWireFormat.NestedMessage, out _, out _));
+    }
+
+    [Fact]
+    public void ValidatorEnforcesRm2027ProtocolConstraintsAndBoundaries()
+    {
+        // CustomControl: 60B allowed, 61B rejected.
+        Assert.True(Rm2027Validator.Validate(new CustomControl { Data = ByteString.CopyFrom(new byte[60]) }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new CustomControl { Data = ByteString.CopyFrom(new byte[61]) }).IsValid);
+
+        // CustomByteBlock: 300B allowed, 301B rejected.
+        Assert.True(Rm2027Validator.Validate(new CustomByteBlock { Data = ByteString.CopyFrom(new byte[300]) }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new CustomByteBlock { Data = ByteString.CopyFrom(new byte[301]) }).IsValid);
+
+        // MapClickCmd: robot_id exactly 7 bytes.
+        Assert.True(Rm2027Validator.Validate(new MapClickCmd { RobotId = ByteString.CopyFrom(new byte[7]) }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new MapClickCmd { RobotId = ByteString.CopyFrom(new byte[6]) }).IsValid);
+
+        // KeyboardMouseControl: bit 0..15 only.
+        Assert.True(Rm2027Validator.Validate(new KeyboardMouseControl { KeyboardValue = 0xFFFF }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new KeyboardMouseControl { KeyboardValue = 0x10000 }).IsValid);
+
+        // CommonCommand: 17mm must be multiple of 10.
+        Assert.True(Rm2027Validator.Validate(new CommonCommand { CmdType = 1, Param = 20 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new CommonCommand { CmdType = 1, Param = 15 }).IsValid);
+
+        // SentryCtrlCommand: 2 is skipped.
+        Assert.True(Rm2027Validator.Validate(new SentryCtrlCommand { CommandId = 1 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new SentryCtrlCommand { CommandId = 2 }).IsValid);
+        Assert.True(Rm2027Validator.Validate(new SentryCtrlCommand { CommandId = 3 }).IsValid);
+
+        // GlobalUnitStatus: empty or 8 robot_health elements.
+        var badUnit = new GlobalUnitStatus();
+        badUnit.RobotHealth.Add(100);
+        Assert.False(Rm2027Validator.Validate(badUnit).IsValid);
+
+        // UplinkBuilder rejects RM2027-removed exchanges.
+        Assert.False(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.AirSupport, out _, out _));
+        Assert.False(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.Energy, out _, out _));
+        Assert.True(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.Ammo, out var ammoCmd, out _));
+        Assert.Equal(5u, ammoCmd.CmdType);
+    }
+
+    private static RadarInfoToClient BuildNestedRadar()
+    {
+        var msg = new RadarInfoToClient();
+        for (uint i = 0; i < 8; i++)
+        {
+            msg.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
+            {
+                TargetPosX = 1400u + i * 50u,
+                TargetPosY = 750u + i * 20u,
+                IsHighLight = i % 2,
+            });
+        }
+        return msg;
+    }
+}

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Godot;
 using RmClient.Core.Settings;
@@ -181,12 +182,39 @@ public partial class VideoLink : Node
         }
     }
 
+    public override void _ExitTree()
+    {
+        RequestNativeStop();
+    }
+
     public override void _Notification(int what)
     {
-        if (what == NotificationPredelete && _session is not null)
+        if (what == NotificationPredelete)
         {
-            _session.Call("request_stop");
+            RequestNativeStop();
         }
+    }
+
+    private void RequestNativeStop()
+    {
+        if (_session is null || !IsInstanceValid(_session))
+        {
+            return;
+        }
+        if (!_running && _stoppingSince < 0)
+        {
+            return;
+        }
+        foreach (var surface in _surfaces)
+        {
+            if (IsInstanceValid(surface))
+            {
+                surface.Call("clear");
+            }
+        }
+        _session.Call("request_stop");
+        _running = false;
+        _stoppingSince = -1;
     }
 
     private void Poll()
@@ -339,7 +367,7 @@ public partial class VideoLink : Node
             error = "来源地址须为数字 IPv4";
             return new GodotDict();
         }
-        if (Array.IndexOf(UserSettingsData.ValidVideoDecoders, decoder) < 0 && decoder != "vaapi")
+        if (Array.IndexOf(UserSettingsData.ValidVideoDecoders, decoder) < 0)
         {
             error = $"未知解码器 {decoder}";
             return new GodotDict();
@@ -486,27 +514,32 @@ public partial class VideoLink : Node
         };
 
         var tempPath = ParameterCachePath + ".tmp";
-        using var file = FileAccess.Open(tempPath, FileAccess.ModeFlags.Write);
-        if (file is null)
+        using (var file = FileAccess.Open(tempPath, FileAccess.ModeFlags.Write))
         {
-            _parameterNote = $"视频参数未保存：{FileAccess.GetOpenError()}";
-            return;
+            if (file is null)
+            {
+                _parameterNote = $"视频参数未保存：{FileAccess.GetOpenError()}";
+                return;
+            }
+            file.StoreString(JsonSerializer.Serialize(record));
         }
-        file.StoreString(JsonSerializer.Serialize(record));
-        file.Close();
 
-        var err = DirAccess.RenameAbsolute(
-            ProjectSettings.GlobalizePath(tempPath),
-            ProjectSettings.GlobalizePath(ParameterCachePath));
-        _parameterNote = err == Error.Ok ? string.Empty : $"视频参数未保存：{err}";
+        var src = ProjectSettings.GlobalizePath(tempPath);
+        var dst = ProjectSettings.GlobalizePath(ParameterCachePath);
+        try
+        {
+            System.IO.File.Move(src, dst, overwrite: true);
+            _parameterNote = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _parameterNote = $"视频参数未保存：{ex.Message}";
+        }
     }
 
     private static string ComputeSha256Hex(byte[] bytes)
     {
-        var context = new HashingContext();
-        context.Start(HashingContext.HashType.Sha256);
-        context.Update(bytes);
-        return context.Finish().HexEncode();
+        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }
 
     private static bool GetBool(GodotDict dict, string key, bool fallback = false)

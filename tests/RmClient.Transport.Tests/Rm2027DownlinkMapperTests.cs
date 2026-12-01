@@ -1,0 +1,218 @@
+using Google.Protobuf;
+using RmClient.Core.Events.Match;
+using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Tactical;
+using RmClient.Core.State;
+using RmClient.Transport.Protocol.Rm2027;
+using RmClientDown;
+using Xunit;
+
+namespace RmClient.Transport.Tests;
+
+public sealed class Rm2027DownlinkMapperTests
+{
+    [Fact]
+    public void GlobalUnitStatusRespectsBaseRelativeAndOutpostAbsoluteAsymmetryForBlueTeam()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Blue, 3));
+
+        var msg = new GlobalUnitStatus
+        {
+            BaseHealth = 4100,
+            BaseStatus = 1,
+            BaseShield = 2,
+            EnemyBaseHealth = 4800,
+            EnemyBaseStatus = 0,
+            EnemyBaseShield = 1,
+            OutpostRHealth = 900,
+            OutpostRStatus = 3,
+            OutpostBHealth = 1400,
+            OutpostBStatus = 1,
+            TotalDamageAlly = 1234,
+            TotalDamageEnemy = 567,
+            TotalCPAlly = 45,
+            TotalCPEnemy = 22,
+        };
+        // Ally (Blue) 1,3,4,7 then Enemy (Red) 1,3,4,7
+        msg.RobotHealth.AddRange(new uint[] { 300, 180, 190, 350, 290, 150, 160, 380 });
+        msg.RobotBullets.AddRange(new[] { 10, 120, 80, 300 });
+
+        Rm2027DownlinkMapper.Apply(store, msg);
+
+        // Blue (ally) gets BaseHealth=4100 and OutpostB=1400.
+        Assert.Equal(4100, store.State.Blue.BaseHealth);
+        Assert.Equal(1400, store.State.Blue.OutpostHealth);
+        Assert.Equal(2, store.State.Blue.BaseControlState);
+        Assert.Equal(1, store.State.Blue.OutpostControlState);
+        Assert.Equal(45, store.State.Blue.TotalControlPoints);
+
+        // Red (enemy) gets EnemyBaseHealth=4800 and OutpostR=900.
+        Assert.Equal(4800, store.State.Red.BaseHealth);
+        Assert.Equal(900, store.State.Red.OutpostHealth);
+        Assert.Equal(1, store.State.Red.BaseControlState);
+        Assert.Equal(3, store.State.Red.OutpostControlState);
+        Assert.Equal(22, store.State.Red.TotalControlPoints);
+
+        Assert.Equal(180, store.State.Blue.FindRobot(3)!.Health);
+        Assert.Equal(120, store.State.Blue.FindRobot(3)!.Ammo);
+        Assert.Equal(150, store.State.Red.FindRobot(3)!.Health);
+    }
+
+    [Fact]
+    public void DynamicStatusIgnoresReservedField4AndMapsModuleAndInjuryStats()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus
+        {
+            ConnectionState = 1,
+            AliveState = 1,
+            RobotId = 104, // Blue 4
+            Level = 3,
+            MaxHealth = 325,
+            MaxHeat = 280,
+            HeatCooldownRate = 40f,
+            MaxPower = 100,
+            MaxBufferEnergy = 60,
+            MaxChassisEnergy = 100,
+        });
+
+        Assert.Equal(TeamSide.Blue, store.State.ActiveTeam);
+        Assert.Equal(4, store.State.ActiveRobotId);
+
+        var robotBefore = store.State.GetActiveRobot()!;
+        robotBefore.ChassisEnergy = 88f;
+
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus
+        {
+            CurrentHealth = 260,
+            CurrentHeat = 95f,
+            LastProjectileFireRate = 28.4f,
+            Reserved = 12, // Must NOT overwrite ChassisEnergy!
+            CurrentBufferEnergy = 45,
+            CurrentExperience = 50,
+            ExperienceForUpgrade = 100,
+            RemainingAmmo = 210,
+            IsOutOfCombat = false,
+            OutOfCombatCountdown = 4,
+            CanRemoteHeal = true,
+            CanRemoteAmmo = true,
+        });
+
+        var robot = store.State.GetActiveRobot()!;
+        Assert.Equal(260, robot.Health);
+        Assert.Equal(88f, robot.ChassisEnergy);
+        Assert.Equal(45f, robot.BufferEnergy);
+        Assert.Equal(210, robot.Ammo);
+        Assert.Equal(0.5f, robot.ExpRatio, 3);
+        Assert.False(store.State.IsOutOfCombat);
+        Assert.Equal(4, store.State.OutOfCombatCountdown);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotModuleStatus
+        {
+            PowerManager = 1,
+            Rfid = 1,
+            SmallShooter = 1,
+            BigShooter = 0,
+            Uwb = 1,
+            MainController = 1,
+            Modular42Mm = 1,
+        });
+
+        Assert.True(store.State.Modules["power_manager"]);
+        Assert.True(store.State.Modules["chassis"]);
+        Assert.True(store.State.Modules["rfid"]);
+        Assert.True(store.State.Modules["small_shooter"]);
+        Assert.False(store.State.Modules["big_shooter"]);
+        // Infantry with small_shooter=1 and big_shooter=0 (not applicable) reports shooter=true.
+        Assert.True(store.State.Modules["shooter"]);
+        Assert.True(store.State.Modules["modular_42mm"]);
+
+        // Explicit fault (2) on big_shooter flips aggregated shooter offline.
+        Rm2027DownlinkMapper.Apply(store, new RobotModuleStatus { SmallShooter = 1, BigShooter = 2 });
+        Assert.False(store.State.Modules["shooter"]);
+
+        // Partial dynamic update without experience fields preserves existing CurrentExperience & ExperienceForUpgrade.
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentHealth = 240 });
+        Assert.Equal(50, store.State.GetActiveRobot()!.CurrentExperience);
+        Assert.Equal(100, store.State.GetActiveRobot()!.ExperienceForUpgrade);
+
+        // GlobalUnitStatus with 0 HP keeps active robot online when connection_state was online.
+        var globalZero = new GlobalUnitStatus();
+        globalZero.RobotHealth.AddRange(new uint[] { 300, 180, 0, 350, 290, 150, 160, 380 });
+        Rm2027DownlinkMapper.Apply(store, globalZero);
+        Assert.Equal(0, store.State.GetActiveRobot()!.Health);
+        Assert.True(store.State.GetActiveRobot()!.Online);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotInjuryStat
+        {
+            TotalDamage = 150,
+            SmallProjectileDamage = 100,
+            LargeProjectileDamage = 50,
+            KillerId = 1,
+        });
+
+        Assert.True(store.State.HasInjuryStat);
+        Assert.Equal(150, store.State.InjuryStat.TotalDamage);
+        Assert.Equal(1, store.State.InjuryStat.KillerId);
+    }
+
+    [Fact]
+    public void EventMechanismRadarAndTacticalMessagesEmitExpectedEvents()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        SpecialMechanismUpdatedEvent? mechEvent = null;
+        RadarPositionsUpdatedEvent? radarEvent = null;
+        RemoteMapMarkerReceivedEvent? mapEvent = null;
+        SentryControlResultEvent? sentryResult = null;
+        CustomByteBlockReceivedEvent? customBytes = null;
+
+        using var s1 = store.Bus.Subscribe<SpecialMechanismUpdatedEvent>(e => mechEvent = e);
+        using var s2 = store.Bus.Subscribe<RadarPositionsUpdatedEvent>(e => radarEvent = e);
+        using var s3 = store.Bus.Subscribe<RemoteMapMarkerReceivedEvent>(e => mapEvent = e);
+        using var s4 = store.Bus.Subscribe<SentryControlResultEvent>(e => sentryResult = e);
+        using var s5 = store.Bus.Subscribe<CustomByteBlockReceivedEvent>(e => customBytes = e);
+
+        Rm2027DownlinkMapper.Apply(store, new Event { EventId = 16, Param = "1" });
+        Assert.Contains("模块化 42mm", store.State.Events[^1]);
+
+        Rm2027DownlinkMapper.Apply(store, new GlobalSpecialMechanism
+        {
+            MechanismId = { 3, 5 },
+            MechanismTimeSec = { -12, 8 },
+        });
+        Assert.NotNull(mechEvent);
+        Assert.Equal(new[] { -12, 8 }, mechEvent!.MechanismTimeSeconds);
+
+        var radar = new RadarInfoToClient();
+        for (uint i = 0; i < 8; i++)
+        {
+            radar.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
+            {
+                TargetPosX = i == 0 ? 1400u : 0u,
+                TargetPosY = i == 0 ? 750u : 0u,
+                IsHighLight = i == 0 ? 1u : 0u,
+            });
+        }
+        Rm2027DownlinkMapper.Apply(store, radar);
+        Assert.NotNull(radarEvent);
+        Assert.Equal(TeamSide.Blue, radarEvent!.Targets[0].Team);
+        Assert.Equal(1, radarEvent.Targets[0].RobotId);
+        Assert.True(radarEvent.Targets[0].IsValid);
+        Assert.Equal(0.5f, store.State.Blue.FindRobot(1)!.MapPosition.X, 3);
+        Assert.Equal(0.5f, store.State.Blue.FindRobot(1)!.MapPosition.Y, 3);
+
+        Rm2027DownlinkMapper.Apply(store, new MapClickInfo { Mode = 3, Type = 1, MapX = 7f, MapY = 7.5f, EnemyId = 104 });
+        Assert.NotNull(mapEvent);
+        Assert.Equal(MapMarkerKind.Alert, mapEvent!.Kind);
+        Assert.Equal(0.25f, mapEvent.Position.X, 3);
+
+        Rm2027DownlinkMapper.Apply(store, new SentryCtrlResult { CommandId = 7, ResultCode = 0 });
+        Assert.NotNull(sentryResult);
+        Assert.Equal(7, sentryResult!.CommandId);
+
+        Rm2027DownlinkMapper.Apply(store, new CustomByteBlock { Data = ByteString.CopyFrom(new byte[] { 0xAA, 0xBB }) });
+        Assert.NotNull(customBytes);
+        Assert.Equal(new byte[] { 0xAA, 0xBB }, customBytes!.Data);
+    }
+}

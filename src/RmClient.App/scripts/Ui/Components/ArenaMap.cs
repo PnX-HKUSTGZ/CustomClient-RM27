@@ -4,6 +4,7 @@ using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Tactical;
 using RmClient.Core.State;
 
 namespace RmClient.App.Ui.Components;
@@ -18,7 +19,14 @@ public partial class ArenaMap : Control
     public event Action<Vector2, string>? MarkerRequested;
     public event Action? MarkersChanged;
 
+    private static event Action<TerminalStore, ArenaMap, IReadOnlyList<(Vector2 Position, string Kind)>>? StoreMarkersSynced;
+
     public const int MaxMarkers = 12;
+
+    private static readonly string[] CachedIdLabels =
+    {
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    };
 
     private bool _interactive;
 
@@ -43,10 +51,16 @@ public partial class ArenaMap : Control
     [Export]
     public Texture2D? MapTexture { get; set; }
 
+    private static readonly TeamSide[] BothSides = { TeamSide.Red, TeamSide.Blue };
+
     private TerminalStore? _store;
     private readonly List<IDisposable> _subscriptions = new();
     private readonly List<(Vector2 Position, string Kind)> _markers = new();
-    private string _drawSignature = string.Empty;
+    private readonly HashSet<(TeamSide Side, int RobotId)> _radarHighlighted = new();
+    private bool _hasGeometryHash;
+    private ulong _geometryHash;
+    private int _geometryAliveCount;
+    private bool _syncedSubscribed;
 
     public override void _Ready()
     {
@@ -76,9 +90,79 @@ public partial class ArenaMap : Control
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RobotHealthUpdatedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RobotPositionUpdatedEvent>(_ => RefreshGeometryIfChanged()));
-        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => RefreshGeometryIfChanged()));
-        _drawSignature = string.Empty;
+        _subscriptions.Add(bus.Subscribe<RobotYawUpdatedEvent>(_ => RefreshGeometryIfChanged()));
+        _subscriptions.Add(bus.Subscribe<RadarPositionsUpdatedEvent>(OnRadarPositionsUpdated));
+        _subscriptions.Add(bus.Subscribe<MapMarkerSubmittedEvent>(OnLocalMarkerSubmitted));
+        _subscriptions.Add(bus.Subscribe<RemoteMapMarkerReceivedEvent>(OnRemoteMarkerReceived));
+        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _radarHighlighted.Clear();
+            RefreshGeometryIfChanged();
+        }));
+        if (!_syncedSubscribed)
+        {
+            StoreMarkersSynced += OnStoreMarkersSynced;
+            _syncedSubscribed = true;
+        }
+        _radarHighlighted.Clear();
+        _hasGeometryHash = false;
         RefreshGeometryIfChanged();
+    }
+
+    private void OnRadarPositionsUpdated(RadarPositionsUpdatedEvent e)
+    {
+        _radarHighlighted.Clear();
+        foreach (var target in e.Targets)
+        {
+            if (target.IsValid && target.IsHighlighted)
+            {
+                _radarHighlighted.Add((target.Team, target.RobotId));
+            }
+        }
+        RefreshGeometryIfChanged();
+    }
+
+    private void OnLocalMarkerSubmitted(MapMarkerSubmittedEvent e)
+    {
+        if (!e.Position.IsInBounds)
+        {
+            return;
+        }
+        AddMarkerInternal(new Vector2(e.Position.X, e.Position.Y), e.Kind.ToCode(), broadcast: false);
+    }
+
+    private void OnRemoteMarkerReceived(RemoteMapMarkerReceivedEvent e)
+    {
+        if (!e.Position.IsInBounds)
+        {
+            return;
+        }
+        var nextPos = new Vector2(e.Position.X, e.Position.Y);
+        var kindCode = e.Kind.ToCode();
+        if (_markers.Count > 0)
+        {
+            var last = _markers[^1];
+            if (last.Kind == kindCode && last.Position.DistanceSquaredTo(nextPos) < 0.005f * 0.005f)
+            {
+                return;
+            }
+        }
+        AddMarkerInternal(nextPos, kindCode, broadcast: false);
+    }
+
+    private void OnStoreMarkersSynced(TerminalStore store, ArenaMap source, IReadOnlyList<(Vector2 Position, string Kind)> markers)
+    {
+        if (!ReferenceEquals(store, _store) || ReferenceEquals(source, this))
+        {
+            return;
+        }
+        _markers.Clear();
+        for (var i = 0; i < markers.Count; i++)
+        {
+            _markers.Add(markers[i]);
+        }
+        MarkersChanged?.Invoke();
+        QueueRedraw();
     }
 
     private void ClearSubscriptions()
@@ -88,6 +172,11 @@ public partial class ArenaMap : Control
             sub.Dispose();
         }
         _subscriptions.Clear();
+        if (_syncedSubscribed)
+        {
+            StoreMarkersSynced -= OnStoreMarkersSynced;
+            _syncedSubscribed = false;
+        }
     }
 
     private void RefreshGeometryIfChanged()
@@ -97,29 +186,64 @@ public partial class ArenaMap : Control
             return;
         }
         var state = _store.State;
-        var sig = $"{state.ActiveTeam}:{state.ActiveRobotId}";
-        foreach (var side in new[] { TeamSide.Red, TeamSide.Blue })
+        const ulong fnvOffset = 14695981039346656037UL;
+        var hash = fnvOffset;
+        hash = MixHash(hash, (uint)state.ActiveTeam);
+        hash = MixHash(hash, (uint)state.ActiveRobotId);
+
+        var aliveCount = 0;
+        for (var s = 0; s < BothSides.Length; s++)
         {
-            foreach (var robot in state.GetTeam(side).Robots)
+            var side = BothSides[s];
+            var robots = state.GetTeam(side).Robots;
+            for (var i = 0; i < robots.Count; i++)
             {
+                var robot = robots[i];
                 if (robot.Health > 0)
                 {
-                    sig += $"|{side}:{robot.Id}:{robot.MapPosition.X:F4},{robot.MapPosition.Y:F4}";
+                    aliveCount++;
+                    var qx = (int)MathF.Round(robot.MapPosition.X * 10000f);
+                    var qy = (int)MathF.Round(robot.MapPosition.Y * 10000f);
+                    var yawDeg = (int)MathF.Round(robot.YawDegrees);
+                    var highlighted = _radarHighlighted.Contains((side, robot.Id)) ? 1U : 0U;
+                    hash = MixHash(hash, (uint)side);
+                    hash = MixHash(hash, (uint)robot.Id);
+                    hash = MixHash(hash, unchecked((uint)qx));
+                    hash = MixHash(hash, unchecked((uint)qy));
+                    hash = MixHash(hash, unchecked((uint)yawDeg));
+                    hash = MixHash(hash, highlighted);
                 }
             }
         }
-        if (sig != _drawSignature)
+
+        if (!_hasGeometryHash || hash != _geometryHash || aliveCount != _geometryAliveCount)
         {
-            _drawSignature = sig;
+            _hasGeometryHash = true;
+            _geometryHash = hash;
+            _geometryAliveCount = aliveCount;
             QueueRedraw();
         }
+    }
+
+    private static ulong MixHash(ulong hash, uint value)
+    {
+        const ulong fnvPrime = 1099511628211UL;
+        hash ^= value;
+        return hash * fnvPrime;
+    }
+
+    private static string GetRobotIdLabel(int robotId)
+    {
+        return (uint)robotId < (uint)CachedIdLabels.Length
+            ? CachedIdLabels[robotId]
+            : robotId.ToString();
     }
 
     private void OnVisibilityChanged()
     {
         if (IsVisibleInTree())
         {
-            _drawSignature = string.Empty;
+            _hasGeometryHash = false;
             RefreshGeometryIfChanged();
             QueueRedraw();
         }
@@ -141,23 +265,39 @@ public partial class ArenaMap : Control
         if (_store is not null)
         {
             var state = _store.State;
-            foreach (var side in new[] { TeamSide.Red, TeamSide.Blue })
+            var font = UiKit.Font();
+            var radius = Size.X > 600f ? 14f : 8f;
+            var fontSize = Size.X > 600f ? 19 : 12;
+            var labelOffset = new Vector2(-fontSize * 0.3f, fontSize * 0.38f);
+            for (var s = 0; s < BothSides.Length; s++)
             {
+                var side = BothSides[s];
                 var team = state.GetTeam(side);
                 var color = side == TeamSide.Red ? UiKit.Red : UiKit.Blue;
-                foreach (var robot in team.Robots)
+                var robots = team.Robots;
+                for (var i = 0; i < robots.Count; i++)
                 {
+                    var robot = robots[i];
                     if (robot.Health <= 0)
                     {
                         continue;
                     }
                     var point = new Vector2(robot.MapPosition.X * Size.X, robot.MapPosition.Y * Size.Y);
-                    var radius = Size.X > 600f ? 14f : 8f;
                     DrawCircle(point, radius + 2f, new Color(0.02f, 0.03f, 0.05f, 0.75f));
                     DrawCircle(point, radius, new Color(color, 0.9f));
-                    var fontSize = Size.X > 600f ? 19 : 12;
-                    DrawString(UiKit.Font(), point + new Vector2(-fontSize * 0.3f, fontSize * 0.38f), robot.Id.ToString(), HorizontalAlignment.Left, -1, fontSize, Colors.White);
-                    if (side == state.ActiveTeam && robot.Id == state.ActiveRobotId)
+                    var isActive = side == state.ActiveTeam && robot.Id == state.ActiveRobotId;
+                    if (isActive && float.IsFinite(robot.YawDegrees))
+                    {
+                        var rad = Mathf.DegToRad(robot.YawDegrees);
+                        var heading = new Vector2(MathF.Cos(rad), -MathF.Sin(rad)) * (radius + 9f);
+                        DrawLine(point, point + heading, UiKit.Cyan, 2.2f, true);
+                    }
+                    if (_radarHighlighted.Contains((side, robot.Id)))
+                    {
+                        DrawArc(point, radius + 8f, 0f, Mathf.Tau, 24, UiKit.Accent, 2f, true);
+                    }
+                    DrawString(font, point + labelOffset, GetRobotIdLabel(robot.Id), HorizontalAlignment.Left, -1, fontSize, Colors.White);
+                    if (isActive)
                     {
                         DrawArc(point, radius + 5f, 0f, Mathf.Tau, 32, UiKit.Gold, 2f, true);
                     }
@@ -165,16 +305,23 @@ public partial class ArenaMap : Control
             }
         }
 
-        foreach (var marker in _markers)
+        var markerRadius = Size.X > 600f ? 19f : 11f;
+        for (var i = 0; i < _markers.Count; i++)
         {
+            var marker = _markers[i];
             var point = marker.Position * Size;
-            MapMarkerIcon.DrawIcon(this, marker.Kind, point, Size.X > 600f ? 19f : 11f);
+            MapMarkerIcon.DrawIcon(this, marker.Kind, point, markerRadius);
         }
     }
 
     public int MarkerCount => _markers.Count;
 
     public bool AddMarker(Vector2 position, string kind)
+    {
+        return AddMarkerInternal(position, kind, broadcast: true);
+    }
+
+    private bool AddMarkerInternal(Vector2 position, string kind, bool broadcast)
     {
         if (!float.IsFinite(position.X) || !float.IsFinite(position.Y)
             || position.X < 0f || position.X > 1f || position.Y < 0f || position.Y > 1f
@@ -189,6 +336,10 @@ public partial class ArenaMap : Control
         }
         MarkersChanged?.Invoke();
         QueueRedraw();
+        if (broadcast && _store is not null)
+        {
+            StoreMarkersSynced?.Invoke(_store, this, _markers);
+        }
         return true;
     }
 
@@ -201,6 +352,10 @@ public partial class ArenaMap : Control
         _markers.RemoveAt(_markers.Count - 1);
         MarkersChanged?.Invoke();
         QueueRedraw();
+        if (_store is not null)
+        {
+            StoreMarkersSynced?.Invoke(_store, this, _markers);
+        }
         return true;
     }
 
@@ -212,6 +367,10 @@ public partial class ArenaMap : Control
             _markers.Clear();
             MarkersChanged?.Invoke();
             QueueRedraw();
+            if (_store is not null)
+            {
+                StoreMarkersSynced?.Invoke(_store, this, _markers);
+            }
         }
         return removed;
     }

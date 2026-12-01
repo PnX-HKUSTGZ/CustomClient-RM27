@@ -178,4 +178,75 @@ public sealed class TerminalStoreTests
         Assert.Equal("等待连接", store.State.ConnectionLabel);
         Assert.Empty(store.State.Red.Robots);
     }
+
+    [Fact]
+    public void LiveScenarioAndLoadSnapshotInitializeOfflineBaselineAndEmitReset()
+    {
+        var store = new TerminalStore();
+        var resetCount = 0;
+        var staleCount = 0;
+        using var s1 = store.Bus.Subscribe<DemoStateResetEvent>(_ => resetCount++);
+        using var s2 = store.Bus.Subscribe<TelemetryTopicStalenessChangedEvent>(_ => staleCount++);
+
+        var live = LiveScenario.CreateInitialState(TeamSide.Blue, 7);
+        store.LoadSnapshot(live);
+
+        Assert.Equal(1, resetCount);
+        Assert.Equal(TeamSide.Blue, store.State.ActiveTeam);
+        Assert.Equal(7, store.State.ActiveRobotId);
+        Assert.Equal(0, store.State.Credits);
+        Assert.Equal(0, store.State.RemainingSeconds);
+        Assert.All(store.State.Red.Robots, r => Assert.False(r.Online));
+        Assert.All(store.State.Blue.Robots, r => Assert.Equal(0, r.Health));
+
+        store.SetTopicStaleness("GameStatus", true);
+        store.SetTopicStaleness("GameStatus", true);
+        store.SetTopicStaleness("GameStatus", false);
+        Assert.Equal(2, staleCount);
+        Assert.True(store.State.IsLiveMode);
+    }
+
+    [Fact]
+    public void HeatPowerUnclampedCombatStatsYawAndExperienceEmitEvents()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        TeamCombatStatsUpdatedEvent? combatEvent = null;
+        RobotYawUpdatedEvent? yawEvent = null;
+        RobotExperienceUpdatedEvent? expEvent = null;
+        var yawCount = 0;
+
+        using var s1 = store.Bus.Subscribe<TeamCombatStatsUpdatedEvent>(e => combatEvent = e);
+        using var s2 = store.Bus.Subscribe<RobotYawUpdatedEvent>(e =>
+        {
+            yawEvent = e;
+            yawCount++;
+        });
+        using var s3 = store.Bus.Subscribe<RobotExperienceUpdatedEvent>(e => expEvent = e);
+
+        // LiveScenario starts with HeatLimit=0; incoming real heat must not be clamped to 0, and overheat above limit is preserved.
+        store.UpdateRobotHeatAndPower(TeamSide.Red, 3, 285f, 90f);
+        Assert.Equal(285f, store.State.GetActiveRobot()!.Heat);
+        Assert.Equal(90f, store.State.GetActiveRobot()!.Power);
+
+        // Non-finite inputs are ignored.
+        store.UpdateRobotHeatAndPower(TeamSide.Red, 3, float.NaN, 10f);
+        Assert.Equal(285f, store.State.GetActiveRobot()!.Heat);
+
+        store.UpdateTeamCombatStats(TeamSide.Red, 1, 2, 1, 1200, 40);
+        Assert.NotNull(combatEvent);
+        Assert.Equal(1200, combatEvent!.TotalDamage);
+        Assert.Equal(40, combatEvent.TotalControlPoints);
+
+        store.UpdateRobotYaw(TeamSide.Red, 3, 45.5f);
+        store.UpdateRobotYaw(TeamSide.Red, 3, 45.50001f);
+        Assert.Equal(1, yawCount);
+        Assert.NotNull(yawEvent);
+        Assert.Equal(45.5f, yawEvent!.YawDegrees);
+
+        store.UpdateRobotExperience(TeamSide.Red, 3, 120, 300, 42);
+        Assert.NotNull(expEvent);
+        Assert.Equal(120, store.State.GetActiveRobot()!.CurrentExperience);
+        Assert.Equal(300, store.State.GetActiveRobot()!.ExperienceForUpgrade);
+        Assert.Equal(42, store.State.GetActiveRobot()!.TotalProjectilesFired);
+    }
 }

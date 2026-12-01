@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using RmClient.App.Theme;
 using RmClient.App.Ui.Components;
@@ -15,12 +16,16 @@ public partial class MapPanel : TerminalPanel
     private ArenaMap _map = null!;
     private OptionButton _kind = null!;
     private OptionButton _receiver = null!;
-    private int _receiverId = -1;
+    private readonly List<int> _receiverIds = new();
+    private int _receiverId = TerminalCommands.TeamReceiver;
+    private Label _note = null!;
     private Button _undoButton = null!;
     private Button _clearButton = null!;
     private int _markerTotal;
 
     public ArenaMap ArenaMapView => _map;
+    public int SelectedReceiverId => _receiverId;
+    public IReadOnlyList<int> ReceiverIds => _receiverIds;
 
     protected override void RegisterEventSubscriptions()
     {
@@ -46,7 +51,7 @@ public partial class MapPanel : TerminalPanel
         TextAt(section, "地图标记", new Rect2(12f, 4f, 192f, 40f), 22, UiKit.Accent);
         _kind = ChoiceAt(section, new[] { "A  进攻", "B  防守", "I  警戒" }, new Rect2(12f, 54f, 192f, 42f), idx => SelectKind((int)idx));
         TextAt(section, "接收目标", new Rect2(12f, 118f, 192f, 32f), 19);
-        _receiver = ChoiceAt(section, new[] { "当前机器人" }, new Rect2(12f, 158f, 192f, 42f), _ => RefreshIfReady());
+        _receiver = ChoiceAt(section, new[] { "全队广播" }, new Rect2(12f, 158f, 192f, 42f), OnSelectReceiver);
 
         string[] titles = { "A  进攻", "B  防守", "I  警戒" };
         for (var i = 0; i < MapMarkerIcon.Kinds.Length; i++)
@@ -61,11 +66,11 @@ public partial class MapPanel : TerminalPanel
         _undoButton = ButtonAt(section, "撤回最近标记", new Rect2(12f, 324f, 192f, 40f), OnUndoMarker);
         _clearButton = ButtonAt(section, "清空标记", new Rect2(12f, 374f, 192f, 40f), OnClearMarkers);
 
-        var note = TextAt(section, "左键标记，右键撤回最近一个。\n仅清除本地显示，不撤销已发指令。\n当前接收目标为本机。", new Rect2(12f, 426f, 192f, 150f), 16, UiKit.Muted);
-        note.Name = "MarkerInstructions";
-        note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        note.VerticalAlignment = VerticalAlignment.Top;
-        note.Size = new Vector2(192f, 150f);
+        _note = TextAt(section, "左键标记，右键撤回最近一个。\n仅清除本地显示，不撤销已发指令。", new Rect2(12f, 426f, 192f, 150f), 16, UiKit.Muted);
+        _note.Name = "MarkerInstructions";
+        _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _note.VerticalAlignment = VerticalAlignment.Top;
+        _note.Size = new Vector2(192f, 150f);
 
         _markerTotal = _map.MarkerCount;
         _map.MarkersChanged += OnMarkersChanged;
@@ -88,9 +93,66 @@ public partial class MapPanel : TerminalPanel
         {
             return;
         }
-        var robot = Store.State.GetActiveRobot();
-        _receiverId = robot?.Id ?? -1;
-        _receiver.SetItemText(0, robot is not null ? $"{robot.Id}号 {robot.Title}（本机）" : "无有效接收目标");
+        var state = Store.State;
+        var team = state.GetTeam(state.ActiveTeam);
+        var previousSelection = _receiverId;
+
+        _receiverIds.Clear();
+        _receiver.Clear();
+
+        _receiverIds.Add(TerminalCommands.TeamReceiver);
+        _receiver.AddItem("全队广播");
+
+        foreach (var member in team.Robots)
+        {
+            if (state.IsLiveMode && member.Id == 2)
+            {
+                continue;
+            }
+            _receiverIds.Add(member.Id);
+            var suffix = member.Id == state.ActiveRobotId ? "（本机）" : string.Empty;
+            _receiver.AddItem($"{member.Id}号 {member.Title}{suffix}");
+        }
+
+        var selectedIndex = _receiverIds.IndexOf(previousSelection);
+        if (selectedIndex < 0)
+        {
+            selectedIndex = 0;
+        }
+        _receiverId = _receiverIds[selectedIndex];
+        _receiver.Select(selectedIndex);
+        UpdateInstructionText();
+    }
+
+    public void SelectReceiverById(int receiverId)
+    {
+        var idx = _receiverIds.IndexOf(receiverId);
+        if (idx >= 0)
+        {
+            _receiver.Select(idx);
+            OnSelectReceiver(idx);
+        }
+    }
+
+    private void OnSelectReceiver(long index)
+    {
+        if (index >= 0 && index < _receiverIds.Count)
+        {
+            _receiverId = _receiverIds[(int)index];
+            UpdateInstructionText();
+        }
+    }
+
+    private void UpdateInstructionText()
+    {
+        if (_note is null)
+        {
+            return;
+        }
+        var targetDesc = _receiverId == TerminalCommands.TeamReceiver
+            ? "当前接收目标为全队。"
+            : $"当前接收目标为 {_receiverId} 号。";
+        _note.Text = $"左键标记，右键撤回最近一个。\n仅清除本地显示，不撤销已发指令。\n{targetDesc}";
     }
 
     public override void SetActive(bool active)
@@ -112,16 +174,13 @@ public partial class MapPanel : TerminalPanel
 
     private void OnMarkerRequested(Vector2 position, string kind)
     {
-        if (!IsVisibleInTree() || _receiverId < 0)
+        if (!IsVisibleInTree() || (_receiverId != TerminalCommands.TeamReceiver && _receiverId < 0))
         {
             SetFeedback("没有有效接收目标，未发送。", isError: true);
             return;
         }
         var point = new NormalizedPoint(position.X, position.Y);
-        if (RunCommand(c => c.SubmitMapMarker(point, kind, _receiverId)))
-        {
-            _map.AddMarker(position, kind);
-        }
+        RunCommand(c => c.SubmitMapMarker(point, kind, _receiverId));
     }
 
     private void OnUndoMarker()
@@ -190,7 +249,8 @@ public partial class MapPanel : TerminalPanel
         {
             return false;
         }
-        switch (key.Keycode)
+        var keyCode = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
+        switch (keyCode)
         {
             case Key.A:
                 SelectKind(0);

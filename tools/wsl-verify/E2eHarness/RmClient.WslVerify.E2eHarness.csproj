@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>RmClient.WslVerify.E2eHarness</RootNamespace>
+    <AssemblyName>RmClient.WslVerify.E2eHarness</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\RmClient.Core\RmClient.Core.csproj" />
+    <ProjectReference Include="..\..\..\src\RmClient.Transport\RmClient.Transport.csproj" />
+  </ItemGroup>
+</Project>

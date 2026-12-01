@@ -15,16 +15,27 @@ public sealed record VideoStreamConfig(
     string Decoder,
     string Transfer);
 
+public sealed record MqttConnectionConfig(
+    bool Enabled,
+    string Host,
+    int Port,
+    string ClientId,
+    string RadarWireFormat);
+
 /// <summary>
 /// Pure C# user preferences model. Loading these values never selects a real control link.
 /// </summary>
 public sealed class UserSettingsData
 {
-    public static readonly string[] ValidVideoDecoders = { "auto", "cuda", "d3d11va", "software" };
+    public static readonly string[] ValidVideoDecoders = { "auto", "cuda", "vaapi", "d3d11va", "software" };
     public static readonly string[] ValidVideoTransfers = { "auto", "yuv", "rgba", "gpu" };
+    public static readonly string[] ValidRadarWireFormats = { "nested", "flat" };
 
     public bool ShowCrosshair { get; set; } = true;
     public bool ShowMinimap { get; set; } = true;
+    public bool MinimapCollapsed { get; set; }
+    public float MinimapPosX { get; set; } = -1f;
+    public float MinimapPosY { get; set; } = -1f;
     public bool ShowCustomUi { get; set; } = true;
     public float Sensitivity { get; set; } = 36f;
     public float Volume { get; set; } = 50f;
@@ -41,6 +52,47 @@ public sealed class UserSettingsData
     public string VideoDecoder { get; set; } = "auto";
     public string VideoTransfer { get; set; } = "auto";
 
+    public bool MqttEnabled { get; set; }
+    public string MqttHost { get; set; } = "192.168.12.1";
+    public int MqttPort { get; set; } = 3333;
+    public string MqttClientId { get; set; } = "3";
+    public string MqttRadarWireFormat { get; set; } = "nested";
+
+    public Dictionary<string, HudElementLayout> HudLayouts { get; } = CreateDefaultHudLayouts();
+
+    public static Dictionary<string, HudElementLayout> CreateDefaultHudLayouts()
+    {
+        var map = new Dictionary<string, HudElementLayout>(StringComparer.Ordinal);
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            map[id] = new HudElementLayout();
+        }
+        return map;
+    }
+
+    public HudElementLayout GetHudLayout(string id)
+    {
+        if (!HudLayouts.TryGetValue(id, out var layout))
+        {
+            layout = new HudElementLayout();
+            HudLayouts[id] = layout;
+        }
+        return layout;
+    }
+
+    public void ResetHudLayout(string id)
+    {
+        GetHudLayout(id).Reset();
+    }
+
+    public void ResetAllHudLayouts()
+    {
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            GetHudLayout(id).Reset();
+        }
+    }
+
     public VideoStreamConfig ToVideoConfig() => new(
         VideoPort,
         VideoBindAddress,
@@ -48,10 +100,20 @@ public sealed class UserSettingsData
         VideoDecoder,
         VideoTransfer);
 
+    public MqttConnectionConfig ToMqttConfig() => new(
+        MqttEnabled,
+        MqttHost,
+        MqttPort,
+        MqttClientId,
+        MqttRadarWireFormat);
+
     public void ApplyRawValues(IReadOnlyDictionary<string, object?> raw)
     {
         ShowCrosshair = ReadBool(raw, "show_crosshair", ShowCrosshair);
         ShowMinimap = ReadBool(raw, "show_minimap", ShowMinimap);
+        MinimapCollapsed = ReadBool(raw, "minimap_collapsed", MinimapCollapsed);
+        MinimapPosX = ReadFloat(raw, "minimap_pos_x", MinimapPosX, -1f, 3840f);
+        MinimapPosY = ReadFloat(raw, "minimap_pos_y", MinimapPosY, -1f, 2160f);
         ShowCustomUi = ReadBool(raw, "show_custom_ui", ShowCustomUi);
         Sensitivity = ReadFloat(raw, "sensitivity", Sensitivity, 0f, 100f);
         Volume = ReadFloat(raw, "volume", Volume, 0f, 100f);
@@ -79,27 +141,87 @@ public sealed class UserSettingsData
         {
             VideoTransfer = "auto";
         }
+
+        MqttEnabled = ReadBool(raw, "mqtt_enabled", MqttEnabled);
+        MqttHost = ReadHost(raw, "mqtt_host", MqttHost);
+        MqttPort = ReadInt(raw, "mqtt_port", MqttPort, 1, 65535);
+        MqttClientId = ReadClientId(raw, "mqtt_client_id", MqttClientId);
+        MqttRadarWireFormat = ReadChoice(raw, "mqtt_radar_wire_format", MqttRadarWireFormat, ValidRadarWireFormats);
+
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            var layout = GetHudLayout(id);
+            var prefix = $"hud_layout.{id}.";
+            layout.OffsetX = ReadFloat(raw, prefix + "dx", layout.OffsetX, HudElementLayout.MinOffset, HudElementLayout.MaxOffset);
+            layout.OffsetY = ReadFloat(raw, prefix + "dy", layout.OffsetY, HudElementLayout.MinOffset, HudElementLayout.MaxOffset);
+            layout.Scale = ReadFloat(raw, prefix + "scale", layout.Scale, HudElementLayout.MinScale, HudElementLayout.MaxScale);
+            layout.Opacity = ReadFloat(raw, prefix + "opacity", layout.Opacity, HudElementLayout.MinOpacity, HudElementLayout.MaxOpacity);
+            layout.Visible = ReadBool(raw, prefix + "visible", layout.Visible);
+        }
     }
 
-    public Dictionary<string, object> ToRawValues() => new(StringComparer.Ordinal)
+    public Dictionary<string, object> ToRawValues()
     {
-        ["show_crosshair"] = ShowCrosshair,
-        ["show_minimap"] = ShowMinimap,
-        ["show_custom_ui"] = ShowCustomUi,
-        ["sensitivity"] = Sensitivity,
-        ["volume"] = Volume,
-        ["effect_volume"] = EffectVolume,
-        ["fps_limit"] = FpsLimit,
-        ["fullscreen"] = Fullscreen,
-        ["reverse_video"] = ReverseVideo,
-        ["control_source"] = ControlSource,
-        ["video_enabled"] = VideoEnabled,
-        ["video_port"] = VideoPort,
-        ["video_bind_address"] = VideoBindAddress,
-        ["video_source_address"] = VideoSourceAddress,
-        ["video_decoder"] = VideoDecoder,
-        ["video_transfer"] = VideoTransfer,
-    };
+        var values = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["show_crosshair"] = ShowCrosshair,
+            ["show_minimap"] = ShowMinimap,
+            ["minimap_collapsed"] = MinimapCollapsed,
+            ["minimap_pos_x"] = MinimapPosX,
+            ["minimap_pos_y"] = MinimapPosY,
+            ["show_custom_ui"] = ShowCustomUi,
+            ["sensitivity"] = Sensitivity,
+            ["volume"] = Volume,
+            ["effect_volume"] = EffectVolume,
+            ["fps_limit"] = FpsLimit,
+            ["fullscreen"] = Fullscreen,
+            ["reverse_video"] = ReverseVideo,
+            ["control_source"] = ControlSource,
+            ["video_enabled"] = VideoEnabled,
+            ["video_port"] = VideoPort,
+            ["video_bind_address"] = VideoBindAddress,
+            ["video_source_address"] = VideoSourceAddress,
+            ["video_decoder"] = VideoDecoder,
+            ["video_transfer"] = VideoTransfer,
+            ["mqtt_enabled"] = MqttEnabled,
+            ["mqtt_host"] = MqttHost,
+            ["mqtt_port"] = MqttPort,
+            ["mqtt_client_id"] = MqttClientId,
+            ["mqtt_radar_wire_format"] = MqttRadarWireFormat,
+        };
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            var layout = GetHudLayout(id);
+            var prefix = $"hud_layout.{id}.";
+            values[prefix + "dx"] = layout.OffsetX;
+            values[prefix + "dy"] = layout.OffsetY;
+            values[prefix + "scale"] = layout.Scale;
+            values[prefix + "opacity"] = layout.Opacity;
+            values[prefix + "visible"] = layout.Visible;
+        }
+        return values;
+    }
+
+    public static bool IsValidHost(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 255)
+        {
+            return false;
+        }
+        var trimmed = text.Trim();
+        if (IsValidIpv4(trimmed))
+        {
+            return true;
+        }
+        foreach (var ch in trimmed)
+        {
+            if (char.IsWhiteSpace(ch) || ch == ':' || ch == '/' || ch == '\\')
+            {
+                return false;
+            }
+        }
+        return Uri.CheckHostName(trimmed) != UriHostNameType.Unknown;
+    }
 
     public static bool IsValidIpv4(string text)
     {
@@ -190,6 +312,26 @@ public sealed class UserSettingsData
             return fallback;
         }
         return choices.Contains(text, StringComparer.Ordinal) ? text : fallback;
+    }
+
+    private static string ReadHost(IReadOnlyDictionary<string, object?> raw, string key, string fallback)
+    {
+        if (!raw.TryGetValue(key, out var val) || val is not string text)
+        {
+            return fallback;
+        }
+        var trimmed = text.Trim();
+        return IsValidHost(trimmed) ? trimmed : fallback;
+    }
+
+    private static string ReadClientId(IReadOnlyDictionary<string, object?> raw, string key, string fallback)
+    {
+        if (!raw.TryGetValue(key, out var val) || val is not string text)
+        {
+            return fallback;
+        }
+        var trimmed = text.Trim();
+        return trimmed.Length > 0 && trimmed.Length <= 64 ? trimmed : fallback;
     }
 }
 

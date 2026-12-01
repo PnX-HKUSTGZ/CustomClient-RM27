@@ -6,6 +6,18 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Grpc.Tools" Version="2.85.0" PrivateAssets="All" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="..\..\proto\rm2027_client_down.proto" GrpcServices="None" ProtoRoot="..\..\proto" />
+    <Protobuf Include="..\..\proto\rm2027_client_up.proto" GrpcServices="None" ProtoRoot="..\..\proto" />
+    <Protobuf Include="..\..\proto\rm2027_radar_flat.proto" GrpcServices="None" ProtoRoot="..\..\proto" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\RmClient.Core\RmClient.Core.csproj" />
   </ItemGroup>
 </Project>

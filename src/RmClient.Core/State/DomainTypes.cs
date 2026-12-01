@@ -37,6 +37,34 @@ public readonly record struct NormalizedPoint(float X, float Y)
     public NormalizedPoint Mirrored() => new(1f - X, 1f - Y);
 }
 
+/// <summary>
+/// Per-source damage breakdown and killer identifier reported by RobotInjuryStat.
+/// </summary>
+public readonly record struct RobotInjurySummary(
+    int TotalDamage,
+    int CollisionDamage,
+    int SmallProjectileDamage,
+    int LargeProjectileDamage,
+    int DartSplashDamage,
+    int ModuleOfflineDamage,
+    int OfflineDamage,
+    int PenaltyDamage,
+    int ServerKillDamage,
+    int KillerId)
+{
+    public static RobotInjurySummary Empty => default;
+}
+
+/// <summary>
+/// Single robot target entry reported by RadarInfoToClient.
+/// </summary>
+public readonly record struct RadarTargetSample(
+    TeamSide Team,
+    int RobotId,
+    NormalizedPoint Position,
+    bool IsHighlighted,
+    bool IsValid);
+
 public static class DomainLabels
 {
     public static string ToCode(this TeamSide side) => side == TeamSide.Red ? "red" : "blue";

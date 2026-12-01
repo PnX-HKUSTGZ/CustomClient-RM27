@@ -129,4 +129,78 @@ public sealed class TerminalCommandsTests
         Assert.Equal(3, store.State.ActiveRobotId);
         Assert.Equal(650, store.State.Credits);
     }
+
+    [Fact]
+    public void LiveTransportRoutesCommandsWithoutLocalMutationAndEnforces17mmMultiples()
+    {
+        var store = new TerminalStore();
+        var fakeTransport = new FakeCommandTransport();
+        var commands = new TerminalCommands(store, fakeTransport);
+
+        Assert.True(commands.IsLiveTransport);
+        var creditsBefore = store.State.Credits;
+        var ammoBefore = store.State.GetActiveRobot()!.Ammo;
+
+        // RM2027 17mm ammo must be a multiple of 10.
+        Assert.False(commands.PurchaseAmmo(15, 17));
+        Assert.Empty(fakeTransport.Calls);
+
+        Assert.True(commands.PurchaseAmmo(20, 17));
+        Assert.Equal("PurchaseAmmo:20:17", fakeTransport.Calls[^1]);
+        // Live mode does not fabricate local credits/ammo before server downlink arrives.
+        Assert.Equal(creditsBefore, store.State.Credits);
+        Assert.Equal(ammoBefore, store.State.GetActiveRobot()!.Ammo);
+
+        Assert.True(commands.RemoteExchange(RemoteExchangeKind.Ammo));
+        Assert.Equal("RemoteExchange:Ammo", fakeTransport.Calls[^1]);
+
+        Assert.True(commands.SubmitMapMarker(new NormalizedPoint(0.2f, 0.8f), MapMarkerKind.Alert, 3));
+        Assert.Equal("SubmitMapMarker:alert:3", fakeTransport.Calls[^1]);
+
+        Assert.True(commands.TriggerRune());
+        Assert.Equal("TriggerRune", fakeTransport.Calls[^1]);
+
+        Assert.False(commands.TriggerDeployment());
+        Assert.False(commands.ResetDemo());
+        Assert.False(commands.SelectLogin(4, TeamSide.Red));
+        Assert.Equal(3, store.State.ActiveRobotId);
+    }
+
+    private sealed class FakeCommandTransport : ICommandTransport
+    {
+        public bool IsLive => true;
+        public List<string> Calls { get; } = new();
+
+        public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
+        {
+            Calls.Add($"PurchaseAmmo:{amount}:{caliber}");
+            return new CommandDispatchResult(true, $"sent {amount}");
+        }
+
+        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind)
+        {
+            Calls.Add($"RemoteExchange:{kind}");
+            return new CommandDispatchResult(true, $"sent {kind}");
+        }
+
+        public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam)
+        {
+            Calls.Add($"SubmitMapMarker:{kind.ToCode()}:{receiverId}");
+            return new CommandDispatchResult(true, "sent marker");
+        }
+
+        public CommandDispatchResult TriggerRune()
+        {
+            Calls.Add("TriggerRune");
+            return new CommandDispatchResult(true, "sent rune");
+        }
+
+        public CommandDispatchResult RequestRespawn(bool paid) => new(true, "ok");
+        public CommandDispatchResult SendAssembly(int operation, int difficulty) => new(true, "ok");
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
+        public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
+        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
+        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");
+        public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
+    }
 }

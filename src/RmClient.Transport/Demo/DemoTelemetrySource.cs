@@ -76,26 +76,29 @@ public sealed class DemoTelemetrySource : ITelemetrySource
         _store.UpdateClock(nextSeconds);
 
         var elapsed = DemoScenario.DurationSeconds - nextSeconds;
-        foreach (var team in new[] { state.Red, state.Blue })
-        {
-            foreach (var robot in team.Robots)
-            {
-                if (!robot.Online)
-                {
-                    continue;
-                }
-                var heatPulse = elapsed % 8 == 0 ? 6.0f : 0.0f;
-                var nextHeat = Math.Clamp(robot.Heat - 2.5f + heatPulse, 0.0f, robot.HeatLimit);
-                var nextPower = Math.Min(robot.PowerLimit, 48.0f + ((elapsed + robot.Id * 3) % 12));
-                _store.UpdateRobotHeatAndPower(team.Side, robot.Id, nextHeat, nextPower);
-            }
-        }
+        UpdateTeamTelemetry(state.Red, elapsed);
+        UpdateTeamTelemetry(state.Blue, elapsed);
 
         // Never move map markers, spend credits, consume purchased ammo, or fake video.
         if (nextSeconds == 0)
         {
             _store.AppendSystemEvent("演示：本地比赛倒计时结束，仍未连接通信后端。");
             Stop();
+        }
+    }
+
+    private void UpdateTeamTelemetry(TeamState team, int elapsed)
+    {
+        foreach (var robot in team.Robots)
+        {
+            if (!robot.Online)
+            {
+                continue;
+            }
+            var heatPulse = elapsed % 8 == 0 ? 6.0f : 0.0f;
+            var nextHeat = Math.Clamp(robot.Heat - 2.5f + heatPulse, 0.0f, robot.HeatLimit);
+            var nextPower = Math.Min(robot.PowerLimit, 48.0f + ((elapsed + robot.Id * 3) % 12));
+            _store.UpdateRobotHeatAndPower(team.Side, robot.Id, nextHeat, nextPower);
         }
     }
 }

@@ -16,6 +16,8 @@ public partial class SupplyPanel : TerminalPanel
     private int _amount;
     private Label _summary = null!;
     private Label _selection = null!;
+    private Button _initialStepButton = null!;
+    private Button _confirmButton = null!;
 
     public int PendingAmount => _amount;
 
@@ -30,18 +32,33 @@ public partial class SupplyPanel : TerminalPanel
     protected override void BuildContent()
     {
         var section = Body.GetNode<Control>("Supply");
-        _summary = TextAt(section, string.Empty, new Rect2(20f, 12f, 780f, 68f), 21, UiKit.Text, HorizontalAlignment.Center);
-        _selection = TextAt(section, string.Empty, new Rect2(20f, 84f, 780f, 36f), 22, UiKit.Cyan, HorizontalAlignment.Center);
+        _summary = TextAt(section, string.Empty, new Rect2(20f, 8f, 780f, 62f), 20, UiKit.Text, HorizontalAlignment.Center);
+        _selection = TextAt(section, string.Empty, new Rect2(20f, 74f, 780f, 32f), 22, UiKit.Cyan, HorizontalAlignment.Center);
 
-        int[] increments = { 20, 50, 100, 200 };
+        int[] increments = { 5, 10, 20, 50, 100, 200 };
         for (var i = 0; i < increments.Length; i++)
         {
             var inc = increments[i];
-            ButtonAt(section, $"+{inc}", new Rect2(20f + i * 158f, 136f, 148f, 44f), () => Increase(inc));
+            var btn = ButtonAt(section, $"+{inc}", new Rect2(20f + i * 132f, 114f, 121f, 42f), () => AdjustAmount(inc));
+            if ((Caliber == 17 && inc == 10) || (Caliber != 17 && inc == 5))
+            {
+                _initialStepButton = btn;
+            }
         }
-        ButtonAt(section, "清零", new Rect2(652f, 136f, 148f, 44f), ClearAmount);
-        ButtonAt(section, "兑换 · 需确认", new Rect2(200f, 198f, 420f, 42f), RequestPurchase);
+
+        int[] decrements = { -5, -10, -50 };
+        for (var i = 0; i < decrements.Length; i++)
+        {
+            var dec = decrements[i];
+            ButtonAt(section, dec.ToString(), new Rect2(20f + i * 198f, 166f, 186f, 40f), () => AdjustAmount(dec));
+        }
+        ButtonAt(section, "清零", new Rect2(614f, 166f, 186f, 40f), ClearAmount);
+
+        _confirmButton = ButtonAt(section, "兑换 · 需确认", new Rect2(200f, 218f, 420f, 44f), RequestPurchase);
+        _confirmButton.Disabled = true;
     }
+
+    protected override Control? GetInitialFocusControl() => _initialStepButton;
 
     public override void SetActive(bool active)
     {
@@ -58,16 +75,21 @@ public partial class SupplyPanel : TerminalPanel
         {
             return;
         }
+        var isLive = Store.State.IsLiveMode;
         var robot = Store.State.GetActiveRobot();
         var ammo = robot?.Ammo ?? 0;
         var cost = Commands is not null && _amount > 0 ? TerminalCommands.GetPurchaseCost(_amount, Caliber) : 0;
-        _summary.Text = $"已有允许发弹量 {ammo} / 1000    |    余额 {Store.State.Credits} 金币\n{Caliber} mm 补弹 · 仅本地演示，不校验真实补给区 RFID";
+        var modeLine = isLive
+            ? $"{Caliber} mm 补弹 · MQTT 实时模式（确认后将发送到裁判系统，结果以下行遥测为准）"
+            : $"{Caliber} mm 补弹";
+        _summary.Text = $"已有允许发弹量 {ammo} / 1000    |    余额 {Store.State.Credits} 金币\n{modeLine}";
         _selection.Text = $"本次 +{_amount} 发    预计 {cost} 金币    （单次上限 500）";
+        _confirmButton.Disabled = _amount <= 0;
     }
 
-    private void Increase(int increment)
+    private void AdjustAmount(int delta)
     {
-        _amount = Math.Min(_amount + increment, TerminalCommands.MaxPurchaseAmount);
+        _amount = Math.Clamp(_amount + delta, 0, TerminalCommands.MaxPurchaseAmount);
         RefreshIfReady();
     }
 
@@ -97,6 +119,15 @@ public partial class SupplyPanel : TerminalPanel
             SetFeedback("请先选择 1–500 发弹量。", isError: true);
             return false;
         }
+        if (Store.State.IsLiveMode)
+        {
+            if (Caliber == 17 && amount % 10 != 0)
+            {
+                SetFeedback("RM2027 17 mm 补弹数量必须是 10 的倍数。", isError: true);
+                return false;
+            }
+            return true;
+        }
         if (cost > Store.State.Credits)
         {
             SetFeedback("余额不足，兑换已拒绝。", isError: true);
@@ -125,9 +156,11 @@ public partial class SupplyPanel : TerminalPanel
         var amount = _amount;
         var robotId = robot.Id;
         var cost = TerminalCommands.GetPurchaseCost(amount, Caliber);
+        var suffix = Store.State.IsLiveMode ? "确认后将发送 MQTT 补弹指令。" : "确认后将发送补弹指令。";
         AskConfirmation(
-            $"向 {robot.Id}号 {robot.Title} 补给 {amount} 发 {Caliber} mm 弹丸？\n消耗 {cost} 金币，当前余额 {Store.State.Credits}。仅修改本地演示。",
-            () => ExecutePurchase(amount, robotId, activeTeam));
+            $"向 {robot.Id}号 {robot.Title} 补给 {amount} 发 {Caliber} mm 弹丸？\n消耗 {cost} 金币，当前余额 {Store.State.Credits}。{suffix}",
+            () => ExecutePurchase(amount, robotId, activeTeam),
+            confirmText: "确认兑换");
     }
 
     private void ExecutePurchase(int amount, int robotId, TeamSide team)

@@ -15,15 +15,19 @@ public partial class ScoreboardPanel : TerminalPanel
     private static readonly float[] ColumnWidth = { 30f, 180f, 84f, 84f, 90f, 82f };
 
     private Label _summary = null!;
+    private Label _footerHint = null!;
     private readonly List<Label> _totals = new();
     private readonly List<ScoreboardRow> _rows = new();
 
     protected override void RegisterEventSubscriptions()
     {
         SubscribeRefresh<MatchClockUpdatedEvent>();
+        SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<BaseHealthUpdatedEvent>();
+        SubscribeRefresh<TeamCombatStatsUpdatedEvent>();
         SubscribeRefresh<RobotHealthUpdatedEvent>();
         SubscribeRefresh<RobotHeatPowerUpdatedEvent>();
+        SubscribeRefresh<RobotLimitsUpdatedEvent>();
         SubscribeRefresh<RobotAmmoUpdatedEvent>();
         SubscribeRefresh<DemoStateResetEvent>();
     }
@@ -70,7 +74,7 @@ public partial class ScoreboardPanel : TerminalPanel
             }
         }
 
-        TextAt(Body, "总伤害 / 冷却 / 飞镖命中未提供遥测，显示 —；功率与热量为当前值 / 上限。", new Rect2(30f, 620f, 1240f, 28f), 16, UiKit.Muted);
+        _footerHint = TextAt(Body, "总伤害 / 冷却 / 飞镖命中未提供遥测，显示 —；功率与热量为当前值 / 上限。", new Rect2(30f, 620f, 1240f, 28f), 16, UiKit.Muted);
     }
 
     public override void Refresh()
@@ -80,13 +84,30 @@ public partial class ScoreboardPanel : TerminalPanel
             return;
         }
         var state = Store.State;
-        _summary.Text = $"总伤害  —  :  —     |     第 {state.RoundIndex} 局   {FormatClock(state.RemainingSeconds)}";
+        var isLive = state.IsLiveMode;
+        if (isLive)
+        {
+            var allySide = state.ActiveTeam;
+            var allyDmg = state.GetTeam(allySide).TotalDamage;
+            var enemyDmg = state.GetTeam(allySide == TeamSide.Red ? TeamSide.Blue : TeamSide.Red).TotalDamage;
+            var redDmg = allySide == TeamSide.Red ? allyDmg : enemyDmg;
+            var blueDmg = allySide == TeamSide.Blue ? allyDmg : enemyDmg;
+            _summary.Text = $"总伤害  红 {redDmg}  :  {blueDmg} 蓝   |   控制度 {state.Red.TotalControlPoints} : {state.Blue.TotalControlPoints}   |   第 {state.RoundIndex} 局   {FormatClock(state.RemainingSeconds)}";
+            _footerHint.Text = "实时模式：显示全局伤害、控制度与本机冷却速率；未同步字段显示 —。";
+        }
+        else
+        {
+            _summary.Text = $"总伤害  —  :  —     |     第 {state.RoundIndex} 局   {FormatClock(state.RemainingSeconds)}";
+            _footerHint.Text = "总伤害 / 冷却 / 飞镖命中未提供遥测，显示 —；功率与热量为当前值 / 上限。";
+        }
 
         for (var sideIndex = 0; sideIndex < 2; sideIndex++)
         {
             var side = sideIndex == 0 ? TeamSide.Red : TeamSide.Blue;
             var team = state.GetTeam(side);
-            _totals[sideIndex].Text = $"{team.Title}     机器人剩余血量 {team.TotalHealth()}     基地 {team.BaseHealth}";
+            _totals[sideIndex].Text = isLive
+                ? $"{team.Title}   存活血量 {team.TotalHealth()}   基地 {team.BaseHealth}   前哨 {team.OutpostHealth}"
+                : $"{team.Title}     机器人剩余血量 {team.TotalHealth()}     基地 {team.BaseHealth}";
 
             for (var i = 0; i < 6 && i < team.Robots.Count; i++)
             {
@@ -100,6 +121,7 @@ public partial class ScoreboardPanel : TerminalPanel
                 row.Bar.Value = robot.Health;
                 row.Power.Text = $"{robot.Power:F0}/{robot.PowerLimit:F0}";
                 row.Heat.Text = $"{robot.Heat:F0}/{robot.HeatLimit:F0}";
+                row.Cooldown.Text = robot.HeatCooldownRate > 0f ? $"{robot.HeatCooldownRate:F0}/s" : "—";
                 row.Speed.Text = $"{robot.MuzzleSpeed:F1}";
             }
         }

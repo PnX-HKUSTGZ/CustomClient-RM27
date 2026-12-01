@@ -68,7 +68,7 @@ offset_bottom = 412.0
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.592, 0.631, 0.678, 1)
 theme_override_font_sizes/font_size = 15
-text = "本地演示 · 未连接真实设备"
+text = "就绪 · Esc 关闭面板"
 text_overrun_behavior = 3
 
 [node name="Supply" type="Panel" parent="Body"]
@@ -76,6 +76,6 @@ layout_mode = 0
 offset_left = 20.0
 offset_top = 76.0
 offset_right = 840.0
-offset_bottom = 336.0
+offset_bottom = 356.0
 mouse_filter = 1
 theme_override_styles/panel = SubResource("Section")

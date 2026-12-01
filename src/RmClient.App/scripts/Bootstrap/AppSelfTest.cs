@@ -1,8 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
+using RmClient.App.Ui.Components;
 using RmClient.App.Ui.Hud;
 using RmClient.App.Ui.Panels;
+using RmClient.App.Ui.Widgets;
+using RmClient.Core.Settings;
 using RmClient.Core.State;
 
 namespace RmClient.App.Bootstrap;
@@ -37,11 +41,15 @@ public static class AppSelfTest
         Check(root.Store is not null && root.Commands is not null && root.Settings is not null, "Core services initialized");
         Check(string.IsNullOrEmpty(panels.CurrentPanel), "PanelHost starts closed");
         Check(hud.GetNode<Label>("%RedBaseHealth").Text == "5000", "HUD binds red base health");
+        Check(hud.GetNode<BeveledBar>("%RedBaseBar").Segment == 0f && hud.GetNode<BeveledBar>("%BlueBaseBar").Segment == 0f,
+            "Top base health bars render continuously (Segment == 0)");
+        Check(hud.GetNode<BeveledBar>("%LocalHealthBar").Segment > 0f,
+            "Center local health bar remains segmented");
         Check(hud.GetNode<Label>("%Credits").Text.Contains("650"), "HUD binds initial credits");
         Check(hud.GetNode<Label>("%Time").Text == "1:56", "HUD binds initial 116s clock");
         Check(hud.Portrait.RobotId == 3 && hud.Portrait.Side == "red", "Portrait binds initial red infantry 3");
 
-        // 2. All 11 panels mutually exclusive
+        // 2. All 11 panels mutually exclusive + initial focus check
         foreach (var id in PanelHost.PanelIds)
         {
             panels.ShowPanel(id);
@@ -54,6 +62,11 @@ public static class AppSelfTest
                 }
             }
             Check(visibleCount == 1 && panels.CurrentPanel == id, $"Single visible panel: {id}");
+            var activePanel = panels.GetPanel(id);
+            var focusOwner = root.GetViewport().GuiGetFocusOwner();
+            Check(
+                focusOwner is not null && activePanel is not null && activePanel.IsAncestorOf(focusOwner),
+                $"Opening panel {id} sets non-null GuiGetFocusOwner inside panel");
         }
         panels.CloseAll();
         Check(string.IsNullOrEmpty(panels.CurrentPanel), "CloseAll hides active panel");
@@ -85,10 +98,17 @@ public static class AppSelfTest
         {
             var creditsBefore = root.Store!.State.Credits;
             var ammoBefore = root.Store.State.GetActiveRobot()!.Ammo;
+            var confirmBtn = FindButton(supply17, "兑换 · 需确认");
+            Check(confirmBtn is not null && confirmBtn.Disabled, "Supply17 confirm button starts disabled when amount == 0");
             PressButton(supply17, "+20");
+            Check(confirmBtn is not null && !confirmBtn.Disabled, "Supply17 confirm button enables after +20");
             PressButton(supply17, "兑换 · 需确认");
-            Check(FindButton(supply17, "确认兑换") is not null, "Supply17 opens confirmation dialog");
+            Check(supply17.IsConfirmationOpen && FindButton(supply17, "确认兑换") is not null, "Supply17 opens confirmation dialog");
             Check(root.Store.State.Credits == creditsBefore, "Unconfirmed purchase does not charge");
+            // Esc should dismiss confirmation modal first without closing the panel
+            SendKey(root, Key.Escape, pressed: true);
+            Check(!supply17.IsConfirmationOpen && panels.CurrentPanel == PanelHost.Supply17, "Esc dismisses confirmation modal without closing panel");
+            PressButton(supply17, "兑换 · 需确认");
             PressButton(supply17, "取消");
             Check(root.Store.State.Credits == creditsBefore, "Cancelled purchase leaves credits unchanged");
             PressButton(supply17, "兑换 · 需确认");
@@ -105,7 +125,7 @@ public static class AppSelfTest
         var supply42 = panels.GetPanel(PanelHost.Supply42) as SupplyPanel;
         Check(supply42 is not null && supply42.Caliber == 42, "Supply42 panel exported Caliber == 42");
 
-        // 6. Map panel markers + I shortcut suppression while map active
+        // 6. Map panel markers + receiver selection + I shortcut suppression while map active
         SendKey(root, Key.M, pressed: true);
         Check(panels.CurrentPanel == PanelHost.Map, "Key M opens map panel");
         SendKey(root, Key.I, pressed: true);
@@ -113,6 +133,9 @@ public static class AppSelfTest
         var mapPanel = panels.GetPanel(PanelHost.Map) as MapPanel;
         if (mapPanel is not null)
         {
+            Check(mapPanel.ReceiverIds.Contains(Core.Commands.TerminalCommands.TeamReceiver), "MapPanel receiver list includes team broadcast");
+            mapPanel.SelectReceiverById(Core.Commands.TerminalCommands.TeamReceiver);
+            Check(mapPanel.SelectedReceiverId == Core.Commands.TerminalCommands.TeamReceiver, "MapPanel selects team receiver");
             Check(mapPanel.ArenaMapView.AddMarker(new Vector2(0.4f, 0.5f), "attack"), "ArenaMap adds valid marker");
             Check(mapPanel.ArenaMapView.MarkerCount == 1, "ArenaMap tracks marker count");
             Check(mapPanel.ArenaMapView.UndoLastMarker(), "ArenaMap undoes last marker");
@@ -143,9 +166,407 @@ public static class AppSelfTest
         // 10. Native rm_video GDExtension registered
         Check(Video.VideoLink.IsAvailable(), "rm_video GDExtension classes RmVideoSession & RmVideoSurface available");
 
+        // 11. Static demo ignores live MQTT transport and preserves default MQTT settings
+        Check(!root.Commands!.IsLiveTransport, "Static demo keeps Commands in local demo mode");
+        var mqttCfg = root.Settings!.Current.ToMqttConfig();
+        Check(mqttCfg.Port is >= 1 and <= 65535 && !string.IsNullOrWhiteSpace(mqttCfg.Host), "MQTT settings defaults are valid");
+
+        // 12. Text input focus protects global panel shortcuts
+        SendKey(root, Key.P, pressed: true);
+        Check(panels.CurrentPanel == PanelHost.Settings, "Key P opens settings for focus check");
+        var settingsPanel = panels.GetPanel(PanelHost.Settings) as SettingsPanel;
+        var hostEdit = settingsPanel is not null ? FindLineEdit(settingsPanel) : null;
+        Check(hostEdit is not null, "SettingsPanel exposes LineEdit for MQTT host");
+        if (hostEdit is not null)
+        {
+            hostEdit.GrabFocus();
+            SendKey(root, Key.M, pressed: true);
+            Check(panels.CurrentPanel == PanelHost.Settings, "Key M does not switch panel while LineEdit has focus");
+            hostEdit.ReleaseFocus();
+        }
+
+        // 13. Multi-resolution layout drift check (16:9, 21:9, 16:10, 4:3)
+        var originalSize = root.Size;
+        root.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
+        var resolutions = new (string Label, Vector2 Size)[]
+        {
+            ("16:9", new Vector2(2560f, 1440f)),
+            ("21:9", new Vector2(3413f, 1440f)),
+            ("16:10", new Vector2(2560f, 1600f)),
+            ("4:3", new Vector2(2560f, 1920f)),
+        };
+        foreach (var (label, res) in resolutions)
+        {
+            root.Size = res;
+            var expected = new Rect2(Vector2.Zero, res);
+            var hudRect = new Rect2(hud.Position, hud.Size);
+            var customRect = new Rect2(customUi.Position, customUi.Size);
+            Check(RectNearlyEqual(hudRect, expected), $"BattleHud matches exact {label} ({res.X:F0}x{res.Y:F0}) rect with 0 drift");
+            Check(RectNearlyEqual(customRect, expected), $"CustomUiLayer matches exact {label} ({res.X:F0}x{res.Y:F0}) rect with 0 drift");
+        }
+        root.Size = originalSize;
+        root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+
+        // 14. Panel bounds & overlap sanity checks (SettingsPanel & MapPanel)
+        panels.ShowPanel(PanelHost.Settings);
+        if (settingsPanel is not null)
+        {
+            var panelRect = settingsPanel.GetGlobalRect();
+            var footerRect = settingsPanel.Footer.GetGlobalRect();
+            var saveBtn = FindButton(settingsPanel, "保存设置");
+            var loadBtn = FindButton(settingsPanel, "重新读取");
+            Check(saveBtn is not null && loadBtn is not null, "SettingsPanel exposes Save and Reload buttons");
+            if (saveBtn is not null && loadBtn is not null)
+            {
+                var saveRect = saveBtn.GetGlobalRect();
+                var loadRect = loadBtn.GetGlobalRect();
+                Check(panelRect.Encloses(saveRect) && panelRect.Encloses(loadRect), "SettingsPanel action buttons stay inside panel bounds");
+                Check(panelRect.Encloses(footerRect), "SettingsPanel Footer stays inside panel bounds");
+                Check(!saveRect.Intersects(footerRect) && !loadRect.Intersects(footerRect), "SettingsPanel action buttons do not overlap Footer");
+                Check(saveRect.End.Y < footerRect.Position.Y && loadRect.End.Y < footerRect.Position.Y, "SettingsPanel action buttons sit cleanly above Footer");
+                Check(!saveRect.Intersects(loadRect), "SettingsPanel Save and Reload buttons do not overlap");
+                Check(saveRect.Position.X > panelRect.Position.X + 1400f && loadRect.End.X <= panelRect.End.X - 16f,
+                    "SettingsPanel action buttons align with widened right edge");
+            }
+        }
+
+        panels.ShowPanel(PanelHost.Map);
+        if (mapPanel is not null)
+        {
+            var mapPanelRect = mapPanel.GetGlobalRect();
+            var mapArea = mapPanel.Body.GetNode<Control>("MapArea");
+            var markerControls = mapPanel.Body.GetNode<Control>("MarkerControls");
+            var mapAreaRect = mapArea.GetGlobalRect();
+            var controlsRect = markerControls.GetGlobalRect();
+            var mapFooterRect = mapPanel.Footer.GetGlobalRect();
+            Check(mapPanelRect.Encloses(mapAreaRect) && mapPanelRect.Encloses(controlsRect), "MapPanel MapArea and MarkerControls stay inside panel bounds");
+            Check(!mapAreaRect.Intersects(controlsRect), "MapPanel MapArea and MarkerControls do not overlap");
+            Check(MathF.Abs(mapAreaRect.Position.Y - controlsRect.Position.Y) < 0.5f
+                  && MathF.Abs(mapAreaRect.End.Y - controlsRect.End.Y) < 0.5f,
+                "MapPanel MapArea and MarkerControls share aligned top/bottom baselines");
+            Check(!mapAreaRect.Intersects(mapFooterRect) && !controlsRect.Intersects(mapFooterRect), "MapPanel content does not overlap Footer");
+        }
+
         panels.CloseAll();
+
+        // 15. HUD layout zones, multi-resolution bounds accuracy, non-overlap, minimap collapse & edit overlay toolbar
+        var settingsData = root.Settings!.Current;
+        var savedMinimapVisible = settingsData.ShowMinimap;
+        var savedMinimapCollapsed = settingsData.MinimapCollapsed;
+        settingsData.ResetAllHudLayouts();
+        settingsData.ShowMinimap = true;
+        settingsData.MinimapCollapsed = false;
+        root.Settings.NotifyChanged();
+
+        root.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
+        root.Size = new Vector2(2560f, 1440f);
+        var defaultBounds = new Dictionary<string, Rect2>(StringComparer.Ordinal);
+        foreach (var (id, label) in HudElementIds.HudZones)
+        {
+            var zoneRect = hud.LayoutController.GetZoneBounds(id, settingsData);
+            defaultBounds[id] = zoneRect;
+            Check(zoneRect.Size.X > 10f && zoneRect.Size.Y > 10f, $"HUD zone '{id}' ({label}) has positive bounds: {zoneRect}");
+            var actualUnion = ComputeActualZoneVisualRect(hud, id);
+            Check(actualUnion.HasValue && RectNearlyEqual(zoneRect, actualUnion.Value, 2.0f),
+                $"HUD zone '{id}' GetZoneBounds {zoneRect} matches actual node union {actualUnion}");
+        }
+
+        for (var i = 0; i < HudElementIds.HudZones.Length; i++)
+        {
+            for (var j = i + 1; j < HudElementIds.HudZones.Length; j++)
+            {
+                var idA = HudElementIds.HudZones[i].Id;
+                var idB = HudElementIds.HudZones[j].Id;
+                Check(!defaultBounds[idA].Intersects(defaultBounds[idB]),
+                    $"Default HUD zones '{idA}' and '{idB}' do not overlap at 2560x1440");
+            }
+        }
+
+        // Apply offset + scale and verify zone bounds track actual transformed nodes across aspect ratios
+        var upperRightLayout = settingsData.GetHudLayout(HudElementIds.UpperRightSlot);
+        upperRightLayout.OffsetX = -40f;
+        upperRightLayout.OffsetY = 20f;
+        upperRightLayout.Scale = 1.25f;
+
+        var redSquadLayout = settingsData.GetHudLayout(HudElementIds.RedSquad);
+        redSquadLayout.OffsetX = 30f;
+        redSquadLayout.OffsetY = -25f;
+        redSquadLayout.Scale = 0.85f;
+
+        var localStatusLayout = settingsData.GetHudLayout(HudElementIds.LocalStatus);
+        localStatusLayout.OffsetX = 20f;
+        localStatusLayout.OffsetY = -15f;
+        localStatusLayout.Scale = 1.10f;
+        root.Settings.NotifyChanged();
+
+        foreach (var (label, res) in resolutions)
+        {
+            root.Size = res;
+            foreach (var testId in new[] { HudElementIds.TopBar, HudElementIds.UpperRightSlot, HudElementIds.RedSquad, HudElementIds.LocalStatus, HudElementIds.Minimap })
+            {
+                var expectedZone = hud.LayoutController.GetZoneBounds(testId, settingsData);
+                var actualZone = ComputeActualZoneVisualRect(hud, testId);
+                Check(actualZone.HasValue && RectNearlyEqual(expectedZone, actualZone.Value, 2.0f),
+                    $"Transformed zone '{testId}' matches actual nodes at {label} ({res.X:F0}x{res.Y:F0})");
+            }
+        }
+
+        root.Size = new Vector2(2560f, 1440f);
+        var minimapDock = hud.GetNode<MinimapDock>("%MinimapDock");
+        minimapDock.SetCollapsed(true, persist: false);
+        var collapsedBounds = hud.LayoutController.GetZoneBounds(HudElementIds.Minimap, settingsData);
+        Check(MathF.Abs(collapsedBounds.Size.Y - MinimapDock.HeaderHeight) <= 1.0f,
+            $"Collapsed minimap bounds height matches header ({MinimapDock.HeaderHeight})");
+        minimapDock.SetCollapsed(false, persist: false);
+        var expandedBounds = hud.LayoutController.GetZoneBounds(HudElementIds.Minimap, settingsData);
+        Check(MathF.Abs(expandedBounds.Size.Y - MinimapDock.ExpandedHeight) <= 1.0f,
+            $"Expanded minimap bounds height matches expanded ({MinimapDock.ExpandedHeight})");
+
+        var upperLeftSlot = hud.GetNode<HudSlotContainer>("%UpperLeftSlot");
+        settingsData.GetHudLayout(HudElementIds.UpperLeftSlot).Visible = false;
+        root.Settings.NotifyChanged();
+        Check(!upperLeftSlot.Visible, "Hiding UpperLeftSlot via layout settings hides slot node");
+        settingsData.GetHudLayout(HudElementIds.UpperLeftSlot).Visible = true;
+        root.Settings.NotifyChanged();
+        Check(upperLeftSlot.Visible == upperLeftSlot.HasMountedWidget, "Restoring UpperLeftSlot visibility matches mounted state");
+
+        hud.SetLayoutEditMode(true);
+        Check(hud.IsLayoutEditMode, "SetLayoutEditMode(true) activates edit overlay");
+        var toolbar = hud.LayoutEditOverlay.Toolbar;
+        var toolbarRect = new Rect2(Vector2.Zero, toolbar.Size);
+        var row1 = hud.LayoutEditOverlay.ToolbarRow1Controls;
+        var row2 = hud.LayoutEditOverlay.ToolbarRow2Controls;
+        for (var i = 0; i < row1.Count; i++)
+        {
+            var r1 = new Rect2(row1[i].Position, row1[i].Size);
+            Check(toolbarRect.Encloses(r1), $"Edit toolbar row1 control {i} fits inside toolbar");
+            for (var k = i + 1; k < row1.Count; k++)
+            {
+                var r1b = new Rect2(row1[k].Position, row1[k].Size);
+                Check(!r1.Intersects(r1b), $"Edit toolbar row1 controls {i} & {k} do not overlap");
+            }
+            for (var j = 0; j < row2.Count; j++)
+            {
+                var r2 = new Rect2(row2[j].Position, row2[j].Size);
+                Check(!r1.Intersects(r2), $"Edit toolbar row1[{i}] & row2[{j}] do not overlap");
+            }
+        }
+        for (var i = 0; i < row2.Count; i++)
+        {
+            var r2a = new Rect2(row2[i].Position, row2[i].Size);
+            Check(toolbarRect.Encloses(r2a), $"Edit toolbar row2 control {i} fits inside toolbar");
+            for (var j = i + 1; j < row2.Count; j++)
+            {
+                var r2b = new Rect2(row2[j].Position, row2[j].Size);
+                Check(!r2a.Intersects(r2b), $"Edit toolbar row2 controls {i} & {j} do not overlap");
+            }
+        }
+
+        // Verify Esc exits edit mode cleanly (note: AppRoot Esc handler does not mutate config when we close via SetLayoutEditMode)
+        hud.SetLayoutEditMode(false);
+        Check(!hud.IsLayoutEditMode, "SetLayoutEditMode(false) closes edit overlay");
+
+        // 16. Secondary panel customization, expanded ranges (30-250%, 5-100%, 1% step) & edit-mode wakeup
+        var overlay = hud.LayoutEditOverlay;
+        Check(Math.Abs(overlay.ScaleSlider.MinValue - 30.0) < 0.01
+              && Math.Abs(overlay.ScaleSlider.MaxValue - 250.0) < 0.01
+              && Math.Abs(overlay.ScaleSlider.Step - 1.0) < 0.01,
+            "Edit overlay scale slider supports 30%-250% at 1% step");
+        Check(Math.Abs(overlay.OpacitySlider.MinValue - 5.0) < 0.01
+              && Math.Abs(overlay.OpacitySlider.MaxValue - 100.0) < 0.01
+              && Math.Abs(overlay.OpacitySlider.Step - 1.0) < 0.01,
+            "Edit overlay opacity slider supports 5%-100% at 1% step");
+
+        hud.SetLayoutEditMode(true);
+        panels.SetPreviewMode(true);
+        var quickBar = overlay.PanelQuickBar;
+        var quickRect = quickBar.GetGlobalRect();
+        var toolbarGlobalRect = toolbar.GetGlobalRect();
+        Check(!quickRect.Intersects(toolbarGlobalRect), "PanelQuickBar and LayoutToolbar do not overlap");
+        for (var i = 0; i < overlay.PanelQuickButtons.Count; i++)
+        {
+            var btnRectA = overlay.PanelQuickButtons[i].GetGlobalRect();
+            Check(quickRect.Encloses(btnRectA), $"PanelQuickBar button {i} stays inside PanelQuickBar");
+            for (var j = i + 1; j < overlay.PanelQuickButtons.Count; j++)
+            {
+                Check(!btnRectA.Intersects(overlay.PanelQuickButtons[j].GetGlobalRect()),
+                    $"PanelQuickBar buttons {i} & {j} do not overlap");
+            }
+        }
+
+        // Wake MapPanel in edit mode with Key.M
+        SendKey(root, Key.M, pressed: true);
+        Check(panels.CurrentPanel == PanelHost.Map
+              && overlay.ActivePanelId == PanelHost.Map
+              && overlay.SelectedId == HudElementIds.PanelMap,
+            "Pressing M in layout edit mode wakes MapPanel for editing");
+
+        var mapLayout = settingsData.GetHudLayout(HudElementIds.PanelMap);
+        mapLayout.OffsetX = 80f;
+        mapLayout.OffsetY = -40f;
+        mapLayout.Scale = 0.47f;
+        mapLayout.Opacity = 0.13f;
+        root.Settings.NotifyChanged();
+        var mapCtrl = panels.GetPanel(PanelHost.Map)!;
+        Check(MathF.Abs(mapCtrl.Scale.X - 0.47f) < 0.01f && MathF.Abs(mapCtrl.Modulate.A - 0.13f) < 0.01f,
+            "MapPanel applies 1%-precision expanded scale (47%) and opacity (13%)");
+
+        foreach (var (label, res) in new[] { ("16:9", new Vector2(2560f, 1440f)), ("21:9", new Vector2(3413f, 1440f)) })
+        {
+            root.Size = res;
+            var expectedMapRect = hud.LayoutController.GetZoneBounds(HudElementIds.PanelMap, settingsData);
+            var actualMapRect = new Rect2(mapCtrl.Position, mapCtrl.Size * mapCtrl.Scale);
+            Check(RectNearlyEqual(expectedMapRect, actualMapRect, 2.0f),
+                $"MapPanel custom bounds match GetZoneBounds at {label}");
+        }
+
+        mapLayout.Scale = 2.15f;
+        root.Settings.NotifyChanged();
+        Check(MathF.Abs(mapCtrl.Scale.X - 2.15f) < 0.01f, "MapPanel applies enlarged scale (215%)");
+
+        // Held key (Tab) wakes Scoreboard and stays open on key release during edit mode
+        SendKey(root, Key.Tab, pressed: true);
+        SendKey(root, Key.Tab, pressed: false);
+        Check(panels.CurrentPanel == PanelHost.Scoreboard && overlay.ActivePanelId == PanelHost.Scoreboard,
+            "Held shortcut Tab wakes Scoreboard and stays open on key release in edit mode");
+
+        // First Esc returns from secondary panel to main HUD edit without closing edit mode
+        SendKey(root, Key.Escape, pressed: true);
+        Check(string.IsNullOrEmpty(panels.CurrentPanel) && hud.IsLayoutEditMode && overlay.ActivePanelId is null,
+            "First Esc in secondary panel edit returns to main HUD edit mode");
+
+        hud.SetLayoutEditMode(false);
+        panels.SetPreviewMode(false);
+        panels.CloseAll();
+
+        // Outside edit mode, opening MapPanel preserves custom scale and opacity (not overwritten by UiMotion.Present)
+        mapLayout.OffsetX = -30f;
+        mapLayout.OffsetY = 25f;
+        mapLayout.Scale = 0.82f;
+        mapLayout.Opacity = 0.73f;
+        SendKey(root, Key.M, pressed: true);
+        Check(panels.CurrentPanel == PanelHost.Map
+              && MathF.Abs(mapCtrl.Scale.X - 0.82f) < 0.01f
+              && MathF.Abs(mapCtrl.Modulate.A - 0.73f) < 0.01f,
+            "Opening MapPanel in normal mode preserves custom scale (82%) and opacity (73%)");
+        panels.CloseAll();
+
+        settingsData.ResetAllHudLayouts();
+        settingsData.ShowMinimap = savedMinimapVisible;
+        settingsData.MinimapCollapsed = savedMinimapCollapsed;
+        root.Settings.NotifyChanged();
+        root.Size = originalSize;
+        root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+
         GD.Print($"Godot C# SelfTest summary: {checks - failures.Count}/{checks} passed, {failures.Count} failed.");
         root.GetTree().Quit(failures.Count == 0 ? 0 : 1);
+    }
+
+    private static Rect2? ComputeActualZoneVisualRect(BattleHud hud, string zoneId)
+    {
+        var nodes = new List<Control?>();
+        switch (zoneId)
+        {
+            case HudElementIds.TopBar:
+                nodes.AddRange(new Control?[]
+                {
+                    hud.GetNodeOrNull<Control>("MatchPlate"),
+                    hud.GetNodeOrNull<Control>("%Round"), hud.GetNodeOrNull<Control>("%Time"),
+                    hud.GetNodeOrNull<Control>("%RedScore"), hud.GetNodeOrNull<Control>("ScoreSep"),
+                    hud.GetNodeOrNull<Control>("%BlueScore"), hud.GetNodeOrNull<Control>("EconomyPlate"),
+                    hud.GetNodeOrNull<Control>("%Credits"), hud.GetNodeOrNull<Control>("RedLogo"),
+                    hud.GetNodeOrNull<Control>("BlueLogo"), hud.GetNodeOrNull<Control>("%RedBaseHealth"),
+                    hud.GetNodeOrNull<Control>("BaseCaption"), hud.GetNodeOrNull<Control>("%BlueBaseHealth"),
+                    hud.GetNodeOrNull<Control>("%RedBaseBar"), hud.GetNodeOrNull<Control>("%BlueBaseBar"),
+                    hud.GetNodeOrNull<Control>("%RedOutpost"), hud.GetNodeOrNull<Control>("%BlueOutpost"),
+                    hud.GetNodeOrNull<Control>("AliveRedPlate"), hud.GetNodeOrNull<Control>("%AliveRed"),
+                    hud.GetNodeOrNull<Control>("AliveBluePlate"), hud.GetNodeOrNull<Control>("%AliveBlue"),
+                    hud.GetNodeOrNull<Control>("%DemoBadge"), hud.GetNodeOrNull<Control>("%VideoStatus"),
+                });
+                break;
+            case HudElementIds.UpperLeftSlot:
+                nodes.Add(hud.GetNodeOrNull<Control>("%UpperLeftSlot"));
+                break;
+            case HudElementIds.UpperRightSlot:
+                nodes.Add(hud.GetNodeOrNull<Control>("%UpperRightSlot"));
+                break;
+            case HudElementIds.Minimap:
+                nodes.Add(hud.GetNodeOrNull<Control>("%MinimapDock"));
+                break;
+            case HudElementIds.RedSquad:
+                nodes.Add(hud.GetNodeOrNull<Control>("RedSquadTitle"));
+                nodes.Add(hud.GetNodeOrNull<Control>("RedSquadTick"));
+                foreach (var child in hud.GetChildren())
+                {
+                    if (child is RobotCard rc && rc.Side != "blue") nodes.Add(rc);
+                }
+                break;
+            case HudElementIds.BlueSquad:
+                nodes.Add(hud.GetNodeOrNull<Control>("BlueSquadTitle"));
+                nodes.Add(hud.GetNodeOrNull<Control>("BlueSquadTick"));
+                foreach (var child in hud.GetChildren())
+                {
+                    if (child is RobotCard rc && rc.Side == "blue") nodes.Add(rc);
+                }
+                break;
+            case HudElementIds.LocalStatus:
+                nodes.AddRange(new Control?[]
+                {
+                    hud.Portrait, hud.GetNodeOrNull<Control>("ActiveIdPlate"),
+                    hud.GetNodeOrNull<Control>("%ActiveId"), hud.GetNodeOrNull<Control>("%LocalHealth"),
+                    hud.GetNodeOrNull<Control>("%Ammo"), hud.GetNodeOrNull<Control>("%CombatState"),
+                    hud.GetNodeOrNull<Control>("AmmoLabel"), hud.GetNodeOrNull<Control>("%EnergyBar"),
+                    hud.GetNodeOrNull<Control>("%LocalHealthBar"), hud.GetNodeOrNull<Control>("%BufferText"),
+                    hud.GetNodeOrNull<Control>("%HeatText"), hud.GetNodeOrNull<Control>("%BufferBar"),
+                    hud.GetNodeOrNull<Control>("ExchangePrompt"), hud.GetNodeOrNull<Control>("RunePrompt"),
+                });
+                break;
+            case HudElementIds.Messages:
+                nodes.AddRange(new Control?[]
+                {
+                    hud.GetNodeOrNull<Control>("SystemFrame"), hud.GetNodeOrNull<Control>("SystemTag"),
+                    hud.GetNodeOrNull<Control>("%SystemEvents"), hud.GetNodeOrNull<Control>("RobotFrame"),
+                    hud.GetNodeOrNull<Control>("RobotTag"), hud.GetNodeOrNull<Control>("%RobotMessages"),
+                });
+                break;
+            case HudElementIds.ModuleStatus:
+                nodes.Add(hud.GetNodeOrNull<Control>("ModuleStatusBar"));
+                break;
+            case HudElementIds.MuzzleInfo:
+                nodes.Add(hud.GetNodeOrNull<Control>("MuzzleLabel"));
+                nodes.Add(hud.GetNodeOrNull<Control>("%MuzzleSpeed"));
+                break;
+        }
+
+        var hasRect = false;
+        var union = new Rect2();
+        foreach (var node in nodes)
+        {
+            if (node is null || !node.Visible) continue;
+            var rect = new Rect2(node.Position, node.Size * node.Scale);
+            if (node is not MinimapDock && node is not HudSlotContainer)
+            {
+                foreach (var child in node.GetChildren())
+                {
+                    if (child is Control c && c.Visible)
+                    {
+                        var cr = new Rect2(node.Position + c.Position * node.Scale, c.Size * node.Scale);
+                        rect = rect.Merge(cr);
+                    }
+                }
+            }
+            union = hasRect ? union.Merge(rect) : rect;
+            hasRect = true;
+        }
+        return hasRect ? union : null;
+    }
+
+    private static bool RectNearlyEqual(Rect2 a, Rect2 b, float eps = 0.01f)
+    {
+        return MathF.Abs(a.Position.X - b.Position.X) <= eps
+               && MathF.Abs(a.Position.Y - b.Position.Y) <= eps
+               && MathF.Abs(a.Size.X - b.Size.X) <= eps
+               && MathF.Abs(a.Size.Y - b.Size.Y) <= eps;
     }
 
     private static void SendKey(AppRoot root, Key key, bool pressed)
@@ -180,5 +601,22 @@ public static class AppSelfTest
     {
         var btn = FindButton(root, text);
         btn?.EmitSignal(BaseButton.SignalName.Pressed);
+    }
+
+    private static LineEdit? FindLineEdit(Node root)
+    {
+        if (root is LineEdit edit && edit.Visible)
+        {
+            return edit;
+        }
+        foreach (var child in root.GetChildren())
+        {
+            var found = FindLineEdit(child);
+            if (found is not null)
+            {
+                return found;
+            }
+        }
+        return null;
     }
 }

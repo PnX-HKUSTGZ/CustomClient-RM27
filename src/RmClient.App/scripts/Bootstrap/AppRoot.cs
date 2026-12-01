@@ -16,7 +16,9 @@ using RmClient.Core.Settings;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
 using RmClient.Transport.Demo;
+using RmClient.Transport.Mqtt;
 using RmClient.Transport.Peripherals;
+using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.App.Bootstrap;
 
@@ -37,6 +39,7 @@ public partial class AppRoot : Control
 
     private BattleHud _hud = null!;
     private PanelHost _panels = null!;
+    private HudLayoutEditOverlay _layoutEditOverlay = null!;
     private VideoSurface _videoSurface = null!;
     private CustomUiLayer _customUiLayer = null!;
     private Label _toast = null!;
@@ -46,6 +49,9 @@ public partial class AppRoot : Control
     private readonly List<string> _heldPanels = new();
     private string _persistentPanel = string.Empty;
     private bool _paused;
+
+    private GodotMainThreadDispatcher _dispatcher = null!;
+    private MqttConnectionConfig? _mqttConfig;
 
     private VideoStreamConfig? _videoConfig;
     private bool _videoRestartPending;
@@ -63,6 +69,7 @@ public partial class AppRoot : Control
 
         Bus = new EventBus((eventType, ex) =>
             GD.PushError($"[EventBus] Handler for {eventType.Name} failed: {ex}"));
+        _dispatcher = new GodotMainThreadDispatcher();
         Store = new TerminalStore(Bus, DemoScenario.CreateInitialState);
         Commands = new TerminalCommands(Store);
         Settings = new UserSettingsService(Bus, new GodotSettingsRepository());
@@ -83,8 +90,20 @@ public partial class AppRoot : Control
 
         _panels.Show();
         _panels.Bind(Store, Commands, Settings);
-        _panels.ClearRequested += _customUiLayer.ClearWidgets;
+        _panels.BindLayout(_hud.LayoutController);
+        _panels.ClearRequested += OnClearCustomUi;
+        _panels.LayoutEditRequested += OnLayoutEditRequested;
+        _panels.PanelChanged += OnPanelChanged;
         _hud.PanelRequested += TogglePanel;
+
+        _layoutEditOverlay = new HudLayoutEditOverlay { Name = "HudLayoutEditOverlay" };
+        AddChild(_layoutEditOverlay);
+        MoveChild(_layoutEditOverlay, _panels.GetIndex() + 1);
+        _hud.AttachLayoutEditOverlay(_layoutEditOverlay);
+        _layoutEditOverlay.Initialize(_hud.LayoutController, Settings);
+        _layoutEditOverlay.PanelWakeRequested += OnEditOverlayPanelWakeRequested;
+        _layoutEditOverlay.EditClosed += OnEditOverlayClosed;
+        UiMotion.AttachButtons(_layoutEditOverlay.Toolbar);
 
         _subscriptions.Add(Bus.Subscribe<CommandFeedbackEvent>(e => ShowFeedback(e.Message)));
         _subscriptions.Add(Bus.Subscribe<SettingsChangedEvent>(_ => ApplySettings()));
@@ -100,15 +119,20 @@ public partial class AppRoot : Control
             return;
         }
 
-        if (!HasCmdlineArg("--static-demo"))
+        if (AppLiveVerify.TryParseArgs(out var liveVerifyTimeout))
+        {
+            AddChild(new AppLiveVerify(this, liveVerifyTimeout, IsVideoAllowed()));
+        }
+
+        if (!HasCmdlineArg("--static-demo") && !Telemetry.IsRunning)
         {
             Telemetry.Start();
         }
 
-        var window = GetWindow();
-        if (window is not null)
+        if (DisplayServer.GetName() != "headless")
         {
-            window.Title = "RoboMaster · 自定义选手端";
+            DisplayServer.WindowSetTitle("RoboMaster · 自定义选手端");
+            Callable.From(() => DisplayServer.WindowSetTitle("RoboMaster · 自定义选手端")).CallDeferred();
         }
     }
 
@@ -119,7 +143,39 @@ public partial class AppRoot : Control
 
     public override void _ExitTree()
     {
+        _dispatcher?.BeginShutdown();
+
+        if (VideoStream is not null && IsInstanceValid(VideoStream))
+        {
+            VideoStream.StatusChanged -= OnVideoStatus;
+            VideoStream.Stop();
+        }
+        if (_hud is not null && IsInstanceValid(_hud))
+        {
+            _hud.PanelRequested -= TogglePanel;
+        }
+        if (_panels is not null && IsInstanceValid(_panels))
+        {
+            _panels.ClearRequested -= OnClearCustomUi;
+            _panels.LayoutEditRequested -= OnLayoutEditRequested;
+            _panels.PanelChanged -= OnPanelChanged;
+        }
+        if (_layoutEditOverlay is not null && IsInstanceValid(_layoutEditOverlay))
+        {
+            _layoutEditOverlay.PanelWakeRequested -= OnEditOverlayPanelWakeRequested;
+            _layoutEditOverlay.EditClosed -= OnEditOverlayClosed;
+        }
+        if (_toastTimer is not null && IsInstanceValid(_toastTimer))
+        {
+            _toastTimer.Timeout -= FadeFeedback;
+        }
+        if (_toast is not null && IsInstanceValid(_toast))
+        {
+            UiMotion.Cancel(_toast, "toast_exit");
+        }
+
         Telemetry?.Stop();
+        (Telemetry as IDisposable)?.Dispose();
         Peripherals?.Dispose();
         foreach (var sub in _subscriptions)
         {
@@ -136,6 +192,79 @@ public partial class AppRoot : Control
         }
 
         var key = keyEvent.PhysicalKeycode != Key.None ? keyEvent.PhysicalKeycode : keyEvent.Keycode;
+        if (_hud.IsLayoutEditMode)
+        {
+            if (!keyEvent.Pressed)
+            {
+                if (key is Key.Tab or Key.Quoteleft or Key.F12 or Key.P or Key.M or Key.O or Key.I or Key.H or Key.F or Key.K or Key.F8)
+                {
+                    GetViewport().SetInputAsHandled();
+                }
+                return;
+            }
+            if (key == Key.Escape)
+            {
+                if (_layoutEditOverlay.ActivePanelId is not null)
+                {
+                    OnEditOverlayPanelWakeRequested(null);
+                }
+                else
+                {
+                    _hud.SetLayoutEditMode(false);
+                    OnEditOverlayClosed();
+                    Settings?.Save();
+                }
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (_layoutEditOverlay.HandleNudgeKey(key, keyEvent.ShiftPressed))
+            {
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            var editPanelId = key switch
+            {
+                Key.Tab => PanelHost.Scoreboard,
+                Key.Quoteleft => PanelHost.Modules,
+                Key.F12 => PanelHost.Help,
+                Key.P => PanelHost.Settings,
+                Key.M => PanelHost.Map,
+                Key.O => PanelHost.Supply17,
+                Key.I => PanelHost.Supply42,
+                Key.H => PanelHost.Exchange,
+                Key.F => PanelHost.Rune,
+                Key.K => PanelHost.Deployment,
+                Key.F8 => PanelHost.Settlement,
+                _ => string.Empty,
+            };
+            if (!string.IsNullOrEmpty(editPanelId))
+            {
+                var nextId = _layoutEditOverlay.ActivePanelId == editPanelId ? null : editPanelId;
+                OnEditOverlayPanelWakeRequested(nextId);
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            return;
+        }
+
+        var focusOwner = GetViewport()?.GuiGetFocusOwner();
+        if (focusOwner is LineEdit or TextEdit)
+        {
+            if (key == Key.Escape && keyEvent.Pressed)
+            {
+                if (_panels.TryDismissActiveConfirmation())
+                {
+                    GetViewport().SetInputAsHandled();
+                    return;
+                }
+                (focusOwner as Control)?.ReleaseFocus();
+                _persistentPanel = string.Empty;
+                _heldPanels.Clear();
+                _panels.CloseAll();
+                GetViewport().SetInputAsHandled();
+            }
+            return;
+        }
         var heldId = key switch
         {
             Key.Tab => PanelHost.Scoreboard,
@@ -186,12 +315,23 @@ public partial class AppRoot : Control
                 requested = PanelHost.Deployment;
                 break;
             case Key.Escape:
+                if (_panels.TryDismissActiveConfirmation())
+                {
+                    handled = true;
+                    break;
+                }
                 _persistentPanel = string.Empty;
                 _heldPanels.Clear();
                 _panels.CloseAll();
                 handled = true;
                 break;
             case Key.F5:
+                if (Commands.IsLiveTransport)
+                {
+                    Commands.ResetDemo();
+                    handled = true;
+                    break;
+                }
                 Telemetry.Stop();
                 Commands.ResetDemo();
                 if (!HasCmdlineArg("--static-demo"))
@@ -201,13 +341,28 @@ public partial class AppRoot : Control
                 handled = true;
                 break;
             case Key.F6:
+                if (Commands.IsLiveTransport)
+                {
+                    ShowFeedback("MQTT 实时模式下比赛时间由裁判系统同步");
+                    handled = true;
+                    break;
+                }
                 _paused = !_paused;
                 Telemetry.SetPaused(_paused);
-                ShowFeedback(_paused ? "演示时间已暂停" : "演示时间已继续");
+                ShowFeedback(_paused ? "计时已暂停" : "计时已继续");
                 handled = true;
                 break;
             case Key.F8:
                 requested = PanelHost.Settlement;
+                break;
+            case Key.F11:
+                if (Settings is not null)
+                {
+                    Settings.Current.Fullscreen = !Settings.Current.Fullscreen;
+                    Settings.NotifyChanged();
+                    Settings.Save();
+                }
+                handled = true;
                 break;
         }
 
@@ -262,29 +417,196 @@ public partial class AppRoot : Control
         _panels.TogglePanel(id);
     }
 
+    private void OnPanelChanged(string currentPanel)
+    {
+        if (string.IsNullOrEmpty(currentPanel))
+        {
+            _persistentPanel = string.Empty;
+            _heldPanels.Clear();
+        }
+    }
+
+    private void OnClearCustomUi()
+    {
+        if (_customUiLayer is not null && IsInstanceValid(_customUiLayer))
+        {
+            _customUiLayer.ClearWidgets();
+        }
+    }
+
+    private void OnLayoutEditRequested()
+    {
+        _persistentPanel = string.Empty;
+        _heldPanels.Clear();
+        _panels.CloseAll();
+        _panels.SetPreviewMode(true);
+        _hud.SetLayoutEditMode(true);
+    }
+
+    private void OnEditOverlayPanelWakeRequested(string? panelId)
+    {
+        _persistentPanel = string.Empty;
+        _heldPanels.Clear();
+        if (string.IsNullOrEmpty(panelId))
+        {
+            _panels.CloseAll();
+            _layoutEditOverlay.SetEditingPanel(null);
+            return;
+        }
+        _panels.SetPreviewMode(true);
+        _panels.ShowPanel(panelId);
+        _layoutEditOverlay.SetEditingPanel(panelId);
+    }
+
+    private void OnEditOverlayClosed()
+    {
+        _panels.SetPreviewMode(false);
+        _panels.CloseAll();
+    }
+
     private void ApplySettings()
     {
         var cfg = Settings.Current;
         _customUiLayer.Visible = cfg.ShowCustomUi;
         _videoSurface.SetReversed(cfg.ReverseVideo);
+        _panels.ApplyLayouts();
         Engine.MaxFps = cfg.FpsLimit;
-        var targetMode = cfg.Fullscreen
-            ? DisplayServer.WindowMode.Fullscreen
-            : DisplayServer.WindowMode.Windowed;
-        if (DisplayServer.GetName() != "headless" && DisplayServer.WindowGetMode() != targetMode)
+        if (DisplayServer.GetName() != "headless")
         {
-            DisplayServer.WindowSetMode(targetMode);
+            var currentMode = DisplayServer.WindowGetMode();
+            if (cfg.Fullscreen && currentMode != DisplayServer.WindowMode.Fullscreen)
+            {
+                DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
+            }
+            else if (!cfg.Fullscreen &&
+                (currentMode == DisplayServer.WindowMode.Fullscreen || currentMode == DisplayServer.WindowMode.ExclusiveFullscreen))
+            {
+                DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
+            }
         }
         if (AudioServer.BusCount > 0)
         {
-            AudioServer.SetBusVolumeDb(0, Mathf.LinearToDb(MathF.Max(cfg.Volume / 100f, 0.001f)));
+            AudioServer.SetBusVolumeDb(0, Mathf.LinearToDb(MathF.Max(cfg.Volume / 100f, 0.0001f)));
         }
+        var effectsBus = AudioServer.GetBusIndex("SFX");
+        if (effectsBus >= 0)
+        {
+            AudioServer.SetBusVolumeDb(effectsBus, Mathf.LinearToDb(MathF.Max(cfg.EffectVolume / 100f, 0.0001f)));
+        }
+        SyncTelemetry();
         SyncVideo();
+    }
+
+    private MqttConnectionConfig GetWantedMqttConfig()
+    {
+        var cfg = Settings.Current.ToMqttConfig();
+        var enabled = cfg.Enabled;
+        var host = cfg.Host;
+        var port = cfg.Port;
+        var clientId = cfg.ClientId;
+        var radarFormat = cfg.RadarWireFormat;
+
+        foreach (var arg in OS.GetCmdlineUserArgs())
+        {
+            if (arg == "--mqtt")
+            {
+                enabled = true;
+            }
+            else if (arg == "--demo" || arg == "--static-demo")
+            {
+                enabled = false;
+            }
+            else if (arg.StartsWith("--mqtt-host=", StringComparison.Ordinal))
+            {
+                var candidate = arg["--mqtt-host=".Length..].Trim();
+                if (UserSettingsData.IsValidHost(candidate))
+                {
+                    host = candidate;
+                }
+            }
+            else if (arg.StartsWith("--mqtt-port=", StringComparison.Ordinal)
+                     && int.TryParse(arg["--mqtt-port=".Length..], out var parsedPort)
+                     && parsedPort is >= 1 and <= 65535)
+            {
+                port = parsedPort;
+            }
+            else if (arg.StartsWith("--mqtt-client-id=", StringComparison.Ordinal))
+            {
+                var cid = arg["--mqtt-client-id=".Length..].Trim();
+                if (cid.Length > 0 && cid.Length <= 64)
+                {
+                    clientId = cid;
+                }
+            }
+            else if (arg.StartsWith("--mqtt-radar-format=", StringComparison.Ordinal))
+            {
+                var fmt = arg["--mqtt-radar-format=".Length..].Trim();
+                if (fmt == "nested" || fmt == "flat")
+                {
+                    radarFormat = fmt;
+                }
+            }
+        }
+
+        if (HasCmdlineArg("--static-demo") || HasCmdlineArg("--self-test"))
+        {
+            enabled = false;
+        }
+
+        return new MqttConnectionConfig(enabled, host, port, clientId, radarFormat);
+    }
+
+    private void SyncTelemetry()
+    {
+        var wanted = GetWantedMqttConfig();
+        if (_mqttConfig == wanted)
+        {
+            return;
+        }
+        _mqttConfig = wanted;
+
+        Telemetry?.Stop();
+        (Telemetry as IDisposable)?.Dispose();
+
+        if (wanted.Enabled)
+        {
+            var initialSide = TeamSide.Red;
+            var initialId = 3;
+            if (Rm2027Ids.TryParseClientId(wanted.ClientId, out var parsedSide, out var parsedId))
+            {
+                initialSide = parsedSide;
+                initialId = parsedId;
+            }
+
+            Store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
+            ProjectVideo();
+
+            var mqttSource = new Rm2027MqttTelemetrySource(
+                Store,
+                _dispatcher,
+                MqttTransportOptions.FromSettings(wanted));
+            Telemetry = mqttSource;
+            Commands.SetTransport(mqttSource);
+            mqttSource.Start();
+            return;
+        }
+
+        if (Commands.IsLiveTransport || Telemetry is not DemoTelemetrySource)
+        {
+            Commands.SetTransport(null);
+            Store.LoadSnapshot(DemoScenario.CreateInitialState());
+            ProjectVideo();
+            Telemetry = new DemoTelemetrySource(Store);
+            if (!HasCmdlineArg("--static-demo"))
+            {
+                Telemetry.Start();
+            }
+        }
     }
 
     private void SetupPeripherals()
     {
-        Peripherals = new PeripheralHub(Bus, new GodotMainThreadDispatcher());
+        Peripherals = new PeripheralHub(Bus, _dispatcher);
         _subscriptions.Add(Bus.Subscribe<PeripheralConnectionChangedEvent>(e =>
             Store.AppendSystemEvent($"外设 {e.PeripheralId} {(e.Connected ? "已连接" : "已断开")}")));
         _subscriptions.Add(Bus.Subscribe<PeripheralFaultEvent>(e =>
@@ -336,6 +658,8 @@ public partial class AppRoot : Control
         var port = cfg.Port;
         var bind = cfg.BindAddress;
         var source = cfg.SourceAddress;
+        var decoder = cfg.Decoder;
+        var transfer = cfg.Transfer;
         foreach (var arg in OS.GetCmdlineUserArgs())
         {
             if (arg.StartsWith("--video-port=", StringComparison.Ordinal)
@@ -351,8 +675,24 @@ public partial class AppRoot : Control
             {
                 source = arg["--video-source=".Length..];
             }
+            else if (arg.StartsWith("--video-decoder=", StringComparison.Ordinal))
+            {
+                var candidate = arg["--video-decoder=".Length..].Trim();
+                if (Array.IndexOf(UserSettingsData.ValidVideoDecoders, candidate) >= 0)
+                {
+                    decoder = candidate;
+                }
+            }
+            else if (arg.StartsWith("--video-transfer=", StringComparison.Ordinal))
+            {
+                var candidate = arg["--video-transfer=".Length..].Trim();
+                if (Array.IndexOf(UserSettingsData.ValidVideoTransfers, candidate) >= 0)
+                {
+                    transfer = candidate;
+                }
+            }
         }
-        return cfg with { Port = port, BindAddress = bind, SourceAddress = source };
+        return cfg with { Port = port, BindAddress = bind, SourceAddress = source, Decoder = decoder, Transfer = transfer };
     }
 
     private void SyncVideo()

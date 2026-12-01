@@ -9,9 +9,29 @@ namespace RmClient.App.Bootstrap;
 /// </summary>
 public sealed class GodotMainThreadDispatcher : IMainThreadDispatcher
 {
+    private volatile bool _shuttingDown;
+
+    public bool IsShuttingDown => _shuttingDown;
+
+    public void BeginShutdown()
+    {
+        _shuttingDown = true;
+    }
+
     public void Post(Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        Callable.From(action).CallDeferred();
+        if (_shuttingDown)
+        {
+            return;
+        }
+        Callable.From(() =>
+        {
+            if (_shuttingDown)
+            {
+                return;
+            }
+            action();
+        }).CallDeferred();
     }
 }

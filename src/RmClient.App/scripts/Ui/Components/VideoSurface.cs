@@ -132,7 +132,7 @@ public partial class VideoSurface : Control
             {
                 DrawLine(new Vector2(0, y), new Vector2(Size.X, y), grid);
             }
-            const string caption = "图传画面占位 · FPV FEED PLACEHOLDER";
+            const string caption = "";
             var captionSize = UiKit.Font().GetStringSize(caption, HorizontalAlignment.Left, -1, 15);
             DrawString(UiKit.Font(), new Vector2((Size.X - captionSize.X) * 0.5f, Size.Y - 14f), caption, HorizontalAlignment.Left, -1, 15, UiKit.Dim);
         }

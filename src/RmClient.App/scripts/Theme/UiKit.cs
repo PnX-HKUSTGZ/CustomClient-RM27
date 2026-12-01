@@ -12,7 +12,7 @@ public static class UiKit
 {
     public static readonly Color Text = new("e2e6eb");
     public static readonly Color Muted = new("97a1ad");
-    public static readonly Color Dim = new("67717f");
+    public static readonly Color Dim = new("7b8696");
     public static readonly Color Accent = new("c48a52");
     public static readonly Color Cyan = new("7db6c2");
     public static readonly Color Red = new("cc6a60");
@@ -74,6 +74,18 @@ public static class UiKit
         return result;
     }
 
+    public static StyleBoxFlat CreateFocusStyle(Color? border = null)
+    {
+        var result = new StyleBoxFlat
+        {
+            DrawCenter = false,
+            BorderColor = border ?? Cyan,
+            AntiAliasing = false,
+        };
+        result.SetBorderWidthAll(2);
+        return result;
+    }
+
     public static Panel CreatePanel(Node parent, Rect2 bounds, Color? bg = null)
     {
         var node = new Panel();
@@ -122,7 +134,7 @@ public static class UiKit
         node.AddThemeStyleboxOverride("hover", CreateButtonStyle(new Color(0.13f, 0.15f, 0.19f, 0.95f), Accent));
         node.AddThemeStyleboxOverride("pressed", CreateButtonStyle(new Color(Accent.Darkened(0.6f), 0.95f), Accent));
         node.AddThemeStyleboxOverride("disabled", CreateButtonStyle(new Color(0.06f, 0.07f, 0.09f, 0.85f), new Color(Dim, 0.4f)));
-        node.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
+        node.AddThemeStyleboxOverride("focus", CreateFocusStyle());
         if (callback is not null)
         {
             node.Pressed += callback;
@@ -147,6 +159,7 @@ public static class UiKit
         node.AddThemeColorOverride("font_color", Text);
         node.AddThemeStyleboxOverride("normal", CreateButtonStyle(new Color(0.07f, 0.09f, 0.12f, 0.9f), new Color(Cyan, 0.5f)));
         node.AddThemeStyleboxOverride("hover", CreateButtonStyle(new Color(0.11f, 0.13f, 0.17f, 0.95f), Cyan));
+        node.AddThemeStyleboxOverride("focus", CreateFocusStyle());
         if (callback is not null)
         {
             node.ItemSelected += index => callback(index);

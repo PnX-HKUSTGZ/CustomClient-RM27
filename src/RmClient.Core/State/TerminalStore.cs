@@ -116,12 +116,12 @@ public sealed class TerminalStore
     public void UpdateRobotHeatAndPower(TeamSide side, int robotId, float heat, float power)
     {
         var robot = State.GetTeam(side).FindRobot(robotId);
-        if (robot is null)
+        if (robot is null || !float.IsFinite(heat) || !float.IsFinite(power))
         {
             return;
         }
-        var clampedHeat = Math.Clamp(heat, 0f, robot.HeatLimit);
-        var clampedPower = Math.Min(robot.PowerLimit, Math.Max(0f, power));
+        var clampedHeat = MathF.Max(0f, heat);
+        var clampedPower = MathF.Max(0f, power);
         if (Math.Abs(robot.Heat - clampedHeat) < FloatTolerance
             && Math.Abs(robot.Power - clampedPower) < FloatTolerance)
         {
@@ -268,7 +268,302 @@ public sealed class TerminalStore
     /// </summary>
     public void ResetDemo()
     {
-        State = _initialStateFactory();
+        LoadSnapshot(_initialStateFactory());
+    }
+
+    /// <summary>
+    /// Replaces the entire state snapshot (e.g. switching between demo and live MQTT) and notifies subscribers.
+    /// </summary>
+    public void LoadSnapshot(MatchState snapshot)
+    {
+        State = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
         Bus.Publish(new DemoStateResetEvent());
+    }
+
+    public void UpdateMatchStage(
+        int currentRound,
+        int totalRounds,
+        int currentStage,
+        int stageElapsedSeconds,
+        bool isPaused,
+        int gameResult,
+        int endReason)
+    {
+        if (State.RoundIndex == currentRound
+            && State.TotalRounds == totalRounds
+            && State.CurrentStage == currentStage
+            && State.StageElapsedSeconds == stageElapsedSeconds
+            && State.MatchPaused == isPaused
+            && State.GameResult == gameResult
+            && State.EndReason == endReason)
+        {
+            return;
+        }
+
+        State.RoundIndex = currentRound;
+        State.TotalRounds = totalRounds;
+        State.CurrentStage = currentStage;
+        State.StageElapsedSeconds = stageElapsedSeconds;
+        State.MatchPaused = isPaused;
+        State.GameResult = gameResult;
+        State.EndReason = endReason;
+        Bus.Publish(new MatchStageUpdatedEvent(
+            currentRound,
+            totalRounds,
+            currentStage,
+            stageElapsedSeconds,
+            isPaused,
+            gameResult,
+            endReason));
+    }
+
+    public void UpdateLogistics(int remainingEconomy, ulong totalEconomyObtained, int techLevel, int encryptionLevel)
+    {
+        var creditsChanged = State.Credits != remainingEconomy;
+        var logisticsChanged = creditsChanged
+                               || State.TotalEconomyObtained != totalEconomyObtained
+                               || State.TechLevel != techLevel
+                               || State.EncryptionLevel != encryptionLevel;
+        if (!logisticsChanged)
+        {
+            return;
+        }
+
+        State.Credits = remainingEconomy;
+        State.TotalEconomyObtained = totalEconomyObtained;
+        State.TechLevel = techLevel;
+        State.EncryptionLevel = encryptionLevel;
+
+        if (creditsChanged)
+        {
+            Bus.Publish(new CreditsUpdatedEvent(remainingEconomy));
+        }
+        Bus.Publish(new LogisticsUpdatedEvent(remainingEconomy, totalEconomyObtained, techLevel, encryptionLevel));
+    }
+
+    public void UpdateTeamCombatStats(
+        TeamSide side,
+        int baseStatus,
+        int baseControlState,
+        int outpostControlState,
+        int totalDamage,
+        int totalControlPoints)
+    {
+        var team = State.GetTeam(side);
+        if (team.BaseStatus == baseStatus
+            && team.BaseControlState == baseControlState
+            && team.OutpostControlState == outpostControlState
+            && team.TotalDamage == totalDamage
+            && team.TotalControlPoints == totalControlPoints)
+        {
+            return;
+        }
+
+        team.BaseStatus = baseStatus;
+        team.BaseControlState = baseControlState;
+        team.OutpostControlState = outpostControlState;
+        team.TotalDamage = totalDamage;
+        team.TotalControlPoints = totalControlPoints;
+        Bus.Publish(new TeamCombatStatsUpdatedEvent(
+            side,
+            baseStatus,
+            baseControlState,
+            outpostControlState,
+            totalDamage,
+            totalControlPoints));
+    }
+
+    public void UpdateRobotLimits(
+        TeamSide side,
+        int robotId,
+        int level,
+        int maxHealth,
+        float heatLimit,
+        float heatCooldownRate,
+        float powerLimit,
+        float bufferEnergyLimit,
+        float chassisEnergyLimit)
+    {
+        var robot = State.GetTeam(side).FindRobot(robotId);
+        if (robot is null)
+        {
+            return;
+        }
+
+        if (robot.Level == level
+            && robot.MaxHealth == maxHealth
+            && Math.Abs(robot.HeatLimit - heatLimit) < FloatTolerance
+            && Math.Abs(robot.HeatCooldownRate - heatCooldownRate) < FloatTolerance
+            && Math.Abs(robot.PowerLimit - powerLimit) < FloatTolerance
+            && Math.Abs(robot.BufferEnergyLimit - bufferEnergyLimit) < FloatTolerance
+            && Math.Abs(robot.ChassisEnergyLimit - chassisEnergyLimit) < FloatTolerance)
+        {
+            return;
+        }
+
+        var healthChanged = robot.MaxHealth != maxHealth;
+        robot.Level = level;
+        robot.MaxHealth = maxHealth;
+        robot.HeatLimit = heatLimit;
+        robot.HeatCooldownRate = heatCooldownRate;
+        robot.PowerLimit = powerLimit;
+        robot.BufferEnergyLimit = bufferEnergyLimit;
+        robot.ChassisEnergyLimit = chassisEnergyLimit;
+
+        Bus.Publish(new RobotLimitsUpdatedEvent(
+            side,
+            robotId,
+            level,
+            maxHealth,
+            heatLimit,
+            heatCooldownRate,
+            powerLimit,
+            bufferEnergyLimit,
+            chassisEnergyLimit));
+
+        if (healthChanged)
+        {
+            Bus.Publish(new RobotHealthUpdatedEvent(side, robotId, robot.Health, robot.MaxHealth, robot.Online));
+        }
+    }
+
+    public void UpdateRobotExperience(
+        TeamSide side,
+        int robotId,
+        int currentExperience,
+        int experienceForUpgrade,
+        int totalProjectilesFired)
+    {
+        var robot = State.GetTeam(side).FindRobot(robotId);
+        if (robot is null)
+        {
+            return;
+        }
+
+        var safeCurrent = Math.Max(0, currentExperience);
+        var safeUpgrade = Math.Max(0, experienceForUpgrade);
+        var safeFired = Math.Max(0, totalProjectilesFired);
+        var ratio = safeUpgrade > 0
+            ? Math.Clamp((float)safeCurrent / safeUpgrade, 0f, 1f)
+            : 0f;
+
+        if (robot.CurrentExperience == safeCurrent
+            && robot.ExperienceForUpgrade == safeUpgrade
+            && Math.Abs(robot.ExpRatio - ratio) < FloatTolerance
+            && robot.TotalProjectilesFired == safeFired)
+        {
+            return;
+        }
+
+        robot.CurrentExperience = safeCurrent;
+        robot.ExperienceForUpgrade = safeUpgrade;
+        robot.ExpRatio = ratio;
+        robot.TotalProjectilesFired = safeFired;
+        Bus.Publish(new RobotExperienceUpdatedEvent(
+            side,
+            robotId,
+            safeCurrent,
+            safeUpgrade,
+            ratio,
+            safeFired));
+    }
+
+    public void UpdateRobotCombatState(
+        bool isOutOfCombat,
+        int outOfCombatCountdown,
+        bool canRemoteHeal,
+        bool canRemoteAmmo)
+    {
+        if (State.IsOutOfCombat == isOutOfCombat
+            && State.OutOfCombatCountdown == outOfCombatCountdown
+            && State.CanRemoteHeal == canRemoteHeal
+            && State.CanRemoteAmmo == canRemoteAmmo)
+        {
+            return;
+        }
+
+        State.IsOutOfCombat = isOutOfCombat;
+        State.OutOfCombatCountdown = outOfCombatCountdown;
+        State.CanRemoteHeal = canRemoteHeal;
+        State.CanRemoteAmmo = canRemoteAmmo;
+        Bus.Publish(new RobotCombatStateUpdatedEvent(isOutOfCombat, outOfCombatCountdown, canRemoteHeal, canRemoteAmmo));
+    }
+
+    public void UpdateRobotRespawnStatus(
+        bool isPendingRespawn,
+        int currentProgress,
+        int totalProgress,
+        bool canFreeRespawn,
+        int goldCost,
+        bool canPayRespawn)
+    {
+        if (State.IsPendingRespawn == isPendingRespawn
+            && State.RespawnProgress == currentProgress
+            && State.RespawnTotal == totalProgress
+            && State.CanFreeRespawn == canFreeRespawn
+            && State.RespawnGoldCost == goldCost
+            && State.CanPayRespawn == canPayRespawn)
+        {
+            return;
+        }
+
+        State.IsPendingRespawn = isPendingRespawn;
+        State.RespawnProgress = currentProgress;
+        State.RespawnTotal = totalProgress;
+        State.CanFreeRespawn = canFreeRespawn;
+        State.RespawnGoldCost = goldCost;
+        State.CanPayRespawn = canPayRespawn;
+        Bus.Publish(new RobotRespawnStatusUpdatedEvent(
+            isPendingRespawn,
+            currentProgress,
+            totalProgress,
+            canFreeRespawn,
+            goldCost,
+            canPayRespawn));
+    }
+
+    public void UpdateRobotInjuryStat(RobotInjurySummary summary)
+    {
+        if (State.HasInjuryStat && State.InjuryStat == summary)
+        {
+            return;
+        }
+
+        State.InjuryStat = summary;
+        State.HasInjuryStat = true;
+        Bus.Publish(new RobotInjuryStatUpdatedEvent(summary));
+    }
+
+    public void UpdateRobotYaw(TeamSide side, int robotId, float yawDegrees)
+    {
+        var robot = State.GetTeam(side).FindRobot(robotId);
+        if (robot is null || !float.IsFinite(yawDegrees))
+        {
+            return;
+        }
+
+        if (Math.Abs(robot.YawDegrees - yawDegrees) < FloatTolerance)
+        {
+            return;
+        }
+
+        robot.YawDegrees = yawDegrees;
+        Bus.Publish(new RobotYawUpdatedEvent(side, robotId, yawDegrees));
+    }
+
+    public void SetTopicStaleness(string topic, bool isStale)
+    {
+        if (string.IsNullOrWhiteSpace(topic))
+        {
+            return;
+        }
+
+        if (State.StaleTopics.TryGetValue(topic, out var current) && current == isStale)
+        {
+            return;
+        }
+
+        State.StaleTopics[topic] = isStale;
+        Bus.Publish(new TelemetryTopicStalenessChangedEvent(topic, isStale));
     }
 }

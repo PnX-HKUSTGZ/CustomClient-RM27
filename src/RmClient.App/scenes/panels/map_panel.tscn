@@ -67,7 +67,7 @@ offset_bottom = 792.0
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.592, 0.631, 0.678, 1)
 theme_override_font_sizes/font_size = 15
-text = "本地演示 · 未连接真实设备"
+text = "左键放置战术标记 · 右键撤回"
 text_overrun_behavior = 3
 
 [node name="MapArea" type="Panel" parent="Body"]
@@ -82,8 +82,8 @@ theme_override_styles/panel = SubResource("Section")
 [node name="MarkerControls" type="Panel" parent="Body"]
 layout_mode = 0
 offset_left = 1120.0
-offset_top = 100.0
+offset_top = 116.0
 offset_right = 1336.0
-offset_bottom = 690.0
+offset_bottom = 704.0
 mouse_filter = 1
 theme_override_styles/panel = SubResource("Section")

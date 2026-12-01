@@ -1,8 +1,9 @@
-# MQTT Transport (Reserved)
+# MQTT Transport
 
-Reserved for the RM2027 MQTT client implementation (planned: MQTTnet).
+Implements the RM2027 V1.0.0 MQTT 3.1.1 client transport on top of `MQTTnet` 5.x.
 
-Planned responsibilities:
-- Manage broker connection, exponential-backoff reconnect, and QoS 1 subscriptions.
-- Marshal decoded messages onto `IMainThreadDispatcher` before publishing domain events to `IEventBus`.
-- Track per-topic reception timestamps so stale/missing telemetry is never shown as valid zero values.
+Components:
+- `MqttTransportOptions`: Broker host/port (`192.168.12.1:3333` default), client ID (`"3"`), radar wire format, keepalive, reconnect backoff, and uplink rate-limiting configuration.
+- `IMqttClientAdapter` & `MqttNetClientAdapter`: Thin MQTTnet wrapper pinned to `MqttProtocolVersion.V311`, `CleanSession = true`, QoS 1 subscriptions and publishing.
+- `TopicFreshnessTracker`: Per-topic reception timestamp monitor flagging stale periodic downlink topics while never timing out triggered topics.
+- `Rm2027MqttTelemetrySource`: Implements `ITelemetrySource` and `ICommandTransport` with a single reconnect/resubscribe loop, bounded non-blocking outbound queue, rate limiting, and `IMainThreadDispatcher` marshaling.

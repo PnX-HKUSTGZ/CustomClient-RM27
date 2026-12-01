@@ -33,11 +33,20 @@ public sealed class TerminalCommands
 
     private readonly TerminalStore _store;
     private readonly IEventBus _bus;
+    private ICommandTransport? _transport;
 
-    public TerminalCommands(TerminalStore store)
+    public bool IsLiveTransport => _transport is { IsLive: true };
+
+    public TerminalCommands(TerminalStore store, ICommandTransport? transport = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _bus = store.Bus;
+        _transport = transport;
+    }
+
+    public void SetTransport(ICommandTransport? transport)
+    {
+        _transport = transport;
     }
 
     public static int GetPurchaseCost(int amount, int caliber)
@@ -70,6 +79,14 @@ public sealed class TerminalCommands
         if (cost < 0)
         {
             return Reject($"弹量须在 1..{MaxPurchaseAmount}，口径仅支持 17 或 42");
+        }
+        if (IsLiveTransport)
+        {
+            if (caliber == 17 && amount % 10 != 0)
+            {
+                return Reject("RM2027 17 mm 补弹数量必须为 10 的倍数");
+            }
+            return DispatchLive(_transport!.PurchaseAmmo(amount, caliber));
         }
         var robot = _store.State.GetActiveRobot();
         if (robot is null)
@@ -107,6 +124,10 @@ public sealed class TerminalCommands
         if (cost < 0)
         {
             return Reject("不支持的远程兑换类型");
+        }
+        if (IsLiveTransport)
+        {
+            return DispatchLive(_transport!.RemoteExchange(kind));
         }
         var robot = _store.State.GetActiveRobot();
         if (robot is null)
@@ -205,6 +226,17 @@ public sealed class TerminalCommands
             return Reject("接收者必须是当前队机器人 ID 或 -1（演示全队）");
         }
 
+        if (IsLiveTransport)
+        {
+            var result = _transport!.SubmitMapMarker(position, kind, receiverId, _store.State.ActiveTeam);
+            if (!result.Accepted)
+            {
+                return Reject(result.Message);
+            }
+            _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
+            return AcceptLive(result.Message);
+        }
+
         var receiverLabel = receiverId == TeamReceiver ? "全队" : $"{receiverId} 号机器人";
         var kindCode = kind.ToCode();
         _store.SetRobotMessage($"演示地图标记：{kindCode}");
@@ -226,6 +258,10 @@ public sealed class TerminalCommands
 
     public bool SelectLogin(int robotId, TeamSide side)
     {
+        if (IsLiveTransport)
+        {
+            return Reject("MQTT 实时模式下请通过设置面板应用连接切换机器人");
+        }
         var team = _store.State.GetTeam(side);
         if (team.FindRobot(robotId) is null)
         {
@@ -238,6 +274,10 @@ public sealed class TerminalCommands
 
     public bool TriggerDeployment()
     {
+        if (IsLiveTransport)
+        {
+            return Reject("RM2027 协议已移除部署模式指令");
+        }
         _store.SetModuleStatus("deployment", true);
         _store.SetRobotMessage("演示部署已记录");
         return Accept("部署请求已记录到本地");
@@ -245,15 +285,114 @@ public sealed class TerminalCommands
 
     public bool TriggerRune()
     {
+        if (IsLiveTransport)
+        {
+            return DispatchLive(_transport!.TriggerRune());
+        }
         _store.SetModuleStatus("rune", true);
         _store.SetRobotMessage("演示能量机关已激活");
         return Accept("模拟激活能量机关");
     }
 
+    public bool RequestRespawn(bool paid)
+    {
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不支持真实复活指令");
+        }
+        return DispatchLive(_transport!.RequestRespawn(paid));
+    }
+
+    public bool SendAssembly(int operation, int difficulty)
+    {
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不支持装配指令");
+        }
+        return DispatchLive(_transport!.SendAssembly(operation, difficulty));
+    }
+
+    public bool SendPerformanceSelection(int shooter, int chassis, int sentryControl)
+    {
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不支持性能体系选择指令");
+        }
+        return DispatchLive(_transport!.SendPerformanceSelection(shooter, chassis, sentryControl));
+    }
+
+    public bool SendSentryControl(int commandId)
+    {
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不支持哨兵控制指令");
+        }
+        return DispatchLive(_transport!.SendSentryControl(commandId));
+    }
+
+    public bool SendDartCommand(int targetId, bool open, bool launchConfirm)
+    {
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不支持飞镖指令");
+        }
+        return DispatchLive(_transport!.SendDartCommand(targetId, open, launchConfirm));
+    }
+
+    public bool SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown)
+    {
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不发送键鼠控制流");
+        }
+        var result = _transport!.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
+        if (!result.Accepted)
+        {
+            _bus.Publish(new CommandFeedbackEvent($"指令未发送：{result.Message}", false));
+        }
+        return result.Accepted;
+    }
+
+    public bool SendCustomControl(byte[] data)
+    {
+        if (data is null)
+        {
+            return Reject("自定义控制数据不能为空");
+        }
+        if (!IsLiveTransport)
+        {
+            return Reject("本地演示模式不发送自定义控制数据");
+        }
+        return DispatchLive(_transport!.SendCustomControl(data));
+    }
+
     public bool ResetDemo()
     {
+        if (IsLiveTransport)
+        {
+            return Reject("MQTT 实时模式下不可重置本地演示");
+        }
         _store.ResetDemo();
         return Accept("已重置演示数据");
+    }
+
+    private bool DispatchLive(CommandDispatchResult result)
+    {
+        return result.Accepted ? AcceptLive(result.Message) : RejectLive(result.Message);
+    }
+
+    private bool AcceptLive(string message)
+    {
+        var formatted = $"实时：{message}";
+        _store.AppendSystemEvent(formatted);
+        _bus.Publish(new CommandFeedbackEvent(formatted, true));
+        return true;
+    }
+
+    private bool RejectLive(string message)
+    {
+        _bus.Publish(new CommandFeedbackEvent($"指令未发送：{message}", false));
+        return false;
     }
 
     private bool Accept(string message)
@@ -266,8 +405,9 @@ public sealed class TerminalCommands
 
     private bool Reject(string message)
     {
+        var prefix = IsLiveTransport ? "指令未发送" : "演示操作未执行";
         // Failure emits feedback only: no charges, partial state changes, or event log churn.
-        _bus.Publish(new CommandFeedbackEvent($"演示操作未执行：{message}", false));
+        _bus.Publish(new CommandFeedbackEvent($"{prefix}：{message}", false));
         return false;
     }
 }

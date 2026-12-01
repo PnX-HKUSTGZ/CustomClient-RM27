@@ -24,6 +24,7 @@ public abstract partial class TerminalPanel : Panel
 
     private readonly List<IDisposable> _subscriptions = new();
     private bool _built;
+    private Button? _closeButton;
     private Control? _confirmation;
     private Action? _confirmAction;
     private bool _feedbackReceived;
@@ -33,6 +34,8 @@ public abstract partial class TerminalPanel : Panel
 
     public Control Body { get; private set; } = null!;
     public Label Footer { get; private set; } = null!;
+    public bool SuppressInitialFocus { get; set; }
+    public bool IsConfirmationOpen => _confirmation is not null && IsInstanceValid(_confirmation);
 
     public override void _Ready()
     {
@@ -53,9 +56,9 @@ public abstract partial class TerminalPanel : Panel
             }
         }
 
-        var closeButton = GetNode<Button>("Close");
-        closeButton.FocusMode = FocusModeEnum.All;
-        closeButton.Pressed += RequestClose;
+        _closeButton = GetNode<Button>("Close");
+        _closeButton.FocusMode = FocusModeEnum.All;
+        _closeButton.Pressed += RequestClose;
 
         BuildContent();
         _built = true;
@@ -135,6 +138,76 @@ public abstract partial class TerminalPanel : Panel
                 _motionReady = true;
             }
         }
+        if (!SuppressInitialFocus)
+        {
+            FocusInitialControl();
+        }
+    }
+
+    protected virtual Control? GetInitialFocusControl() => null;
+
+    protected void FocusInitialControl()
+    {
+        if (!_built || !IsVisibleInTree())
+        {
+            return;
+        }
+        var target = GetInitialFocusControl();
+        if (!IsFocusableCandidate(target))
+        {
+            target = FindFirstFocusableControl(Body);
+        }
+        if (!IsFocusableCandidate(target) && IsFocusableCandidate(_closeButton))
+        {
+            target = _closeButton;
+        }
+        target?.GrabFocus();
+    }
+
+    private static bool IsFocusableCandidate(Control? control)
+    {
+        if (control is null || !GodotObject.IsInstanceValid(control) || !control.IsVisibleInTree())
+        {
+            return false;
+        }
+        if (control.FocusMode == FocusModeEnum.None)
+        {
+            return false;
+        }
+        if (control is BaseButton button && button.Disabled)
+        {
+            return false;
+        }
+        if (control is LineEdit lineEdit && !lineEdit.Editable)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static Control? FindFirstFocusableControl(Node root)
+    {
+        foreach (var child in root.GetChildren())
+        {
+            if (child is BaseButton or LineEdit)
+            {
+                var control = (Control)child;
+                if (IsFocusableCandidate(control))
+                {
+                    return control;
+                }
+            }
+            if (child is Control childControl && !childControl.IsVisibleInTree())
+            {
+                continue;
+            }
+            var nested = FindFirstFocusableControl(child);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+        return null;
     }
 
     public virtual void Refresh()
@@ -218,7 +291,8 @@ public abstract partial class TerminalPanel : Panel
         var accepted = invocation(Commands);
         if (!_feedbackReceived)
         {
-            SetFeedback(accepted ? "本地演示指令已执行。" : "指令被拒绝，未执行。", isError: !accepted);
+            var okText = "指令已发送。";
+            SetFeedback(accepted ? okText : "指令被拒绝，未执行。", isError: !accepted);
         }
         else if (!accepted)
         {
@@ -236,7 +310,7 @@ public abstract partial class TerminalPanel : Panel
         }
     }
 
-    protected void AskConfirmation(string message, Action action)
+    protected void AskConfirmation(string message, Action action, string confirmText = "确认")
     {
         CancelConfirmation();
         _confirmAction = action;
@@ -263,15 +337,28 @@ public abstract partial class TerminalPanel : Panel
         box.AddChild(stripe);
         UiKit.SetRect(stripe, 0f, 0f, boxWidth, 3f);
 
-        TextAt(box, "二次确认 · 本地演示", new Rect2(20f, 12f, boxWidth - 40f, 32f), 22, UiKit.Accent);
+        var title = Store?.State.IsLiveMode == true ? "二次确认 · MQTT 实时指令" : "二次确认";
+        TextAt(box, title, new Rect2(20f, 12f, boxWidth - 40f, 32f), 22, UiKit.Accent);
         var prompt = TextAt(box, message, new Rect2(20f, 52f, boxWidth - 40f, 106f), 19);
         prompt.AutowrapMode = TextServer.AutowrapMode.WordSmart;
 
-        ButtonAt(box, "取消", new Rect2(20f, 174f, (boxWidth - 52f) * 0.5f, 40f), CancelConfirmation);
-        var confirm = ButtonAt(box, "确认兑换", new Rect2((boxWidth + 12f) * 0.5f, 174f, (boxWidth - 52f) * 0.5f, 40f), Confirm);
+        var safeConfirmText = string.IsNullOrWhiteSpace(confirmText) ? "确认" : confirmText;
+        ButtonAt(box, "取消", new Rect2(20f, 174f, (boxWidth - 52f) * 0.5f, 40f), () => DismissConfirmation());
+        var confirm = ButtonAt(box, safeConfirmText, new Rect2((boxWidth + 12f) * 0.5f, 174f, (boxWidth - 52f) * 0.5f, 40f), Confirm);
         UiMotion.AttachButtons(blocker);
         UiMotion.Present(box);
         confirm.GrabFocus();
+    }
+
+    public bool DismissConfirmation()
+    {
+        if (!IsConfirmationOpen)
+        {
+            return false;
+        }
+        CancelConfirmation();
+        FocusInitialControl();
+        return true;
     }
 
     public void CancelConfirmation()

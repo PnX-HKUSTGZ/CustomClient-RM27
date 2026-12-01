@@ -41,8 +41,8 @@ rm-custom-client/
 - `Abstractions/`：遥测数据源接口 `ITelemetrySource` 与跨线程主线程调度接口 `IMainThreadDispatcher`。
 - `Demo/`：1 Hz 确定性本地仿真数据源 `DemoTelemetrySource`。
 - `Peripherals/`：自定义外设注册、启停与输入通道转发中心 `PeripheralHub`。
-- `Mqtt/`（预留）：MQTT 客户端连接、断线重连与分主题超时管理。
-- `Protocol/Rm2027/`（预留）：基于 `proto/` 的 RM2027 V1.0.0 Protobuf 编解码与事件映射。
+- `Mqtt/`：RM2027 MQTT 3.1.1 客户端连接（MQTTnet 5.x）、指数退避重连、QoS 1 全量订阅、有界非阻塞上行队列与分主题超时管理。
+- `Protocol/Rm2027/`：基于 `proto/` 的 RM2027 V1.0.0 Protobuf 编解码（含 `RadarInfoToClient` 双线格式）、发送前约束校验与 32 条协议消息双向映射。
 - `MultiClient/`（预留）：多客户端会话标识、消息去重与多端状态同步。
 
 #### 3. `src/RmClient.App/`（Godot 前端应用层）
@@ -144,8 +144,8 @@ UDP 3334 (8 字节大端包头 + HEVC 码流)
 
 | 目录路径 | 所属模块 | 计划职责 |
 |---|---|---|
-| `src/RmClient.Transport/Mqtt/` | `Transport` | MQTT 客户端连接、断线重连与分主题数据超时判定 |
-| `src/RmClient.Transport/Protocol/Rm2027/` | `Transport` | 基于 `proto/*.proto` 的 Protobuf 编解码及 32 条协议消息映射 |
+| `src/RmClient.Transport/Mqtt/` | `Transport` | 已实现：MQTT 3.1.1 客户端连接、断线重连与分主题超时判定 |
+| `src/RmClient.Transport/Protocol/Rm2027/` | `Transport` | 已实现：Protobuf 编解码、发送前约束校验及 32 条协议消息双向映射 |
 | `src/RmClient.Transport/MultiClient/` | `Transport` | 多客户端会话标识、消息去重与多端状态协同 |
 | `src/RmClient.Core/Profiles/` | `Core` | 各兵种配置定义及 HUD 预留槽位布局描述 |
 | `src/RmClient.App/scripts/Ui/Widgets/` | `App` | 按兵种动态挂载的专属 HUD 组件 |

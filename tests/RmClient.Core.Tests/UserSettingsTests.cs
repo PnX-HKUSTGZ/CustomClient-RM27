@@ -63,4 +63,164 @@ public sealed class UserSettingsTests
         Assert.Equal("gpu", reloaded.Current.VideoTransfer);
         Assert.Equal(1, events);
     }
+
+    [Fact]
+    public void MqttSettingsPersistAndSanitizeInvalidValues()
+    {
+        var data = new UserSettingsData();
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["mqtt_enabled"] = true,
+            ["mqtt_host"] = "localhost",
+            ["mqtt_port"] = 13333,
+            ["mqtt_client_id"] = "103",
+            ["mqtt_radar_wire_format"] = "flat",
+        });
+
+        Assert.True(data.MqttEnabled);
+        Assert.Equal("localhost", data.MqttHost);
+        Assert.Equal(13333, data.MqttPort);
+        Assert.Equal("103", data.MqttClientId);
+        Assert.Equal("flat", data.MqttRadarWireFormat);
+
+        // Invalid entries fall back to prior valid values (ports clamp to 1..65535 like VideoPort).
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["mqtt_host"] = "bad host:123",
+            ["mqtt_port"] = 70000,
+            ["mqtt_client_id"] = "   ",
+            ["mqtt_radar_wire_format"] = "xml",
+        });
+
+        Assert.Equal("localhost", data.MqttHost);
+        Assert.Equal(65535, data.MqttPort);
+        Assert.Equal("103", data.MqttClientId);
+        Assert.Equal("flat", data.MqttRadarWireFormat);
+
+        // Linux VAAPI decoder persists cleanly and gpu transfer still falls back to auto unless decoder is cuda.
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["video_decoder"] = "vaapi",
+            ["video_transfer"] = "gpu",
+        });
+        Assert.Equal("vaapi", data.VideoDecoder);
+        Assert.Equal("auto", data.VideoTransfer);
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.MqttEnabled = true;
+        service.Current.MqttHost = "192.168.12.1";
+        service.Current.MqttPort = 3333;
+        service.Current.MqttClientId = "7";
+        service.Current.MqttRadarWireFormat = "flat";
+        Assert.Equal(0, service.Save());
+
+        var reloaded = new UserSettingsService(bus, repo);
+        Assert.Equal(0, reloaded.Load());
+        var cfg = reloaded.Current.ToMqttConfig();
+        Assert.True(cfg.Enabled);
+        Assert.Equal("192.168.12.1", cfg.Host);
+        Assert.Equal(3333, cfg.Port);
+        Assert.Equal("7", cfg.ClientId);
+        Assert.Equal("flat", cfg.RadarWireFormat);
+    }
+
+    [Fact]
+    public void HudLayoutsPersistClampAndResetCleanly()
+    {
+        var data = new UserSettingsData();
+        Assert.Equal(10, HudElementIds.HudZones.Length);
+        Assert.Equal(11, HudElementIds.PanelZones.Length);
+        Assert.Equal(21, HudElementIds.All.Length);
+        Assert.Equal(HudElementIds.PanelMap, HudElementIds.PanelIdToLayoutId("map"));
+        Assert.True(HudElementIds.IsPanelZone(HudElementIds.PanelMap));
+        Assert.False(HudElementIds.IsPanelZone(HudElementIds.TopBar));
+        Assert.True(HudElementIds.TryLayoutIdToPanelId(HudElementIds.PanelMap, out var parsedPanelId));
+        Assert.Equal("map", parsedPanelId);
+        Assert.False(HudElementIds.TryLayoutIdToPanelId(HudElementIds.TopBar, out _));
+
+        var raw = new Dictionary<string, object?>();
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            var prefix = $"hud_layout.{id}.";
+            raw[prefix + "dx"] = 9999f;
+            raw[prefix + "dy"] = -9999f;
+            raw[prefix + "scale"] = 5.0f;
+            raw[prefix + "opacity"] = 0.01f;
+            raw[prefix + "visible"] = false;
+        }
+        data.ApplyRawValues(raw);
+
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            var layout = data.GetHudLayout(id);
+            Assert.Equal(HudElementLayout.MaxOffset, layout.OffsetX);
+            Assert.Equal(HudElementLayout.MinOffset, layout.OffsetY);
+            Assert.Equal(HudElementLayout.MaxScale, layout.Scale);
+            Assert.Equal(HudElementLayout.MinOpacity, layout.Opacity);
+            Assert.False(layout.Visible);
+        }
+
+        // Verify lower scale clamp as well.
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            [$"hud_layout.{HudElementIds.PanelMap}.scale"] = 0.10f,
+            [$"hud_layout.{HudElementIds.PanelMap}.opacity"] = 1.50f,
+        });
+        Assert.Equal(HudElementLayout.MinScale, data.GetHudLayout(HudElementIds.PanelMap).Scale);
+        Assert.Equal(HudElementLayout.MaxOpacity, data.GetHudLayout(HudElementIds.PanelMap).Opacity);
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        var redLayout = service.Current.GetHudLayout(HudElementIds.RedSquad);
+        redLayout.OffsetX = 48f;
+        redLayout.OffsetY = -32f;
+        redLayout.Scale = 1.83f;
+        redLayout.Opacity = 0.13f;
+        redLayout.Visible = false;
+
+        var mapLayout = service.Current.GetHudLayout(HudElementIds.PanelMap);
+        mapLayout.OffsetX = -120f;
+        mapLayout.OffsetY = 64f;
+        mapLayout.Scale = 0.47f;
+        mapLayout.Opacity = 0.27f;
+        Assert.Equal(0, service.Save());
+
+        var reloaded = new UserSettingsService(bus, repo);
+        Assert.Equal(0, reloaded.Load());
+        var restored = reloaded.Current.GetHudLayout(HudElementIds.RedSquad);
+        Assert.Equal(48f, restored.OffsetX);
+        Assert.Equal(-32f, restored.OffsetY);
+        Assert.Equal(1.83f, restored.Scale);
+        Assert.Equal(0.13f, restored.Opacity);
+        Assert.False(restored.Visible);
+
+        var restoredMap = reloaded.Current.GetHudLayout(HudElementIds.PanelMap);
+        Assert.Equal(-120f, restoredMap.OffsetX);
+        Assert.Equal(64f, restoredMap.OffsetY);
+        Assert.Equal(0.47f, restoredMap.Scale);
+        Assert.Equal(0.27f, restoredMap.Opacity);
+
+        reloaded.Current.ResetHudLayout(HudElementIds.RedSquad);
+        Assert.Equal(0f, restored.OffsetX);
+        Assert.Equal(0f, restored.OffsetY);
+        Assert.Equal(1.0f, restored.Scale);
+        Assert.Equal(1.0f, restored.Opacity);
+        Assert.True(restored.Visible);
+
+        reloaded.Current.GetHudLayout(HudElementIds.ModuleStatus).OffsetX = 120f;
+        reloaded.Current.GetHudLayout(HudElementIds.MuzzleInfo).Visible = false;
+        reloaded.Current.ResetAllHudLayouts();
+        foreach (var (id, _) in HudElementIds.All)
+        {
+            var entry = reloaded.Current.GetHudLayout(id);
+            Assert.Equal(0f, entry.OffsetX);
+            Assert.Equal(0f, entry.OffsetY);
+            Assert.Equal(1.0f, entry.Scale);
+            Assert.Equal(1.0f, entry.Opacity);
+            Assert.True(entry.Visible);
+        }
+    }
 }

@@ -7,7 +7,7 @@ using RmClient.Core.State;
 namespace RmClient.App.Ui.Components;
 
 /// <summary>
-/// Squad status row displaying hex number badge, role name, segmented health strip, and numeric health.
+/// Squad status row displaying hex number badge, role name, continuous health bar, and numeric health.
 /// Blue rows mirror horizontally so both columns face inward.
 /// </summary>
 [Tool]
@@ -41,7 +41,9 @@ public partial class RobotCard : Button
     private float _hoverAmount;
     private RobotState? _robot;
     private bool _selected;
+    private bool _isLiveMode;
     private string _drawSignature = string.Empty;
+    private readonly Vector2[] _plateScratch = new Vector2[4];
 
     [Export]
     public int RobotId { get; set; } = 3;
@@ -93,15 +95,51 @@ public partial class RobotCard : Button
         Flat = true;
         FocusMode = FocusModeEnum.None;
         MouseDefaultCursorShape = CursorShape.PointingHand;
-        TooltipText = "切换查看此机器人（本地演示）";
-        MouseEntered += () => UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(1f), UiMotion.FeedbackTime, "hover");
-        MouseExited += () => UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(0f), UiMotion.FeedbackTime, "hover");
-        Pressed += () => UiMotion.Pulse(this);
+        TooltipText = "切换查看此机器人";
+        MouseEntered += () =>
+        {
+            if (!_isLiveMode)
+            {
+                UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(1f), UiMotion.FeedbackTime, "hover");
+            }
+        };
+        MouseExited += () =>
+        {
+            if (!_isLiveMode || _hoverAmount > 0f)
+            {
+                UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(0f), UiMotion.FeedbackTime, "hover");
+            }
+        };
+        Pressed += () =>
+        {
+            if (!_isLiveMode)
+            {
+                UiMotion.Pulse(this);
+            }
+        };
         Resized += QueueRedraw;
     }
 
-    public void UpdateRobot(RobotState value, bool active)
+    public void UpdateRobot(RobotState value, bool active, bool isLiveMode = false)
     {
+        _isLiveMode = isLiveMode;
+        if (_isLiveMode && _hoverAmount > 0f)
+        {
+            UiMotion.Cancel(this, "hover");
+            HoverAmount = 0f;
+        }
+        var nextTooltip = isLiveMode
+            ? $"{(_side == "red" ? "红方" : "蓝方")} {value.Id}号 · {value.Title}"
+            : "切换查看此机器人";
+        if (TooltipText != nextTooltip)
+        {
+            TooltipText = nextTooltip;
+        }
+        var nextCursor = isLiveMode ? CursorShape.Arrow : CursorShape.PointingHand;
+        if (MouseDefaultCursorShape != nextCursor)
+        {
+            MouseDefaultCursorShape = nextCursor;
+        }
         var signature = $"{value.Id}|{value.Title}|{_side}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Online}|{active}";
         _robot = value;
         RobotId = value.Id;
@@ -121,24 +159,21 @@ public partial class RobotCard : Button
         var teamColor = _side == "red" ? UiKit.Red : UiKit.Blue;
         var w = Size.X;
         var h = Size.Y;
-        var plate = new[]
-        {
-            new Vector2(MirrorX(0f), 0f),
-            new Vector2(MirrorX(w - Slant), 0f),
-            new Vector2(MirrorX(w), h),
-            new Vector2(MirrorX(0f), h),
-        };
+        _plateScratch[0] = new Vector2(MirrorX(0f), 0f);
+        _plateScratch[1] = new Vector2(MirrorX(w - Slant), 0f);
+        _plateScratch[2] = new Vector2(MirrorX(w), h);
+        _plateScratch[3] = new Vector2(MirrorX(0f), h);
 
         var fill = new Color(0.031f, 0.047f, 0.071f, 0.78f);
         if (_selected)
         {
             fill = new Color(0.07f, 0.075f, 0.08f, 0.88f);
         }
-        else if (_hoverAmount > 0f)
+        else if (!_isLiveMode && _hoverAmount > 0f)
         {
             fill = fill.Lerp(new Color(0.09f, 0.11f, 0.14f, 0.86f), _hoverAmount);
         }
-        DrawColoredPolygon(plate, fill);
+        DrawColoredPolygon(_plateScratch, fill);
 
         if (_selected)
         {
@@ -183,20 +218,14 @@ public partial class RobotCard : Button
         }
 
         var barY = h * 0.58f;
-        const float pitch = 12f;
-        var x = 0f;
-        while (x < barWidth - 0.5f)
+        var barX = _side == "red" ? textLeft : w - textLeft - barWidth;
+        DrawRect(new Rect2(barX, barY, barWidth, 7f), UiKit.Track);
+        var filledWidth = barWidth * ratio;
+        if (filledWidth > 0f)
         {
-            var cellWidth = MathF.Min(pitch - 2f, barWidth - x);
-            var cellX = _side == "red" ? textLeft + x : w - textLeft - x - cellWidth;
-            DrawRect(new Rect2(cellX, barY, cellWidth, 7f), UiKit.Track);
-            var filled = Math.Clamp(barWidth * ratio - x, 0f, cellWidth);
-            if (filled > 0f)
-            {
-                var filledX = _side == "red" ? cellX : cellX + cellWidth - filled;
-                DrawRect(new Rect2(filledX, barY, filled, 7f), new Color(barColor, 0.92f));
-            }
-            x += pitch;
+            var filledX = _side == "red" ? barX : barX + barWidth - filledWidth;
+            DrawRect(new Rect2(filledX, barY, filledWidth, 7f), new Color(barColor, 0.92f));
+            DrawRect(new Rect2(filledX, barY, filledWidth, 1f), new Color(1f, 1f, 1f, 0.18f));
         }
 
         var valueText = online ? health.ToString() : "离线";
@@ -215,7 +244,7 @@ public partial class RobotCard : Button
 
         if (!online)
         {
-            DrawColoredPolygon(plate, new Color(0f, 0f, 0f, 0.35f));
+            DrawColoredPolygon(_plateScratch, new Color(0f, 0f, 0f, 0.35f));
         }
     }
 }

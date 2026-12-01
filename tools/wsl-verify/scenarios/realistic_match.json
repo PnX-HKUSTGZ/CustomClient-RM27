@@ -1,0 +1,148 @@
+{
+  "steps": [
+    {
+      "topic": "GameStatus",
+      "data": {
+        "current_round": 1,
+        "total_rounds": 3,
+        "red_score": 140,
+        "blue_score": 110,
+        "current_stage": 4,
+        "stage_countdown_sec": 300,
+        "stage_elapsed_sec": 120,
+        "is_paused": false,
+        "game_result": 255,
+        "end_reason": 0
+      }
+    },
+    {
+      "topic": "GlobalUnitStatus",
+      "data": {
+        "base_health": 5000,
+        "base_status": 1,
+        "base_shield": 1000,
+        "outpost_R_health": 1500,
+        "outpost_R_status": 1,
+        "enemy_base_health": 4650,
+        "enemy_base_status": 1,
+        "enemy_base_shield": 800,
+        "outpost_B_health": 1200,
+        "outpost_B_status": 1,
+        "robot_health": [450, 200, 185, 600, 400, 190, 200, 580],
+        "robot_bullets": [240, 210],
+        "total_damage_ally": 1820,
+        "total_damage_enemy": 1490,
+        "total_CP_ally": 32,
+        "total_CP_enemy": 28
+      }
+    },
+    {
+      "topic": "GlobalLogisticsStatus",
+      "data": {
+        "remaining_economy": 650,
+        "total_economy_obtained": 1450,
+        "tech_level": 2,
+        "encryption_level": 1
+      }
+    },
+    {
+      "topic": "GlobalSpecialMechanism",
+      "data": {
+        "mechanism_id": [1, 2],
+        "mechanism_time_sec": [45, 30]
+      }
+    },
+    {
+      "topic": "RobotStaticStatus",
+      "data": {
+        "connection_state": 1,
+        "field_state": 0,
+        "alive_state": 1,
+        "robot_id": 3,
+        "robot_type": 3,
+        "performance_system_shooter": 1,
+        "performance_system_chassis": 1,
+        "level": 2,
+        "max_health": 200,
+        "max_heat": 240,
+        "heat_cooldown_rate": 30.0,
+        "max_power": 80,
+        "max_buffer_energy": 60,
+        "max_chassis_energy": 20000
+      }
+    },
+    {
+      "topic": "RobotDynamicStatus",
+      "data": {
+        "current_health": 185,
+        "current_heat": 48.5,
+        "last_projectile_fire_rate": 28.4,
+        "reserved": 18500,
+        "current_buffer_energy": 55,
+        "current_experience": 120,
+        "experience_for_upgrade": 300,
+        "total_projectiles_fired": 64,
+        "remaining_ammo": 140,
+        "is_out_of_combat": false,
+        "out_of_combat_countdown": 0,
+        "can_remote_heal": true,
+        "can_remote_ammo": true
+      }
+    },
+    {
+      "topic": "RobotModuleStatus",
+      "data": {
+        "power_manager": 1,
+        "rfid": 1,
+        "light_strip": 1,
+        "small_shooter": 1,
+        "big_shooter": 0,
+        "uwb": 1,
+        "armor": 1,
+        "video_transmission": 1,
+        "capacitor": 1,
+        "main_controller": 1
+      }
+    },
+    {
+      "topic": "RobotPosition",
+      "data": {
+        "x": 11.2,
+        "y": 6.8,
+        "z": 0.0,
+        "yaw": 1.15
+      }
+    },
+    {
+      "topic": "RadarInfoToClient",
+      "data": {
+        "radar_single_robot_info": [
+          {"target_pos_x": 620, "target_pos_y": 480, "is_high_light": 0},
+          {"target_pos_x": 980, "target_pos_y": 760, "is_high_light": 1},
+          {"target_pos_x": 1150, "target_pos_y": 920, "is_high_light": 0},
+          {"target_pos_x": 1420, "target_pos_y": 650, "is_high_light": 1},
+          {"target_pos_x": 1950, "target_pos_y": 890, "is_high_light": 1},
+          {"target_pos_x": 2120, "target_pos_y": 540, "is_high_light": 0},
+          {"target_pos_x": 2310, "target_pos_y": 1040, "is_high_light": 1},
+          {"target_pos_x": 1760, "target_pos_y": 390, "is_high_light": 0}
+        ]
+      }
+    },
+    {
+      "topic": "RuneStatusSync",
+      "data": {
+        "rune_status": 1,
+        "activated_arms": 2,
+        "average_rings": 6.5
+      }
+    },
+    {
+      "topic": "SentryStatusSync",
+      "data": {
+        "posture_id": 1,
+        "is_weakened": false,
+        "is_powered": true
+      }
+    }
+  ]
+}

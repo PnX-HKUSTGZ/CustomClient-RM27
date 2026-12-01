@@ -58,12 +58,12 @@ anchor_bottom = 0.5
 anchor_right = 0.5
 anchor_top = 0.5
 anchor_left = 0.5
-visible = true
+visible = false
 layout_mode = 1
-offset_left = -780.0
-offset_top = -260.0
-offset_right = 780.0
-offset_bottom = 250.0
+offset_left = -970.0
+offset_top = -292.0
+offset_right = 970.0
+offset_bottom = 292.0
 
 [node name="Supply17" parent="." instance=ExtResource("5")]
 anchor_bottom = 0.5

@@ -44,6 +44,38 @@ public partial class MapMarkerIcon : Control
         DrawIcon(this, _kind, Size * 0.5f, MathF.Min(Size.X, Size.Y) * 0.35f);
     }
 
+    private static readonly Vector2[] CardinalDirections =
+    {
+        Vector2.Left,
+        Vector2.Right,
+        Vector2.Up,
+        Vector2.Down,
+    };
+
+    private static readonly Vector2[] ShieldUnitPoints =
+    {
+        new(0f, -1f),
+        new(0.85f, -0.65f),
+        new(0.78f, 0.18f),
+        new(0.48f, 0.72f),
+        new(0f, 1f),
+        new(-0.48f, 0.72f),
+        new(-0.78f, 0.18f),
+        new(-0.85f, -0.65f),
+    };
+
+    private static readonly Vector2[] TriangleUnitPoints =
+    {
+        new(0f, -1.1f),
+        new(1f, 0.85f),
+        new(-1f, 0.85f),
+    };
+
+    private static readonly Vector2[] ShieldScratch = new Vector2[8];
+    private static readonly Vector2[] ShieldOutlineScratch = new Vector2[9];
+    private static readonly Vector2[] TriangleScratch = new Vector2[3];
+    private static readonly Vector2[] TriangleOutlineScratch = new Vector2[4];
+
     public static void DrawIcon(CanvasItem canvas, string markerKind, Vector2 center, float radius)
     {
         var color = KindColors.TryGetValue(markerKind, out var mapped) ? mapped : UiKit.Gold;
@@ -55,45 +87,39 @@ public partial class MapMarkerIcon : Control
             case "attack":
                 canvas.DrawCircle(center, radius, background);
                 canvas.DrawArc(center, radius, 0f, Mathf.Tau, 40, color, stroke, true);
-                foreach (var dir in new[] { Vector2.Left, Vector2.Right, Vector2.Up, Vector2.Down })
+                for (var i = 0; i < CardinalDirections.Length; i++)
                 {
-                    canvas.DrawLine(center + dir * radius * 0.6f, center + dir * radius * 1.35f, color, stroke, true);
+                    var dir = CardinalDirections[i];
+                    canvas.DrawLine(center + dir * (radius * 0.6f), center + dir * (radius * 1.35f), color, stroke, true);
                 }
                 canvas.DrawCircle(center, stroke, color);
                 break;
 
             case "defend":
-                var shield = new[]
+                for (var i = 0; i < ShieldUnitPoints.Length; i++)
                 {
-                    center + new Vector2(0f, -1f) * radius,
-                    center + new Vector2(0.85f, -0.65f) * radius,
-                    center + new Vector2(0.78f, 0.18f) * radius,
-                    center + new Vector2(0.48f, 0.72f) * radius,
-                    center + new Vector2(0f, 1f) * radius,
-                    center + new Vector2(-0.48f, 0.72f) * radius,
-                    center + new Vector2(-0.78f, 0.18f) * radius,
-                    center + new Vector2(-0.85f, -0.65f) * radius,
-                };
-                var shieldOutline = new Vector2[shield.Length + 1];
-                Array.Copy(shield, shieldOutline, shield.Length);
-                shieldOutline[^1] = shield[0];
-                canvas.DrawColoredPolygon(shield, background);
-                canvas.DrawPolyline(shieldOutline, color, stroke, true);
-                canvas.DrawLine(center + new Vector2(0f, -0.5f) * radius, center + new Vector2(0f, 0.5f) * radius, color, stroke, true);
+                    var pt = center + ShieldUnitPoints[i] * radius;
+                    ShieldScratch[i] = pt;
+                    ShieldOutlineScratch[i] = pt;
+                }
+                ShieldOutlineScratch[ShieldUnitPoints.Length] = ShieldScratch[0];
+                canvas.DrawColoredPolygon(ShieldScratch, background);
+                canvas.DrawPolyline(ShieldOutlineScratch, color, stroke, true);
+                canvas.DrawLine(center + new Vector2(0f, -0.5f * radius), center + new Vector2(0f, 0.5f * radius), color, stroke, true);
                 break;
 
             case "alert":
-                var triangle = new[]
+                for (var i = 0; i < TriangleUnitPoints.Length; i++)
                 {
-                    center + new Vector2(0f, -1.1f) * radius,
-                    center + new Vector2(1f, 0.85f) * radius,
-                    center + new Vector2(-1f, 0.85f) * radius,
-                };
-                var triOutline = new[] { triangle[0], triangle[1], triangle[2], triangle[0] };
-                canvas.DrawColoredPolygon(triangle, background);
-                canvas.DrawPolyline(triOutline, color, stroke, true);
-                canvas.DrawLine(center + new Vector2(0f, -0.4f) * radius, center + new Vector2(0f, 0.18f) * radius, color, stroke * 1.4f, true);
-                canvas.DrawCircle(center + new Vector2(0f, 0.52f) * radius, stroke * 0.8f, color);
+                    var pt = center + TriangleUnitPoints[i] * radius;
+                    TriangleScratch[i] = pt;
+                    TriangleOutlineScratch[i] = pt;
+                }
+                TriangleOutlineScratch[TriangleUnitPoints.Length] = TriangleScratch[0];
+                canvas.DrawColoredPolygon(TriangleScratch, background);
+                canvas.DrawPolyline(TriangleOutlineScratch, color, stroke, true);
+                canvas.DrawLine(center + new Vector2(0f, -0.4f * radius), center + new Vector2(0f, 0.18f * radius), color, stroke * 1.4f, true);
+                canvas.DrawCircle(center + new Vector2(0f, 0.52f * radius), stroke * 0.8f, color);
                 break;
         }
     }

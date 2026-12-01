@@ -122,6 +122,7 @@ public sealed class MatchState
     public bool IsConnected { get; set; }
     public bool IsLiveMode { get; set; }
     public string VideoLabel { get; set; } = "图传 · 未启用";
+    public VehicleCustomState VehicleCustom { get; set; } = VehicleCustomState.Empty;
 
     public TeamState GetTeam(TeamSide side) => side == TeamSide.Red ? Red : Blue;
 

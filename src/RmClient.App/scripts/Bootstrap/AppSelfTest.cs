@@ -3,11 +3,16 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using RmClient.App.Ui.Components;
+using RmClient.App.Ui.CustomProtocol;
 using RmClient.App.Ui.Hud;
 using RmClient.App.Ui.Panels;
 using RmClient.App.Ui.Widgets;
+using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Tactical;
+using RmClient.Core.Profiles;
 using RmClient.Core.Settings;
 using RmClient.Core.State;
+using RmClient.Transport.Protocol.Custom;
 
 namespace RmClient.App.Bootstrap;
 
@@ -457,6 +462,66 @@ public static class AppSelfTest
         root.Settings.NotifyChanged();
         root.Size = originalSize;
         root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+
+        // 17. Vehicle slot switching (1 -> 3 -> 7), PNX-Bin v1 demuxing, and CustomProtocolRenderer
+        var upperRightSlot = hud.GetNode<HudSlotContainer>("%UpperRightSlot");
+        root.Store!.SelectRobot(1, TeamSide.Red);
+        Check(upperLeftSlot.MountedWidgetId == VehicleProfileRegistry.WidgetSuperCapCompass
+              && upperRightSlot.MountedWidgetId == VehicleProfileRegistry.WidgetHeroLob
+              && upperLeftSlot.GetChildCount() == 1
+              && upperRightSlot.GetChildCount() == 1
+              && customUi.HasOverlayWidget(VehicleProfileRegistry.OverlayAimBox),
+            "Switching to Hero #1 mounts SuperCapCompass + HeroLob + AimOverlay without orphan nodes");
+
+        root.Store.SelectRobot(3, TeamSide.Red);
+        Check(upperLeftSlot.MountedWidgetId == VehicleProfileRegistry.WidgetSuperCapCompass
+              && upperRightSlot.MountedWidgetId == VehicleProfileRegistry.WidgetInfantrySpinRune
+              && upperLeftSlot.GetChildCount() == 1
+              && upperRightSlot.GetChildCount() == 1
+              && customUi.HasOverlayWidget(VehicleProfileRegistry.OverlayAimBox),
+            "Switching to Infantry #3 mounts SuperCapCompass + InfantrySpinRune + AimOverlay without orphan nodes");
+
+        root.Store.SelectRobot(7, TeamSide.Red);
+        Check(upperLeftSlot.MountedWidgetId == VehicleProfileRegistry.WidgetSuperCapCompass
+              && upperRightSlot.MountedWidgetId == VehicleProfileRegistry.WidgetSentryNav
+              && upperLeftSlot.GetChildCount() == 1
+              && upperRightSlot.GetChildCount() == 1
+              && customUi.HasOverlayWidget(VehicleProfileRegistry.OverlayAimBox),
+            "Switching to Sentry #7 mounts SuperCapCompass + SentryNav + AimOverlay without orphan nodes");
+
+        AimOverlayFrameReceivedEvent? selfTestAim = null;
+        using (root.Bus.Subscribe<AimOverlayFrameReceivedEvent>(e => selfTestAim = e))
+        {
+            var common = new CommonVehicleExtension(23800, 90, 2, 1250, -300, 0x01u);
+            var aim = new AimOverlayFrame(2, 4, 32768, 32768, 28, 36, 420, 1, 0.0);
+            var sentry = new SentryCustomTelemetry(1, 1300, 750, true, 0x0102);
+            var okEncode = PnxBinCodec.TryEncodeDownlink(
+                PnxBinCodec.SchemaSentry, 1, common, aim, null, null, sentry, null, null, out var pnxFrame, out _);
+            Check(okEncode, "SelfTest builds valid PNX-Bin v1 frame");
+            root.Bus.Publish(new CustomByteBlockReceivedEvent(pnxFrame));
+            Check(root.Store.State.VehicleCustom.HasData && selfTestAim is not null,
+                "Injecting PNX-Bin v1 frame updates VehicleCustom.HasData and triggers AimOverlayFrameReceivedEvent");
+        }
+
+        var renderer = root.CustomProtocolRenderer;
+        var gfxCmd = CustomProtocolRenderer.BuildSingleFigureCommand(
+            nameId: 0x001122u,
+            operateType: 1,
+            figureType: 1,
+            layer: 2,
+            colorId: 6,
+            width: 3,
+            startX: 860,
+            startY: 460,
+            detailsCOrRadius: 0,
+            endX: 1060,
+            endY: 620);
+        root.Bus.Publish(new CustomByteBlockReceivedEvent(gfxCmd));
+        Check(renderer.PrimitiveCount == 1, "Non-private graphic frame registers primitive in CustomProtocolRenderer");
+        renderer.ClearAll();
+        Check(renderer.PrimitiveCount == 0, "CustomProtocolRenderer.ClearAll() resets primitive count to 0");
+
+        root.Store.ResetDemo();
 
         GD.Print($"Godot C# SelfTest summary: {checks - failures.Count}/{checks} passed, {failures.Count} failed.");
         root.GetTree().Quit(failures.Count == 0 ? 0 : 1);

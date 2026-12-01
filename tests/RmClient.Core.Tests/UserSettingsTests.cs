@@ -223,4 +223,49 @@ public sealed class UserSettingsTests
             Assert.True(entry.Visible);
         }
     }
+
+    [Fact]
+    public void CustomStreamConfigAndVehicleSlotOverridesPersistAndClamp()
+    {
+        var data = new UserSettingsData();
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["custom_stream_enabled"] = false,
+            ["custom_stream_show_drop_stats"] = true,
+            ["input_uplink_hz"] = 120,
+            ["vehicle_slot_override.3.upper_left"] = "vehicle.chassis_telemetry",
+            ["vehicle_slot_override.1.upper_right"] = "vehicle.hero_lob",
+        });
+
+        Assert.False(data.CustomStreamEnabled);
+        Assert.True(data.CustomStreamShowDropStats);
+        Assert.Equal(UserSettingsData.MaxInputUplinkHz, data.InputUplinkHz);
+        Assert.Equal("vehicle.chassis_telemetry", data.VehicleSlotOverrides["3.upper_left"]);
+        Assert.Equal("vehicle.hero_lob", data.VehicleSlotOverrides["1.upper_right"]);
+
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["input_uplink_hz"] = 2,
+            ["vehicle_slot_override.3.upper_left"] = "   ",
+        });
+        Assert.Equal(UserSettingsData.MinInputUplinkHz, data.InputUplinkHz);
+        Assert.False(data.VehicleSlotOverrides.ContainsKey("3.upper_left"));
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.CustomStreamEnabled = false;
+        service.Current.CustomStreamShowDropStats = true;
+        service.Current.InputUplinkHz = 50;
+        service.Current.VehicleSlotOverrides["7.upper_right"] = "vehicle.sentry_nav";
+        Assert.Equal(0, service.Save());
+
+        var reloaded = new UserSettingsService(bus, repo);
+        Assert.Equal(0, reloaded.Load());
+        var cfg = reloaded.Current.ToCustomStreamConfig();
+        Assert.False(cfg.Enabled);
+        Assert.True(cfg.ShowDropStats);
+        Assert.Equal(50, cfg.InputUplinkHz);
+        Assert.Equal("vehicle.sentry_nav", reloaded.Current.VehicleSlotOverrides["7.upper_right"]);
+    }
 }

@@ -17,6 +17,7 @@ public partial class HudSlotContainer : Control
     private string? _mountedWidgetId;
     private IHudWidget? _mountedWidget;
 
+    public string? MountedWidgetId => _mountedWidgetId;
     public bool HasMountedWidget => _mountedWidget is not null;
 
     public override void _ExitTree()
@@ -40,7 +41,7 @@ public partial class HudSlotContainer : Control
         }
 
         ClearWidget();
-        var widget = CreateWidget(widgetId);
+        var widget = HudWidgetRegistry.Create(widgetId);
         if (widget is null || widget is not Control control)
         {
             Visible = false;
@@ -71,11 +72,4 @@ public partial class HudSlotContainer : Control
             child.QueueFree();
         }
     }
-
-    private static IHudWidget? CreateWidget(string widgetId) => widgetId switch
-    {
-        VehicleProfileRegistry.WidgetChassisTelemetry => new VehicleTelemetryWidget(VehicleProfileRegistry.WidgetChassisTelemetry),
-        VehicleProfileRegistry.WidgetCombatTelemetry => new VehicleTelemetryWidget(VehicleProfileRegistry.WidgetCombatTelemetry),
-        _ => null,
-    };
 }

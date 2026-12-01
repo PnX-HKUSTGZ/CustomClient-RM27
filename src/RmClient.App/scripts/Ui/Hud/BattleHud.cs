@@ -21,6 +21,9 @@ namespace RmClient.App.Ui.Hud;
 public partial class BattleHud : Control
 {
     public event Action<string>? PanelRequested;
+    public event Action<IReadOnlyList<string>>? OverlayProfileChanged;
+
+    public IReadOnlyList<string> CurrentOverlayWidgetIds { get; private set; } = Array.Empty<string>();
 
     private static readonly Dictionary<string, string> ModuleKeyMap = new(StringComparer.Ordinal)
     {
@@ -400,9 +403,11 @@ public partial class BattleHud : Control
         {
             return;
         }
-        var profile = VehicleProfileRegistry.GetDefaultProfile(robotId);
+        var profile = VehicleProfileRegistry.ResolveProfile(robotId, _settings?.Current.VehicleSlotOverrides);
         _upperLeftSlot.Mount(profile.UpperLeftWidgetId, _store);
         _upperRightSlot.Mount(profile.UpperRightWidgetId, _store);
+        CurrentOverlayWidgetIds = profile.OverlayWidgetIds;
+        OverlayProfileChanged?.Invoke(profile.OverlayWidgetIds);
         if (_settings is not null)
         {
             _layoutController.ApplyAll(_settings.Current);
@@ -757,6 +762,10 @@ public partial class BattleHud : Control
         if (_settings is null)
         {
             return;
+        }
+        if (_store is not null)
+        {
+            MountVehicleSlots(_store.State.ActiveRobotId);
         }
         _minimapDock.ApplySettings(_settings.Current);
         _layoutController.ApplyAll(_settings.Current);

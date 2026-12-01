@@ -566,4 +566,16 @@ public sealed class TerminalStore
         State.StaleTopics[topic] = isStale;
         Bus.Publish(new TelemetryTopicStalenessChangedEvent(topic, isStale));
     }
+
+    public void UpdateVehicleCustomState(VehicleCustomState nextState)
+    {
+        ArgumentNullException.ThrowIfNull(nextState);
+        if (State.VehicleCustom == nextState)
+        {
+            return;
+        }
+
+        State.VehicleCustom = nextState;
+        Bus.Publish(new VehicleCustomStateUpdatedEvent(nextState));
+    }
 }

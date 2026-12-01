@@ -22,11 +22,20 @@ public sealed record MqttConnectionConfig(
     string ClientId,
     string RadarWireFormat);
 
+public sealed record CustomStreamConfig(
+    bool Enabled,
+    bool ShowDropStats,
+    int InputUplinkHz);
+
 /// <summary>
 /// Pure C# user preferences model. Loading these values never selects a real control link.
 /// </summary>
 public sealed class UserSettingsData
 {
+    public const int MinInputUplinkHz = 10;
+    public const int MaxInputUplinkHz = 75;
+    public const string VehicleSlotOverridePrefix = "vehicle_slot_override.";
+
     public static readonly string[] ValidVideoDecoders = { "auto", "cuda", "vaapi", "d3d11va", "software" };
     public static readonly string[] ValidVideoTransfers = { "auto", "yuv", "rgba", "gpu" };
     public static readonly string[] ValidRadarWireFormats = { "nested", "flat" };
@@ -57,6 +66,11 @@ public sealed class UserSettingsData
     public int MqttPort { get; set; } = 3333;
     public string MqttClientId { get; set; } = "3";
     public string MqttRadarWireFormat { get; set; } = "nested";
+
+    public bool CustomStreamEnabled { get; set; } = true;
+    public bool CustomStreamShowDropStats { get; set; }
+    public int InputUplinkHz { get; set; } = 60;
+    public Dictionary<string, string> VehicleSlotOverrides { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, HudElementLayout> HudLayouts { get; } = CreateDefaultHudLayouts();
 
@@ -107,6 +121,11 @@ public sealed class UserSettingsData
         MqttClientId,
         MqttRadarWireFormat);
 
+    public CustomStreamConfig ToCustomStreamConfig() => new(
+        CustomStreamEnabled,
+        CustomStreamShowDropStats,
+        InputUplinkHz);
+
     public void ApplyRawValues(IReadOnlyDictionary<string, object?> raw)
     {
         ShowCrosshair = ReadBool(raw, "show_crosshair", ShowCrosshair);
@@ -148,6 +167,35 @@ public sealed class UserSettingsData
         MqttClientId = ReadClientId(raw, "mqtt_client_id", MqttClientId);
         MqttRadarWireFormat = ReadChoice(raw, "mqtt_radar_wire_format", MqttRadarWireFormat, ValidRadarWireFormats);
 
+        CustomStreamEnabled = ReadBool(raw, "custom_stream_enabled", CustomStreamEnabled);
+        CustomStreamShowDropStats = ReadBool(raw, "custom_stream_show_drop_stats", CustomStreamShowDropStats);
+        InputUplinkHz = ReadInt(raw, "input_uplink_hz", InputUplinkHz, MinInputUplinkHz, MaxInputUplinkHz);
+
+        foreach (var pair in raw)
+        {
+            if (!pair.Key.StartsWith(VehicleSlotOverridePrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            var slotKey = pair.Key[VehicleSlotOverridePrefix.Length..].Trim();
+            if (slotKey.Length == 0 || slotKey.Length > 64)
+            {
+                continue;
+            }
+            if (pair.Value is string widgetRaw)
+            {
+                var trimmed = widgetRaw.Trim();
+                if (trimmed.Length == 0)
+                {
+                    VehicleSlotOverrides.Remove(slotKey);
+                }
+                else if (trimmed.Length <= 64)
+                {
+                    VehicleSlotOverrides[slotKey] = trimmed;
+                }
+            }
+        }
+
         foreach (var (id, _) in HudElementIds.All)
         {
             var layout = GetHudLayout(id);
@@ -188,7 +236,17 @@ public sealed class UserSettingsData
             ["mqtt_port"] = MqttPort,
             ["mqtt_client_id"] = MqttClientId,
             ["mqtt_radar_wire_format"] = MqttRadarWireFormat,
+            ["custom_stream_enabled"] = CustomStreamEnabled,
+            ["custom_stream_show_drop_stats"] = CustomStreamShowDropStats,
+            ["input_uplink_hz"] = InputUplinkHz,
         };
+        foreach (var pair in VehicleSlotOverrides)
+        {
+            if (!string.IsNullOrWhiteSpace(pair.Key) && !string.IsNullOrWhiteSpace(pair.Value))
+            {
+                values[VehicleSlotOverridePrefix + pair.Key] = pair.Value;
+            }
+        }
         foreach (var (id, _) in HudElementIds.All)
         {
             var layout = GetHudLayout(id);

@@ -249,4 +249,46 @@ public sealed class TerminalStoreTests
         Assert.Equal(300, store.State.GetActiveRobot()!.ExperienceForUpgrade);
         Assert.Equal(42, store.State.GetActiveRobot()!.TotalProjectilesFired);
     }
+
+    [Fact]
+    public void UpdateVehicleCustomStateDeduplicatesAndPublishesEvents()
+    {
+        var store = new TerminalStore();
+        var count = 0;
+        VehicleCustomStateUpdatedEvent? last = null;
+        using var sub = store.Bus.Subscribe<VehicleCustomStateUpdatedEvent>(e =>
+        {
+            count++;
+            last = e;
+        });
+
+        Assert.False(store.State.VehicleCustom.HasData);
+        store.UpdateVehicleCustomState(VehicleCustomState.Empty);
+        Assert.Equal(0, count);
+
+        var common = new CommonVehicleExtension(23000, 85, 2, 450, -300, 1u);
+        var next = new VehicleCustomState(
+            HasData: true,
+            SchemaId: 0x03,
+            LastSequence: 12,
+            ReceivedFrames: 1,
+            DroppedFrames: 0,
+            LastUpdatedUnixSeconds: 5.0,
+            Common: common,
+            Hero: null,
+            Infantry: new InfantryCustomTelemetry(300, 90, 20, 45),
+            Sentry: null,
+            Engineer: null,
+            Dart: null);
+
+        store.UpdateVehicleCustomState(next);
+        Assert.Equal(1, count);
+        Assert.NotNull(last);
+        Assert.Equal(next, store.State.VehicleCustom);
+
+        // Value-equal state is deduplicated.
+        var duplicate = next with { };
+        store.UpdateVehicleCustomState(duplicate);
+        Assert.Equal(1, count);
+    }
 }

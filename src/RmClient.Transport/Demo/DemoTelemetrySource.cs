@@ -1,7 +1,9 @@
 using System;
 using RmClient.Core.Events.Match;
+using RmClient.Core.Events.Tactical;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
+using RmClient.Transport.Protocol.Custom;
 
 namespace RmClient.Transport.Demo;
 
@@ -13,6 +15,7 @@ public sealed class DemoTelemetrySource : ITelemetrySource
 {
     private readonly TerminalStore _store;
     private double _accumulatedSeconds;
+    private byte _demoCustomSeq;
 
     public bool IsRunning { get; private set; }
     public bool IsPaused { get; private set; }
@@ -78,6 +81,7 @@ public sealed class DemoTelemetrySource : ITelemetrySource
         var elapsed = DemoScenario.DurationSeconds - nextSeconds;
         UpdateTeamTelemetry(state.Red, elapsed);
         UpdateTeamTelemetry(state.Blue, elapsed);
+        PublishDemoCustomBlock(state.ActiveRobotId, elapsed);
 
         // Never move map markers, spend credits, consume purchased ammo, or fake video.
         if (nextSeconds == 0)
@@ -99,6 +103,102 @@ public sealed class DemoTelemetrySource : ITelemetrySource
             var nextHeat = Math.Clamp(robot.Heat - 2.5f + heatPulse, 0.0f, robot.HeatLimit);
             var nextPower = Math.Min(robot.PowerLimit, 48.0f + ((elapsed + robot.Id * 3) % 12));
             _store.UpdateRobotHeatAndPower(team.Side, robot.Id, nextHeat, nextPower);
+        }
+    }
+
+    private void PublishDemoCustomBlock(int activeRobotId, int elapsed)
+    {
+        var capPct = (byte)(65 + ((elapsed * 7) % 35));
+        var capMv = (ushort)(21000 + capPct * 35);
+        var yawCdeg = (short)(Math.Sin(elapsed * 0.45) * 4500);
+        var pitchCdeg = (short)(Math.Cos(elapsed * 0.35) * 1800);
+        var chassisMode = (byte)((elapsed / 4 % 2) + 1);
+        var common = new CommonVehicleExtension(
+            CapVoltageMv: capMv,
+            CapEnergyPct: capPct,
+            ChassisMode: chassisMode,
+            ChassisRelYawCdeg: yawCdeg,
+            GimbalPitchCdeg: pitchCdeg,
+            StatusBits: 0x01u);
+
+        var cx = (ushort)Math.Clamp(32768 + (int)(Math.Sin(elapsed * 0.6) * 4200), 8000, 57000);
+        var cy = (ushort)Math.Clamp(32768 + (int)(Math.Cos(elapsed * 0.5) * 2600), 10000, 55000);
+        var aim = new AimOverlayFrame(
+            AimState: (byte)(elapsed % 5 == 0 ? 1 : 2),
+            TargetId: (byte)(activeRobotId == 7 ? 3 : 4),
+            BoxCxNorm: cx,
+            BoxCyNorm: cy,
+            BoxWNorm: 28,
+            BoxHNorm: 36,
+            DistanceCm: (ushort)(320 + (elapsed % 7) * 45),
+            Sequence: _demoCustomSeq,
+            ReceivedUnixSeconds: 0.0);
+
+        byte schemaId;
+        HeroCustomTelemetry? hero = null;
+        InfantryCustomTelemetry? infantry = null;
+        SentryCustomTelemetry? sentry = null;
+        EngineerCustomTelemetry? engineer = null;
+        DartCustomTelemetry? dart = null;
+
+        switch (activeRobotId)
+        {
+            case 1:
+                schemaId = PnxBinCodec.SchemaHero;
+                hero = new HeroCustomTelemetry(
+                    LobPitchCdeg: (short)(2450 + (elapsed % 8) * 120),
+                    FricLeftRpm: (ushort)(4850 + (elapsed % 5) * 40),
+                    FricRightRpm: (ushort)(4860 + (elapsed % 5) * 40),
+                    FeederJammed: elapsed % 15 == 14,
+                    ZoomLevel: (byte)((elapsed % 3) + 1),
+                    BallisticOffsetX: (short)((elapsed % 5) - 2),
+                    BallisticOffsetY: (short)((elapsed % 7) - 3));
+                break;
+            case 2:
+                schemaId = PnxBinCodec.SchemaEngineer;
+                engineer = new EngineerCustomTelemetry(0UL, 0UL);
+                break;
+            case 3 or 4 or 5:
+                schemaId = PnxBinCodec.SchemaInfantry;
+                infantry = new InfantryCustomTelemetry(
+                    SpinRpm: (short)(chassisMode == 2 ? 320 + (elapsed % 6) * 20 : 0),
+                    RuneConfidence: (byte)(72 + (elapsed * 3) % 27),
+                    ShootFreqHz: (byte)(14 + (elapsed % 6)),
+                    BoosterTempC: (byte)(42 + (elapsed % 12)));
+                break;
+            case 7:
+                schemaId = PnxBinCodec.SchemaSentry;
+                sentry = new SentryCustomTelemetry(
+                    NavState: (byte)((elapsed % 3) + 1),
+                    NavTargetXCm: (ushort)(1200 + (elapsed % 6) * 150),
+                    NavTargetYCm: (ushort)(720 + (elapsed % 4) * 90),
+                    SubGimbalLocked: elapsed % 2 == 0,
+                    DecisionCode: (ushort)(101 + (elapsed % 4)));
+                break;
+            case 8:
+                schemaId = PnxBinCodec.SchemaDart;
+                dart = new DartCustomTelemetry(0UL);
+                break;
+            default:
+                schemaId = PnxBinCodec.SchemaCommon;
+                break;
+        }
+
+        if (PnxBinCodec.TryEncodeDownlink(
+                schemaId,
+                _demoCustomSeq,
+                common,
+                aim,
+                hero,
+                infantry,
+                sentry,
+                engineer,
+                dart,
+                out var demoFrame,
+                out _))
+        {
+            _demoCustomSeq = unchecked((byte)(_demoCustomSeq + 1));
+            _store.Bus.Publish(new CustomByteBlockReceivedEvent(demoFrame));
         }
     }
 }

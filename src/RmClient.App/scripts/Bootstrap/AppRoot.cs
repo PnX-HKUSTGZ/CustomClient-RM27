@@ -4,6 +4,7 @@ using Godot;
 using RmClient.App.Settings;
 using RmClient.App.Theme;
 using RmClient.App.Ui.Components;
+using RmClient.App.Ui.CustomProtocol;
 using RmClient.App.Ui.Hud;
 using RmClient.App.Ui.Panels;
 using RmClient.App.Video;
@@ -18,6 +19,7 @@ using RmClient.Transport.Abstractions;
 using RmClient.Transport.Demo;
 using RmClient.Transport.Mqtt;
 using RmClient.Transport.Peripherals;
+using RmClient.Transport.Protocol.Custom;
 using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.App.Bootstrap;
@@ -36,6 +38,8 @@ public partial class AppRoot : Control
     public ITelemetrySource Telemetry { get; private set; } = null!;
     public VideoLink VideoStream { get; private set; } = null!;
     public PeripheralHub Peripherals { get; private set; } = null!;
+    public CustomProtocolRenderer CustomProtocolRenderer { get; private set; } = null!;
+    public InputUplinkBridge InputBridge => _inputBridge;
 
     private BattleHud _hud = null!;
     private PanelHost _panels = null!;
@@ -44,6 +48,9 @@ public partial class AppRoot : Control
     private CustomUiLayer _customUiLayer = null!;
     private Label _toast = null!;
     private Timer _toastTimer = null!;
+    private CustomByteBlockDemuxer _customDemuxer = null!;
+    private InputUplinkBridge _inputBridge = null!;
+    private CustomProtocolRenderer _customProtocolRenderer = null!;
 
     private readonly List<IDisposable> _subscriptions = new();
     private readonly List<string> _heldPanels = new();
@@ -74,7 +81,16 @@ public partial class AppRoot : Control
         Commands = new TerminalCommands(Store);
         Settings = new UserSettingsService(Bus, new GodotSettingsRepository());
         Settings.Load();
+        _customDemuxer = new CustomByteBlockDemuxer(Store);
+        _customDemuxer.PrivateProtocolEnabled = Settings.Current.CustomStreamEnabled;
+        _inputBridge = new InputUplinkBridge(Commands, Settings);
         Telemetry = new DemoTelemetrySource(Store);
+
+        _customProtocolRenderer = new CustomProtocolRenderer { Name = "CustomProtocolRenderer" };
+        CustomProtocolRenderer = _customProtocolRenderer;
+        _customUiLayer.AddChild(_customProtocolRenderer);
+        _customUiLayer.MoveChild(_customProtocolRenderer, 0);
+        _customProtocolRenderer.Bind(Bus);
 
         _toastTimer = new Timer
         {
@@ -85,7 +101,9 @@ public partial class AppRoot : Control
         _toastTimer.Timeout += FadeFeedback;
         AddChild(_toastTimer);
 
+        _hud.OverlayProfileChanged += OnOverlayProfileChanged;
         _hud.Bind(Store, Settings);
+        _customUiLayer.SyncOverlayWidgets(_hud.CurrentOverlayWidgetIds, Store);
         UiMotion.AttachButtons(_hud);
 
         _panels.Show();
@@ -139,6 +157,7 @@ public partial class AppRoot : Control
     public override void _Process(double delta)
     {
         Telemetry?.Tick(delta);
+        _inputBridge?.Tick(delta, IsCombatInputAllowed());
     }
 
     public override void _ExitTree()
@@ -153,6 +172,7 @@ public partial class AppRoot : Control
         if (_hud is not null && IsInstanceValid(_hud))
         {
             _hud.PanelRequested -= TogglePanel;
+            _hud.OverlayProfileChanged -= OnOverlayProfileChanged;
         }
         if (_panels is not null && IsInstanceValid(_panels))
         {
@@ -176,6 +196,12 @@ public partial class AppRoot : Control
 
         Telemetry?.Stop();
         (Telemetry as IDisposable)?.Dispose();
+        _customDemuxer?.Dispose();
+        _inputBridge?.Dispose();
+        if (_customProtocolRenderer is not null && IsInstanceValid(_customProtocolRenderer))
+        {
+            _customProtocolRenderer.Unbind();
+        }
         Peripherals?.Dispose();
         foreach (var sub in _subscriptions)
         {
@@ -186,6 +212,8 @@ public partial class AppRoot : Control
 
     public override void _Input(InputEvent @event)
     {
+        _inputBridge?.OnInputEvent(@event, IsCombatInputAllowed());
+
         if (@event is not InputEventKey keyEvent || keyEvent.Echo)
         {
             return;
@@ -432,6 +460,36 @@ public partial class AppRoot : Control
         {
             _customUiLayer.ClearWidgets();
         }
+        if (_customProtocolRenderer is not null && IsInstanceValid(_customProtocolRenderer))
+        {
+            _customProtocolRenderer.ClearAll();
+        }
+    }
+
+    private void OnOverlayProfileChanged(IReadOnlyList<string> overlayWidgetIds)
+    {
+        if (_customUiLayer is not null && IsInstanceValid(_customUiLayer) && Store is not null)
+        {
+            _customUiLayer.SyncOverlayWidgets(overlayWidgetIds, Store);
+        }
+    }
+
+    public bool IsCombatInputAllowed()
+    {
+        if (_hud is null || _panels is null || Commands is null)
+        {
+            return false;
+        }
+        if (_hud.IsLayoutEditMode || !string.IsNullOrEmpty(_panels.CurrentPanel) || !Commands.IsLiveTransport)
+        {
+            return false;
+        }
+        var focusOwner = GetViewport()?.GuiGetFocusOwner();
+        if (focusOwner is LineEdit or TextEdit)
+        {
+            return false;
+        }
+        return DisplayServer.GetName() == "headless" || GetWindow().HasFocus();
     }
 
     private void OnLayoutEditRequested()
@@ -467,6 +525,10 @@ public partial class AppRoot : Control
     private void ApplySettings()
     {
         var cfg = Settings.Current;
+        if (_customDemuxer is not null)
+        {
+            _customDemuxer.PrivateProtocolEnabled = cfg.CustomStreamEnabled;
+        }
         _customUiLayer.Visible = cfg.ShowCustomUi;
         _videoSurface.SetReversed(cfg.ReverseVideo);
         _panels.ApplyLayouts();
@@ -620,8 +682,9 @@ public partial class AppRoot : Control
     /// Extension point: map normalized peripheral inputs to TerminalCommands.
     /// Unmapped channels are ignored on purpose; never forward raw device data to UI.
     /// </summary>
-    private void OnPeripheralInput(PeripheralInputReceivedEvent _)
+    private void OnPeripheralInput(PeripheralInputReceivedEvent e)
     {
+        _inputBridge?.EnqueuePeripheralInput(e);
     }
 
     private void SetupVideo()

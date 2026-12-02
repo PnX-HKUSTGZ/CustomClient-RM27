@@ -15,6 +15,8 @@ namespace RmClient.App.Ui.Widgets;
 /// </summary>
 public partial class SentryNavWidget : Control, IHudWidget
 {
+    public const double PrivateStreamTimeoutSeconds = 2.0;
+
     public string WidgetId => VehicleProfileRegistry.WidgetSentryNav;
 
     private TerminalStore? _store;
@@ -24,6 +26,7 @@ public partial class SentryNavWidget : Control, IHudWidget
     private Label _primaryValue = null!;
     private BeveledBar _navBar = null!;
     private Label _secondaryLabel = null!;
+    private double _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
     private bool _built;
 
     public override void _Ready()
@@ -36,16 +39,45 @@ public partial class SentryNavWidget : Control, IHudWidget
         Unbind();
     }
 
+    public override void _Process(double delta)
+    {
+        if (_store is null || !double.IsFinite(delta) || delta <= 0.0)
+        {
+            return;
+        }
+        if (_secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds)
+        {
+            _secondsSinceCustomUpdate += delta;
+            if (_secondsSinceCustomUpdate >= PrivateStreamTimeoutSeconds)
+            {
+                Refresh();
+            }
+        }
+    }
+
     public void Bind(TerminalStore store)
     {
         EnsureBuilt();
         Unbind();
         _store = store;
+        var custom = store.State.VehicleCustom;
+        _secondsSinceCustomUpdate = custom.HasData && custom.Sentry is not null
+            && (custom.LastUpdatedUnixSeconds <= 0.0 || (store.NowUnixSeconds() - custom.LastUpdatedUnixSeconds) < PrivateStreamTimeoutSeconds)
+            ? 0.0
+            : PrivateStreamTimeoutSeconds + 1.0;
         var bus = store.Bus;
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => Refresh()));
-        _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(_ =>
+        {
+            _secondsSinceCustomUpdate = 0.0;
+            Refresh();
+        }));
         _subscriptions.Add(bus.Subscribe<SentryStatusUpdatedEvent>(_ => Refresh()));
-        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
+            Refresh();
+        }));
         Refresh();
     }
 
@@ -129,17 +161,18 @@ public partial class SentryNavWidget : Control, IHudWidget
             return;
         }
 
-        if (!custom.HasData || custom.Sentry is null)
+        var isFresh = custom.HasData && custom.Sentry is not null && _secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds;
+        if (!isFresh)
         {
             _titleLabel.Text = $"哨兵 #{robot.Id} · 导航与决策";
             _primaryValue.Text = $"余弹 {robot.Ammo} · 血量 {robot.Health}/{robot.MaxHealth}";
             _navBar.Tint = UiKit.Blue;
             _navBar.Ratio = Mathf.Clamp((float)robot.Health / Math.Max(1, robot.MaxHealth), 0f, 1f);
-            _secondaryLabel.Text = "私有流未接入 · 等待决策链路";
+            _secondaryLabel.Text = "私有流超时/未接入 · 等待决策链路";
             return;
         }
 
-        var sentry = custom.Sentry;
+        var sentry = custom.Sentry!;
         var navLabel = sentry.NavState switch
         {
             1 => "巡航移动",

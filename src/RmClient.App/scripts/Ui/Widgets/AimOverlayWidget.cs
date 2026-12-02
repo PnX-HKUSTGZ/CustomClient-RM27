@@ -117,6 +117,29 @@ public partial class AimOverlayWidget : Control, IHudWidget
 
         var targetTag = _latestFrame.TargetId > 0 ? $"#{_latestFrame.TargetId} · " : string.Empty;
         var label = $"{targetTag}{_latestFrame.DistanceMeters:0.0} m";
+        if (_latestFrame.Mpc is { } mpc)
+        {
+            var px = Math.Clamp(mpc.PredXNormalized, 0f, 1f) * Size.X;
+            var py = Math.Clamp(mpc.PredYNormalized, 0f, 1f) * Size.Y;
+            var predColor = new Color(mpc.CanFire ? UiKit.Red : UiKit.Cyan, 0.95f * alpha);
+            var linkColor = new Color(mpc.CanFire ? UiKit.Gold : UiKit.Cyan, 0.55f * alpha);
+            DrawDashedLine(new Vector2(cx, cy), new Vector2(px, py), linkColor, width: 1.5f, dash: 5.0f);
+            const float crossSize = 8.0f;
+            DrawLine(new Vector2(px - crossSize, py), new Vector2(px + crossSize, py), predColor, 2.0f);
+            DrawLine(new Vector2(px, py - crossSize), new Vector2(px, py + crossSize), predColor, 2.0f);
+            DrawArc(new Vector2(px, py), 4.5f, 0f, Mathf.Tau, 16, predColor, 1.5f);
+
+            var absOmega = MathF.Abs(mpc.TargetOmegaRadPerSec);
+            if (absOmega >= 1.0f)
+            {
+                label += $" · {absOmega:0.0} rad/s";
+            }
+            if (mpc.IsHighSpeedSpin)
+            {
+                label += " [陀螺]";
+            }
+        }
+
         DrawString(
             UiKit.Font(),
             new Vector2(rect.Position.X, MathF.Max(18f, rect.Position.Y - 6f)),

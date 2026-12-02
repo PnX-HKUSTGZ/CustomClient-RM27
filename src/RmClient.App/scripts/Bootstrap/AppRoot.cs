@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using Godot;
 using RmClient.App.Settings;
 using RmClient.App.Theme;
@@ -12,12 +13,15 @@ using RmClient.Core.Commands;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Commands;
 using RmClient.Core.Events.Match;
+using RmClient.Core.Events.Robot;
 using RmClient.Core.Events.Runtime;
+using RmClient.Core.Events.Tactical;
 using RmClient.Core.Settings;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
 using RmClient.Transport.Demo;
 using RmClient.Transport.Mqtt;
+using RmClient.Transport.MultiClient;
 using RmClient.Transport.Peripherals;
 using RmClient.Transport.Protocol.Custom;
 using RmClient.Transport.Protocol.Rm2027;
@@ -40,6 +44,7 @@ public partial class AppRoot : Control
     public PeripheralHub Peripherals { get; private set; } = null!;
     public CustomProtocolRenderer CustomProtocolRenderer { get; private set; } = null!;
     public InputUplinkBridge InputBridge => _inputBridge;
+    public ClientSessionIdentity? SessionIdentity => _sessionIdentity;
 
     private BattleHud _hud = null!;
     private PanelHost _panels = null!;
@@ -59,6 +64,17 @@ public partial class AppRoot : Control
 
     private GodotMainThreadDispatcher _dispatcher = null!;
     private MqttConnectionConfig? _mqttConfig;
+    private MultiClientConfig? _multiClientConfig;
+    private ClientSessionIdentity? _sessionIdentity;
+    private LocalRelayServer? _relayServer;
+    private CommandArbiter? _commandArbiter;
+    private Rm2027MqttTelemetrySource? _activeMqttSource;
+    private ICoordinationTransport? _coordinationTransport;
+    private AimOverlayFrame? _latestAimFrame;
+    private double _latestAimReceivedUnix;
+    private double _tacticalSyncTimer;
+    private double _peerAimPublishTimer;
+    private long _lastPublishedMacroClock;
 
     private VideoStreamConfig? _videoConfig;
     private bool _videoRestartPending;
@@ -125,7 +141,14 @@ public partial class AppRoot : Control
 
         _subscriptions.Add(Bus.Subscribe<CommandFeedbackEvent>(e => ShowFeedback(e.Message)));
         _subscriptions.Add(Bus.Subscribe<SettingsChangedEvent>(_ => ApplySettings()));
-        _subscriptions.Add(Bus.Subscribe<DemoStateResetEvent>(_ => ProjectVideo()));
+        _subscriptions.Add(Bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _latestAimFrame = null;
+            _latestAimReceivedUnix = 0.0;
+            ProjectVideo();
+        }));
+        _subscriptions.Add(Bus.Subscribe<AimOverlayFrameReceivedEvent>(OnAimOverlayFrameReceived));
+        _subscriptions.Add(Bus.Subscribe<TacticalMacroReceivedEvent>(OnTacticalMacroReceived));
 
         SetupVideo();
         SetupPeripherals();
@@ -158,6 +181,43 @@ public partial class AppRoot : Control
     {
         Telemetry?.Tick(delta);
         _inputBridge?.Tick(delta, IsCombatInputAllowed());
+
+        if (double.IsFinite(delta) && delta > 0.0 && Store is not null)
+        {
+            _tacticalSyncTimer += delta;
+            _peerAimPublishTimer += delta;
+            if (_tacticalSyncTimer >= 0.2)
+            {
+                _tacticalSyncTimer = 0.0;
+                var now = Store.NowUnixSeconds();
+                Store.RefreshEnemyInvincibleMask(now);
+
+                if (_inputBridge is not null)
+                {
+                    var tc = Store.State.TeamCoordination;
+                    var focus = tc.ActiveFocus;
+                    byte focusId = 0;
+                    byte focusTtlDs = 0;
+                    ushort tacticalFlags = 0;
+                    if (focus is not null && focus.ExpiresAtUnixSeconds > now)
+                    {
+                        focusId = (byte)Math.Clamp(focus.EnemyId, 0, 255);
+                        focusTtlDs = (byte)Math.Clamp((int)Math.Ceiling((focus.ExpiresAtUnixSeconds - now) * 10.0), 0, 255);
+                        if (focus.IsHighSpeedSpin)
+                        {
+                            tacticalFlags |= 0x0001;
+                        }
+                    }
+                    _inputBridge.UpdateTacticalUplink(new TacticalUplinkPayload(
+                        FocusTargetId: focusId,
+                        FocusPolicy: TacticalUplinkPayload.PolicyBoostPriority,
+                        InvincibleMask: tc.EnemyInvincibleMask,
+                        AimModeHint: 0,
+                        FocusTtlDs: focusTtlDs,
+                        TacticalFlags: tacticalFlags));
+                }
+            }
+        }
     }
 
     public override void _ExitTree()
@@ -194,6 +254,8 @@ public partial class AppRoot : Control
             UiMotion.Cancel(_toast, "toast_exit");
         }
 
+        StopCoordinationTransport();
+        StopRelayAndMqtt();
         Telemetry?.Stop();
         (Telemetry as IDisposable)?.Dispose();
         _customDemuxer?.Dispose();
@@ -378,6 +440,10 @@ public partial class AppRoot : Control
                 _paused = !_paused;
                 Telemetry.SetPaused(_paused);
                 ShowFeedback(_paused ? "计时已暂停" : "计时已继续");
+                handled = true;
+                break;
+            case Key.F7:
+                TriggerAimFocusMacro();
                 handled = true;
                 break;
             case Key.F8:
@@ -618,28 +684,182 @@ public partial class AppRoot : Control
         return new MqttConnectionConfig(enabled, host, port, clientId, radarFormat);
     }
 
+    private MultiClientConfig GetWantedMultiClientConfig()
+    {
+        var cfg = Settings.Current.ToMultiClientConfig();
+        var role = cfg.Role;
+        var relayHost = cfg.RelayHost;
+        var relayPort = cfg.RelayPort;
+        var syncMode = cfg.TeamSyncMode;
+
+        foreach (var arg in OS.GetCmdlineUserArgs())
+        {
+            if (arg.StartsWith("--role=", StringComparison.Ordinal))
+            {
+                var roleCode = arg["--role=".Length..].Trim();
+                if (UserSettingsData.TryParseClientRole(roleCode, out var parsedRole))
+                {
+                    role = parsedRole;
+                }
+            }
+            else if (arg.StartsWith("--relay-host=", StringComparison.Ordinal))
+            {
+                var candidate = arg["--relay-host=".Length..].Trim();
+                if (UserSettingsData.IsValidHost(candidate))
+                {
+                    relayHost = candidate;
+                }
+            }
+            else if (arg.StartsWith("--relay-port=", StringComparison.Ordinal)
+                     && int.TryParse(arg["--relay-port=".Length..], out var parsedPort)
+                     && parsedPort is >= 1 and <= 65535)
+            {
+                relayPort = parsedPort;
+            }
+        }
+
+        if (HasCmdlineArg("--static-demo") || HasCmdlineArg("--self-test"))
+        {
+            role = ClientRole.Standalone;
+            syncMode = TeamSyncMode.Off;
+        }
+
+        return new MultiClientConfig(
+            role,
+            relayHost,
+            relayPort,
+            syncMode,
+            cfg.LanHubHost,
+            cfg.LanHubPort,
+            cfg.LanHubIsHost);
+    }
+
     private void SyncTelemetry()
     {
         var wanted = GetWantedMqttConfig();
-        if (_mqttConfig == wanted)
+        var wantedMulti = GetWantedMultiClientConfig();
+        if (_mqttConfig == wanted && _multiClientConfig == wantedMulti)
         {
             return;
         }
         _mqttConfig = wanted;
+        _multiClientConfig = wantedMulti;
 
+        SyncCoordinationTransport(wantedMulti);
+        StopRelayAndMqtt();
         Telemetry?.Stop();
         (Telemetry as IDisposable)?.Dispose();
 
-        if (wanted.Enabled)
+        var initialSide = TeamSide.Red;
+        var initialId = 3;
+        if (Rm2027Ids.TryParseClientId(wanted.ClientId, out var parsedSide, out var parsedId))
         {
-            var initialSide = TeamSide.Red;
-            var initialId = 3;
-            if (Rm2027Ids.TryParseClientId(wanted.ClientId, out var parsedSide, out var parsedId))
+            initialSide = parsedSide;
+            initialId = parsedId;
+        }
+
+        var session = ClientSessionIdentity.Create(wanted.ClientId, initialSide, wantedMulti.Role);
+        _sessionIdentity = session;
+        (_panels?.GetPanel(PanelHost.Settings) as SettingsPanel)?.SetMultiClientIdentity(session.InstanceId);
+
+        if (wantedMulti.Role == ClientRole.Secondary)
+        {
+            Store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
+            ProjectVideo();
+
+            var radarFormat = RadarWireFormatExtensions.Parse(wanted.RadarWireFormat);
+            var replica = new ReplicaTelemetrySource(
+                Store,
+                _dispatcher,
+                session,
+                wantedMulti.RelayHost,
+                wantedMulti.RelayPort,
+                radarFormat,
+                onLeaseChanged: (ownerId, isLocal) =>
+                {
+                    Bus.Publish(new MultiClientControlLeaseChangedEvent(Rm2027Topics.CustomControl, ownerId, isLocal));
+                    Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Secondary, 0, ownerId));
+                });
+            Telemetry = replica;
+            Commands.SetTransport(replica);
+            Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Secondary, 0, string.Empty));
+            Bus.Publish(new MultiClientControlLeaseChangedEvent(Rm2027Topics.CustomControl, string.Empty, false));
+            replica.Start();
+            return;
+        }
+
+        if (wantedMulti.Role == ClientRole.Primary)
+        {
+            if (wanted.Enabled)
             {
-                initialSide = parsedSide;
-                initialId = parsedId;
+                Store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
+                ProjectVideo();
+
+                var mqttSource = new Rm2027MqttTelemetrySource(
+                    Store,
+                    _dispatcher,
+                    MqttTransportOptions.FromSettings(wanted));
+                var arbiter = new CommandArbiter(mqttSource, session.InstanceId);
+                var arbitratedTransport = new ArbitratedCommandTransport(arbiter, session.InstanceId);
+                var relayServer = new LocalRelayServer(
+                    arbiter,
+                    wantedMulti.RelayPort,
+                    IPAddress.Loopback,
+                    (replicas, ownerId) => _dispatcher.Post(() =>
+                    {
+                        Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, replicas, ownerId));
+                        Bus.Publish(new MultiClientControlLeaseChangedEvent(
+                            Rm2027Topics.CustomControl,
+                            ownerId,
+                            string.Equals(ownerId, session.InstanceId, StringComparison.Ordinal)));
+                    }));
+
+                mqttSource.RawFrameObserved += relayServer.BroadcastDownlink;
+                _activeMqttSource = mqttSource;
+                _commandArbiter = arbiter;
+                _relayServer = relayServer;
+
+                TryStartRelayServer(relayServer, wantedMulti.RelayPort);
+
+                Telemetry = mqttSource;
+                Commands.SetTransport(arbitratedTransport);
+                Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, 0, arbiter.CustomControlOwnerId));
+                Bus.Publish(new MultiClientControlLeaseChangedEvent(Rm2027Topics.CustomControl, arbiter.CustomControlOwnerId, true));
+                mqttSource.Start();
+                return;
             }
 
+            var offlineArbiter = new CommandArbiter(new OfflineRelayCommandTransport(), session.InstanceId);
+            var offlineRelay = new LocalRelayServer(
+                offlineArbiter,
+                wantedMulti.RelayPort,
+                IPAddress.Loopback,
+                (replicas, ownerId) => _dispatcher.Post(() =>
+                    Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, replicas, ownerId))));
+            _commandArbiter = offlineArbiter;
+            _relayServer = offlineRelay;
+            TryStartRelayServer(offlineRelay, wantedMulti.RelayPort);
+
+            Commands.SetTransport(null);
+            if (Telemetry is not DemoTelemetrySource)
+            {
+                Store.LoadSnapshot(DemoScenario.CreateInitialState());
+                ProjectVideo();
+                Telemetry = new DemoTelemetrySource(Store);
+            }
+            if (!HasCmdlineArg("--static-demo") && !Telemetry.IsRunning)
+            {
+                Telemetry.Start();
+            }
+            Store.AppendSystemEvent($"主控主机已在 127.0.0.1:{wantedMulti.RelayPort} 监听，请启用 MQTT 实时通信以转发实况遥测。");
+            Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, 0, offlineArbiter.CustomControlOwnerId));
+            return;
+        }
+
+        Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Standalone, 0, session.InstanceId));
+
+        if (wanted.Enabled)
+        {
             Store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
             ProjectVideo();
 
@@ -664,6 +884,156 @@ public partial class AppRoot : Control
                 Telemetry.Start();
             }
         }
+    }
+
+    private void StopRelayAndMqtt()
+    {
+        if (_activeMqttSource is not null && _relayServer is not null)
+        {
+            _activeMqttSource.RawFrameObserved -= _relayServer.BroadcastDownlink;
+        }
+        _activeMqttSource = null;
+
+        if (_relayServer is not null)
+        {
+            _relayServer.Stop();
+            _relayServer.Dispose();
+            _relayServer = null;
+        }
+        _commandArbiter = null;
+    }
+
+    private void SyncCoordinationTransport(MultiClientConfig cfg)
+    {
+        StopCoordinationTransport();
+        _coordinationTransport = cfg.TeamSyncMode switch
+        {
+            TeamSyncMode.MapClickMacro => new MapClickCoordinationTransport(Store),
+            TeamSyncMode.LanHub => new LanHubCoordinationTransport(
+                Store,
+                _dispatcher,
+                cfg.LanHubHost,
+                cfg.LanHubPort,
+                cfg.LanHubIsHost),
+            _ => null,
+        };
+        if (_coordinationTransport is not null)
+        {
+            try
+            {
+                _coordinationTransport.Start();
+            }
+            catch (Exception ex)
+            {
+                Store.AppendSystemEvent($"跨车协同传输启动失败：{ex.Message}");
+                ShowFeedback($"跨车协同启动失败：{ex.Message}");
+            }
+        }
+    }
+
+    private void StopCoordinationTransport()
+    {
+        if (_coordinationTransport is null)
+        {
+            return;
+        }
+        _coordinationTransport.Stop();
+        _coordinationTransport.Dispose();
+        _coordinationTransport = null;
+    }
+
+    private void OnAimOverlayFrameReceived(AimOverlayFrameReceivedEvent e)
+    {
+        var frame = e.Frame;
+        if (frame.AimState == 0)
+        {
+            _latestAimFrame = null;
+            _latestAimReceivedUnix = 0.0;
+            return;
+        }
+        var now = Store.NowUnixSeconds();
+        _latestAimFrame = frame;
+        _latestAimReceivedUnix = now;
+
+        if (_coordinationTransport?.Mode == TeamSyncMode.LanHub && _peerAimPublishTimer >= 0.15)
+        {
+            _peerAimPublishTimer = 0.0;
+            _coordinationTransport.PublishLocalAim(new PeerAimSummary(
+                RobotId: Store.State.ActiveRobotId,
+                LockedEnemyId: frame.TargetId,
+                TargetOmegaRadS: frame.Mpc?.TargetOmegaRadPerSec ?? 0f,
+                IsFiring: frame.Mpc?.CanFire ?? false,
+                UpdatedUnixSeconds: now));
+        }
+    }
+
+    private void OnTacticalMacroReceived(TacticalMacroReceivedEvent e)
+    {
+        if (_coordinationTransport?.Mode == TeamSyncMode.LanHub
+            && e.Signal.SenderRobotId == Store.State.ActiveRobotId
+            && e.Signal.LogicalClock > _lastPublishedMacroClock)
+        {
+            _lastPublishedMacroClock = e.Signal.LogicalClock;
+            _coordinationTransport.PublishMacro(e.Signal);
+        }
+    }
+
+    private void TriggerAimFocusMacro()
+    {
+        var now = Store.NowUnixSeconds();
+        if (_latestAimFrame is null
+            || _latestAimFrame.AimState == 0
+            || _latestAimFrame.TargetId == 0
+            || (now - _latestAimReceivedUnix) > 0.5)
+        {
+            ShowFeedback("当前无有效自瞄锁定目标");
+            return;
+        }
+
+        var enemySide = Store.State.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+        var enemyRobot = Store.State.GetTeam(enemySide).FindRobot(_latestAimFrame.TargetId);
+        var activeRobot = Store.State.GetActiveRobot();
+        var pos = enemyRobot is not null && enemyRobot.MapPosition.IsInBounds
+            ? enemyRobot.MapPosition
+            : (activeRobot is not null && activeRobot.MapPosition.IsInBounds
+                ? activeRobot.MapPosition
+                : new NormalizedPoint(0.5f, 0.5f));
+        var isSpin = _latestAimFrame.Mpc?.IsHighSpeedSpin ?? false;
+        if (Commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, pos, _latestAimFrame.TargetId, isHighSpeedSpin: isSpin))
+        {
+            ShowFeedback($"已发送集火目标 #{_latestAimFrame.TargetId}{(isSpin ? " [陀螺]" : string.Empty)}");
+        }
+    }
+
+    private void TryStartRelayServer(LocalRelayServer server, int port)
+    {
+        try
+        {
+            server.Start();
+        }
+        catch (Exception ex)
+        {
+            Store.AppendSystemEvent($"多端中继服务监听 127.0.0.1:{port} 失败：{ex.Message}");
+            ShowFeedback($"多端中继端口 {port} 启动失败：{ex.Message}");
+        }
+    }
+
+    private sealed class OfflineRelayCommandTransport : ICommandTransport
+    {
+        private static readonly CommandDispatchResult Unavailable = new(false, "主端未启用 MQTT 实时通信");
+
+        public bool IsLive => false;
+        public CommandDispatchResult PurchaseAmmo(int amount, int caliber) => Unavailable;
+        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind) => Unavailable;
+        public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) => Unavailable;
+        public CommandDispatchResult TriggerRune() => Unavailable;
+        public CommandDispatchResult RequestRespawn(bool paid) => Unavailable;
+        public CommandDispatchResult SendAssembly(int operation, int difficulty) => Unavailable;
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => Unavailable;
+        public CommandDispatchResult SendSentryControl(int commandId) => Unavailable;
+        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => Unavailable;
+        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => Unavailable;
+        public CommandDispatchResult SendCustomControl(byte[] data) => Unavailable;
     }
 
     private void SetupPeripherals()

@@ -7,11 +7,13 @@ using RmClient.App.Ui.CustomProtocol;
 using RmClient.App.Ui.Hud;
 using RmClient.App.Ui.Panels;
 using RmClient.App.Ui.Widgets;
+using RmClient.Core.Commands;
 using RmClient.Core.Events.Robot;
 using RmClient.Core.Events.Tactical;
 using RmClient.Core.Profiles;
 using RmClient.Core.Settings;
 using RmClient.Core.State;
+using RmClient.Transport.MultiClient;
 using RmClient.Transport.Protocol.Custom;
 
 namespace RmClient.App.Bootstrap;
@@ -493,14 +495,18 @@ public static class AppSelfTest
         using (root.Bus.Subscribe<AimOverlayFrameReceivedEvent>(e => selfTestAim = e))
         {
             var common = new CommonVehicleExtension(23800, 90, 2, 1250, -300, 0x01u);
-            var aim = new AimOverlayFrame(2, 4, 32768, 32768, 28, 36, 420, 1, 0.0);
+            var mpc = new AimMpcTelemetry(5150, 4920, 540, (byte)((1 << 4) | 2), 0x07);
+            var aim = new AimOverlayFrame(2, 4, 5000, 5000, 28, 36, 420, 1, 0.0, mpc);
             var sentry = new SentryCustomTelemetry(1, 1300, 750, true, 0x0102);
             var okEncode = PnxBinCodec.TryEncodeDownlink(
                 PnxBinCodec.SchemaSentry, 1, common, aim, null, null, sentry, null, null, out var pnxFrame, out _);
             Check(okEncode, "SelfTest builds valid PNX-Bin v1 frame");
             root.Bus.Publish(new CustomByteBlockReceivedEvent(pnxFrame));
-            Check(root.Store.State.VehicleCustom.HasData && selfTestAim is not null,
-                "Injecting PNX-Bin v1 frame updates VehicleCustom.HasData and triggers AimOverlayFrameReceivedEvent");
+            Check(root.Store.State.VehicleCustom.HasData
+                  && selfTestAim is not null
+                  && MathF.Abs(selfTestAim.Frame.CenterXNormalized - 0.5f) < 0.001f
+                  && selfTestAim.Frame.Mpc == mpc,
+                "Injecting PNX-Bin v1 frame updates VehicleCustom.HasData, 0..10000 center norm, and AimMpcTelemetry");
         }
 
         var renderer = root.CustomProtocolRenderer;
@@ -520,6 +526,62 @@ public static class AppSelfTest
         Check(renderer.PrimitiveCount == 1, "Non-private graphic frame registers primitive in CustomProtocolRenderer");
         renderer.ClearAll();
         Check(renderer.PrimitiveCount == 0, "CustomProtocolRenderer.ClearAll() resets primitive count to 0");
+
+        // 18. M3 MultiClientConfig round-trip, CommandArbiter idempotency & SettingsPanel multi-client controls
+        var mcData = new UserSettingsData();
+        mcData.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["client_role"] = "primary",
+            ["relay_host"] = "127.0.0.1",
+            ["relay_port"] = 14555,
+            ["team_sync_mode"] = "off",
+        });
+        mcData.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["relay_port"] = 99999,
+        });
+        var mcCfg = mcData.ToMultiClientConfig();
+        Check(mcCfg.Role == ClientRole.Primary && mcCfg.RelayHost == "127.0.0.1" && mcCfg.RelayPort == 14555,
+            "MultiClientConfig persists valid role/host/port and rejects out-of-range port");
+
+        var selfTestNow = 1.0;
+        var stubTransport = new SelfTestCommandTransport();
+        var selfTestArbiter = new CommandArbiter(stubTransport, "pri-self", () => selfTestNow);
+        var selfTestPrimary = new ArbitratedCommandTransport(selfTestArbiter, "pri-self");
+        Check(selfTestPrimary.PurchaseAmmo(20, 17).Accepted, "CommandArbiter accepts initial PurchaseAmmo");
+        selfTestNow = 1.4;
+        var selfTestDup = selfTestPrimary.PurchaseAmmo(20, 17);
+        Check(!selfTestDup.Accepted && selfTestDup.Message == CommandArbiter.DuplicateCommandRejectedMessage,
+            "CommandArbiter deduplicates repeated PurchaseAmmo within 1.5s");
+        Check(stubTransport.PurchaseCalls == 1, "Deduplicated command executes inner transport only once");
+
+        panels.ShowPanel(PanelHost.Settings);
+        if (settingsPanel is not null)
+        {
+            var loginBox = settingsPanel.Body.GetNode<Control>("Login").GetGlobalRect();
+            var loginStatusRect = settingsPanel.LoginStatusLabel.GetGlobalRect();
+            var roleRect = settingsPanel.ClientRoleChoice.GetGlobalRect();
+            var portRect = settingsPanel.RelayPortEdit.GetGlobalRect();
+            var statusRect = settingsPanel.RelayStatusLabel.GetGlobalRect();
+            Check(settingsPanel.ClientRoleChoice.Visible && settingsPanel.RelayPortEdit.Visible && settingsPanel.RelayStatusLabel.Visible,
+                "SettingsPanel multi-client controls are visible");
+            Check(loginBox.Encloses(roleRect) && loginBox.Encloses(portRect) && loginBox.Encloses(statusRect),
+                "SettingsPanel multi-client controls stay inside Login section");
+            Check(!loginStatusRect.Intersects(roleRect) && !roleRect.Intersects(portRect) && !roleRect.Intersects(statusRect),
+                $"SettingsPanel multi-client controls do not overlap Login status or each other (login={loginStatusRect}, role={roleRect}, port={portRect}, status={statusRect})");
+            Check(settingsPanel.TeamSyncModeChoice is not null
+                  && settingsPanel.TeamSyncModeChoice.Visible
+                  && settingsPanel.TeamSyncModeChoice.Selected == (int)TeamSyncMode.Off,
+                "SettingsPanel TeamSyncModeChoice is visible and defaults to Off");
+        }
+        panels.CloseAll();
+
+        // 19. M4 TacticalMacroKind.FocusTarget updates Store.State.TeamCoordination
+        Check(root.Commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, new NormalizedPoint(0.42f, 0.63f), enemyId: 4, isHighSpeedSpin: true),
+            "SendTacticalMacro dispatches FocusTarget in demo mode");
+        Check(root.Store.State.TeamCoordination.ActiveFocus?.EnemyId == 4
+              && root.Store.State.TeamCoordination.ActiveFocus.IsHighSpeedSpin,
+            "TeamCoordination.ActiveFocus updates EnemyId=4 and IsHighSpeedSpin=true");
 
         root.Store.ResetDemo();
 
@@ -683,5 +745,28 @@ public static class AppSelfTest
             }
         }
         return null;
+    }
+
+    private sealed class SelfTestCommandTransport : ICommandTransport
+    {
+        public bool IsLive => true;
+        public int PurchaseCalls { get; private set; }
+
+        public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
+        {
+            PurchaseCalls++;
+            return new CommandDispatchResult(true, "ok");
+        }
+
+        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind) => new(true, "ok");
+        public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) => new(true, "ok");
+        public CommandDispatchResult TriggerRune() => new(true, "ok");
+        public CommandDispatchResult RequestRespawn(bool paid) => new(true, "ok");
+        public CommandDispatchResult SendAssembly(int operation, int difficulty) => new(true, "ok");
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
+        public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
+        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
+        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");
+        public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
     }
 }

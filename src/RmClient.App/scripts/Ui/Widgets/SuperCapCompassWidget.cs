@@ -17,6 +17,8 @@ namespace RmClient.App.Ui.Widgets;
 /// </summary>
 public partial class SuperCapCompassWidget : Control, IHudWidget
 {
+    public const double PrivateStreamTimeoutSeconds = 2.0;
+
     public string WidgetId => VehicleProfileRegistry.WidgetSuperCapCompass;
 
     private TerminalStore? _store;
@@ -30,6 +32,7 @@ public partial class SuperCapCompassWidget : Control, IHudWidget
     private float _relYawDegrees;
     private bool _hasPrivateData;
     private bool _showDropStats;
+    private double _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
     private bool _built;
 
     public override void _Ready()
@@ -42,21 +45,50 @@ public partial class SuperCapCompassWidget : Control, IHudWidget
         Unbind();
     }
 
+    public override void _Process(double delta)
+    {
+        if (_store is null || !double.IsFinite(delta) || delta <= 0.0)
+        {
+            return;
+        }
+        if (_secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds)
+        {
+            _secondsSinceCustomUpdate += delta;
+            if (_secondsSinceCustomUpdate >= PrivateStreamTimeoutSeconds)
+            {
+                Refresh();
+            }
+        }
+    }
+
     public void Bind(TerminalStore store)
     {
         EnsureBuilt();
         Unbind();
         _store = store;
+        var custom = store.State.VehicleCustom;
+        _secondsSinceCustomUpdate = custom.HasData && custom.Common is not null
+            && (custom.LastUpdatedUnixSeconds <= 0.0 || (store.NowUnixSeconds() - custom.LastUpdatedUnixSeconds) < PrivateStreamTimeoutSeconds)
+            ? 0.0
+            : PrivateStreamTimeoutSeconds + 1.0;
         var bus = store.Bus;
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => Refresh()));
-        _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(_ =>
+        {
+            _secondsSinceCustomUpdate = 0.0;
+            Refresh();
+        }));
         _subscriptions.Add(bus.Subscribe<RobotEnergyUpdatedEvent>(_ => Refresh()));
         _subscriptions.Add(bus.Subscribe<SettingsChangedEvent>(e =>
         {
             _showDropStats = e.Settings.CustomStreamShowDropStats;
             Refresh();
         }));
-        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
+            Refresh();
+        }));
         Refresh();
     }
 
@@ -158,21 +190,22 @@ public partial class SuperCapCompassWidget : Control, IHudWidget
         }
 
         var kindLabel = FormatVehicleKind(robot.Id);
-        if (!custom.HasData || custom.Common is null)
+        var isFresh = custom.HasData && custom.Common is not null && _secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds;
+        if (!isFresh)
         {
             var bufLimit = Math.Max(1f, robot.BufferEnergyLimit);
             _titleLabel.Text = $"{kindLabel} #{robot.Id} · 超电与姿态";
             _primaryValue.Text = $"缓冲 {robot.BufferEnergy:0} J";
             _capBar.Tint = UiKit.Muted;
             _capBar.Ratio = Mathf.Clamp(robot.BufferEnergy / bufLimit, 0f, 1f);
-            _secondaryLabel.Text = "私有流未接入 · 基础遥测";
+            _secondaryLabel.Text = "私有流超时/未接入 · 基础遥测";
             _hasPrivateData = false;
             _relYawDegrees = 0f;
             _compassCanvas.QueueRedraw();
             return;
         }
 
-        var common = custom.Common;
+        var common = custom.Common!;
         _hasPrivateData = true;
         _relYawDegrees = common.ChassisRelYawDegrees;
 

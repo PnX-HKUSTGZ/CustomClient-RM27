@@ -33,6 +33,17 @@ public partial class SettingsPanel : TerminalPanel
     private OptionButton _mqttRadarFormat = null!;
     private Button _loginButton = null!;
     private Label _loginStatus = null!;
+    private OptionButton _clientRoleChoice = null!;
+    private LineEdit _relayPort = null!;
+    private Label _relayStatus = null!;
+    private string _localInstanceId = "-";
+    private int _connectedReplicas;
+    private string _customControlOwnerId = string.Empty;
+
+    public OptionButton ClientRoleChoice => _clientRoleChoice;
+    public LineEdit RelayPortEdit => _relayPort;
+    public Label RelayStatusLabel => _relayStatus;
+    public Label LoginStatusLabel => _loginStatus;
 
     private OptionButton _fps = null!;
     private CheckButton _reverse = null!;
@@ -45,6 +56,9 @@ public partial class SettingsPanel : TerminalPanel
     private LineEdit _videoSourceAddress = null!;
     private Label _videoStatus = null!;
     private OptionButton _source = null!;
+    private OptionButton _teamSyncMode = null!;
+
+    public OptionButton TeamSyncModeChoice => _teamSyncMode;
 
     private readonly Dictionary<string, HSlider> _sliders = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Label> _values = new(StringComparer.Ordinal);
@@ -65,6 +79,8 @@ public partial class SettingsPanel : TerminalPanel
         SubscribeRefresh<ConnectionStatusChangedEvent>();
         SubscribeRefresh<SettingsChangedEvent>();
         SubscribeRefresh<DemoStateResetEvent>();
+        Subscribe<MultiClientTopologyChangedEvent>(OnTopologyChanged);
+        Subscribe<MultiClientControlLeaseChangedEvent>(OnLeaseChanged);
     }
 
     protected override void BuildContent()
@@ -113,8 +129,62 @@ public partial class SettingsPanel : TerminalPanel
         _robotChoice = ChoiceAt(login, new[] { "等待机器人数据" }, new Rect2(142f, 118f, 192f, 36f));
         _mqttRadarFormat = ChoiceAt(login, new[] { "雷达 · 嵌套 (默认)", "雷达 · 扁平 (Packed)" }, new Rect2(16f, 162f, 318f, 36f), OnSelectRadarFormat);
         _loginButton = ButtonAt(login, "应用连接 / 切换机器人", new Rect2(16f, 206f, 318f, 38f), OnLogin);
-        _loginStatus = TextAt(login, "未绑定", new Rect2(16f, 250f, 318f, 102f), 14, UiKit.Muted);
-        _loginStatus.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _loginStatus = TextAt(login, "未绑定", new Rect2(16f, 248f, 318f, 62f), 13, UiKit.Muted);
+        _loginStatus.AddThemeConstantOverride("line_spacing", 1);
+        _loginStatus.VerticalAlignment = VerticalAlignment.Top;
+        _loginStatus.AutowrapMode = TextServer.AutowrapMode.Off;
+        UiKit.SetRect(_loginStatus, 16f, 248f, 318f, 62f);
+
+        _clientRoleChoice = ChoiceAt(
+            login,
+            new[] { "单机独立 (Standalone)", "主控主机 (Primary)", "副屏从机 (Secondary)" },
+            new Rect2(16f, 316f, 224f, 34f),
+            OnSelectClientRole);
+        _clientRoleChoice.FitToLongestItem = false;
+        _clientRoleChoice.ClipText = true;
+        _clientRoleChoice.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        _clientRoleChoice.AddThemeFontSizeOverride("font_size", 14);
+        var compactNormal = UiKit.CreateButtonStyle(new Color(0.07f, 0.09f, 0.12f, 0.9f), new Color(UiKit.Cyan, 0.5f));
+        compactNormal.ContentMarginTop = 4;
+        compactNormal.ContentMarginBottom = 4;
+        compactNormal.ContentMarginLeft = 8;
+        compactNormal.ContentMarginRight = 8;
+        var compactHover = UiKit.CreateButtonStyle(new Color(0.11f, 0.13f, 0.17f, 0.95f), UiKit.Cyan);
+        compactHover.ContentMarginTop = 4;
+        compactHover.ContentMarginBottom = 4;
+        compactHover.ContentMarginLeft = 8;
+        compactHover.ContentMarginRight = 8;
+        var compactPressed = UiKit.CreateButtonStyle(new Color(0.16f, 0.2f, 0.26f, 0.95f), UiKit.Cyan);
+        compactPressed.ContentMarginTop = 4;
+        compactPressed.ContentMarginBottom = 4;
+        compactPressed.ContentMarginLeft = 8;
+        compactPressed.ContentMarginRight = 8;
+        var compactDisabled = UiKit.CreateButtonStyle(new Color(0.06f, 0.07f, 0.09f, 0.85f), new Color(UiKit.Dim, 0.4f));
+        compactDisabled.ContentMarginTop = 4;
+        compactDisabled.ContentMarginBottom = 4;
+        compactDisabled.ContentMarginLeft = 8;
+        compactDisabled.ContentMarginRight = 8;
+        _clientRoleChoice.AddThemeStyleboxOverride("normal", compactNormal);
+        _clientRoleChoice.AddThemeStyleboxOverride("hover", compactHover);
+        _clientRoleChoice.AddThemeStyleboxOverride("pressed", compactPressed);
+        _clientRoleChoice.AddThemeStyleboxOverride("disabled", compactDisabled);
+        UiKit.SetRect(_clientRoleChoice, 16f, 316f, 224f, 34f);
+
+        _relayPort = CreateLineEdit(login, "13333", new Rect2(248f, 316f, 86f, 34f), ApplyRelayPortField);
+        _relayPort.AddThemeFontSizeOverride("font_size", 14);
+        var compactEdit = UiKit.CreateStyle(new Color(0.06f, 0.08f, 0.11f, 0.9f), UiKit.Line);
+        compactEdit.ContentMarginTop = 4;
+        compactEdit.ContentMarginBottom = 4;
+        compactEdit.ContentMarginLeft = 8;
+        compactEdit.ContentMarginRight = 8;
+        _relayPort.AddThemeStyleboxOverride("normal", compactEdit);
+        UiKit.SetRect(_relayPort, 248f, 316f, 86f, 34f);
+
+        _relayStatus = TextAt(login, string.Empty, new Rect2(16f, 354f, 318f, 54f), 13, UiKit.Muted);
+        _relayStatus.AddThemeConstantOverride("line_spacing", 1);
+        _relayStatus.VerticalAlignment = VerticalAlignment.Top;
+        _relayStatus.AutowrapMode = TextServer.AutowrapMode.Off;
+        UiKit.SetRect(_relayStatus, 16f, 354f, 318f, 54f);
 
         var performance = Body.GetNode<Control>("Performance");
         TextAt(performance, "性能 / 图传", new Rect2(16f, 8f, 328f, 28f), 21, UiKit.Accent);
@@ -148,6 +218,12 @@ public partial class SettingsPanel : TerminalPanel
         ButtonAt(uiSection, "清除自定义 UI", new Rect2(16f, 184f, 358f, 36f), OnRequestClear);
         TextAt(uiSection, "键鼠控制来源（仅保存本地偏好）", new Rect2(16f, 234f, 358f, 30f), 17, UiKit.Muted);
         _source = ChoiceAt(uiSection, new[] { "官方客户端", "自定义客户端" }, new Rect2(16f, 274f, 358f, 40f), OnSelectSource);
+        TextAt(uiSection, "跨车战术协同（赛场仅用 MapClick）", new Rect2(16f, 322f, 358f, 24f), 15, UiKit.Muted);
+        _teamSyncMode = ChoiceAt(
+            uiSection,
+            new[] { "关闭 (Off)", "官方地图宏 (MapClick · 合规)", "训练场局域网 (LanHub)" },
+            new Rect2(16f, 348f, 358f, 36f),
+            OnSelectTeamSyncMode);
 
         var layoutSection = Body.GetNode<Control>("Layout");
         TextAt(layoutSection, "布局设置", new Rect2(16f, 8f, 328f, 32f), 22, UiKit.Accent);
@@ -327,7 +403,69 @@ public partial class SettingsPanel : TerminalPanel
 
         var teamLabel = state.ActiveTeam.ToDisplayTitle();
         _loginStatus.Text = $"{state.ConnectionLabel}\nBroker: {cfg.MqttHost}:{cfg.MqttPort} · ClientID: {cfg.MqttClientId}\n当前 {teamLabel} {state.ActiveRobotId}号（控制来源只保存本地）";
+
+        _clientRoleChoice.Select((int)cfg.ClientRole);
+        if (!_relayPort.HasFocus())
+        {
+            _relayPort.Text = cfg.RelayPort.ToString();
+        }
+        var roleSummary = cfg.ClientRole switch
+        {
+            ClientRole.Primary => $"主控监听 {cfg.RelayHost}:{cfg.RelayPort} · 副端 {_connectedReplicas}",
+            ClientRole.Secondary => $"副屏连接 {cfg.RelayHost}:{cfg.RelayPort}",
+            _ => $"单机模式 · 中继端口 {cfg.RelayPort}",
+        };
+        var ownerDisplay = string.IsNullOrWhiteSpace(_customControlOwnerId) ? "-" : _customControlOwnerId;
+        _relayStatus.Text = $"会话 ID: {_localInstanceId} · 控制权: {ownerDisplay}\n{roleSummary}";
+        _teamSyncMode.Select((int)cfg.TeamSyncMode);
         _syncing = false;
+    }
+
+    public void SetMultiClientIdentity(string instanceId)
+    {
+        _localInstanceId = string.IsNullOrWhiteSpace(instanceId) ? "-" : instanceId;
+        RefreshIfReady();
+    }
+
+    private void OnTopologyChanged(MultiClientTopologyChangedEvent e)
+    {
+        _connectedReplicas = e.ConnectedReplicas;
+        if (!string.IsNullOrEmpty(e.CustomControlOwnerId))
+        {
+            _customControlOwnerId = e.CustomControlOwnerId;
+        }
+        RefreshIfReady();
+    }
+
+    private void OnLeaseChanged(MultiClientControlLeaseChangedEvent e)
+    {
+        _customControlOwnerId = e.OwnerInstanceId;
+        RefreshIfReady();
+    }
+
+    private void OnSelectClientRole(long index)
+    {
+        if (_syncing || Settings is null || index < 0 || index > (long)ClientRole.Secondary)
+        {
+            return;
+        }
+        Settings.Current.ClientRole = (ClientRole)index;
+        ApplyAndScheduleSave();
+    }
+
+    private void ApplyRelayPortField()
+    {
+        if (_syncing || Settings is null)
+        {
+            return;
+        }
+        if (!int.TryParse(_relayPort.Text.Trim(), out var port) || port < 1 || port > 65535)
+        {
+            SetFeedback("中继端口须在 1..65535。", isError: true);
+            return;
+        }
+        Settings.Current.RelayPort = port;
+        ApplyAndScheduleSave();
     }
 
     private void PopulateRobots()
@@ -590,6 +728,16 @@ public partial class SettingsPanel : TerminalPanel
             return;
         }
         Settings.Current.ControlSource = index == 0 ? "官方客户端" : "自定义客户端";
+        ApplyAndScheduleSave();
+    }
+
+    private void OnSelectTeamSyncMode(long index)
+    {
+        if (_syncing || Settings is null || index < 0 || index > (long)TeamSyncMode.LanHub)
+        {
+            return;
+        }
+        Settings.Current.TeamSyncMode = (TeamSyncMode)index;
         ApplyAndScheduleSave();
     }
 

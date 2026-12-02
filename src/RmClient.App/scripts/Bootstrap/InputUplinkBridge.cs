@@ -5,6 +5,7 @@ using Godot;
 using RmClient.Core.Commands;
 using RmClient.Core.Events.Runtime;
 using RmClient.Core.Settings;
+using RmClient.Core.State;
 using RmClient.Transport.Protocol.Custom;
 
 namespace RmClient.App.Bootstrap;
@@ -30,6 +31,9 @@ public sealed class InputUplinkBridge : IDisposable
     private bool _rightDown;
     private bool _midDown;
     private byte _uplinkSeq;
+    private TacticalUplinkPayload? _pendingTactical;
+    private TacticalUplinkPayload? _lastSentTactical;
+    private double _tacticalTimer;
     private bool _disposed;
 
     public InputUplinkBridge(TerminalCommands commands, UserSettingsService settings)
@@ -41,6 +45,13 @@ public sealed class InputUplinkBridge : IDisposable
     public bool IsSuppressed { get; private set; }
     public long KeyboardFramesSent { get; private set; }
     public long PeripheralFramesSent { get; private set; }
+    public long TacticalFramesSent { get; private set; }
+
+    public void UpdateTacticalUplink(TacticalUplinkPayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        _pendingTactical = payload;
+    }
 
     public void OnInputEvent(InputEvent @event, bool combatInputAllowed)
     {
@@ -126,6 +137,8 @@ public sealed class InputUplinkBridge : IDisposable
             return;
         }
 
+        FlushTacticalUplink(deltaSeconds);
+
         var suppressed = !combatInputAllowed || !_commands.IsLiveTransport;
         if (suppressed)
         {
@@ -164,6 +177,32 @@ public sealed class InputUplinkBridge : IDisposable
         _disposed = true;
         ClearPendingMouseAndButtons();
         _peripheralQueue.Clear();
+        _pendingTactical = null;
+        _lastSentTactical = null;
+        _tacticalTimer = 0.0;
+    }
+
+    private void FlushTacticalUplink(double deltaSeconds)
+    {
+        if (!_commands.IsLiveTransport || _pendingTactical is not { } tactical)
+        {
+            return;
+        }
+        _tacticalTimer += deltaSeconds;
+        if (tactical == _lastSentTactical && _tacticalTimer < 0.1)
+        {
+            return;
+        }
+        if (PnxBinCodec.TryEncodeTacticalUplink(_uplinkSeq, tactical, out var frame, out _))
+        {
+            _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));
+            if (_commands.SendCustomControl(frame))
+            {
+                TacticalFramesSent++;
+                _lastSentTactical = tactical;
+                _tacticalTimer = 0.0;
+            }
+        }
     }
 
     private void FlushKeyboardMouse()

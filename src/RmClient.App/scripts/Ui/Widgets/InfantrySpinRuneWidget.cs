@@ -15,6 +15,8 @@ namespace RmClient.App.Ui.Widgets;
 /// </summary>
 public partial class InfantrySpinRuneWidget : Control, IHudWidget
 {
+    public const double PrivateStreamTimeoutSeconds = 2.0;
+
     public string WidgetId => VehicleProfileRegistry.WidgetInfantrySpinRune;
 
     private TerminalStore? _store;
@@ -24,6 +26,7 @@ public partial class InfantrySpinRuneWidget : Control, IHudWidget
     private Label _primaryValue = null!;
     private BeveledBar _runeBar = null!;
     private Label _secondaryLabel = null!;
+    private double _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
     private bool _built;
 
     public override void _Ready()
@@ -36,16 +39,45 @@ public partial class InfantrySpinRuneWidget : Control, IHudWidget
         Unbind();
     }
 
+    public override void _Process(double delta)
+    {
+        if (_store is null || !double.IsFinite(delta) || delta <= 0.0)
+        {
+            return;
+        }
+        if (_secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds)
+        {
+            _secondsSinceCustomUpdate += delta;
+            if (_secondsSinceCustomUpdate >= PrivateStreamTimeoutSeconds)
+            {
+                Refresh();
+            }
+        }
+    }
+
     public void Bind(TerminalStore store)
     {
         EnsureBuilt();
         Unbind();
         _store = store;
+        var custom = store.State.VehicleCustom;
+        _secondsSinceCustomUpdate = custom.HasData && custom.Infantry is not null
+            && (custom.LastUpdatedUnixSeconds <= 0.0 || (store.NowUnixSeconds() - custom.LastUpdatedUnixSeconds) < PrivateStreamTimeoutSeconds)
+            ? 0.0
+            : PrivateStreamTimeoutSeconds + 1.0;
         var bus = store.Bus;
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => Refresh()));
-        _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(_ =>
+        {
+            _secondsSinceCustomUpdate = 0.0;
+            Refresh();
+        }));
         _subscriptions.Add(bus.Subscribe<RobotHeatPowerUpdatedEvent>(_ => Refresh()));
-        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
+            Refresh();
+        }));
         Refresh();
     }
 
@@ -129,18 +161,19 @@ public partial class InfantrySpinRuneWidget : Control, IHudWidget
             return;
         }
 
-        if (!custom.HasData || custom.Infantry is null)
+        var isFresh = custom.HasData && custom.Infantry is not null && _secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds;
+        if (!isFresh)
         {
             var heatLimit = Math.Max(1f, robot.HeatLimit);
             _titleLabel.Text = $"步兵 #{robot.Id} · 陀螺与打符";
             _primaryValue.Text = $"余弹 {robot.Ammo} · 热量 {robot.Heat:0}/{heatLimit:0}";
             _runeBar.Tint = UiKit.Accent;
             _runeBar.Ratio = Mathf.Clamp(robot.Heat / heatLimit, 0f, 1f);
-            _secondaryLabel.Text = "私有流未接入 · 仅显示基础火力";
+            _secondaryLabel.Text = "私有流超时/未接入 · 仅显示基础火力";
             return;
         }
 
-        var inf = custom.Infantry;
+        var inf = custom.Infantry!;
         var modeText = custom.Common?.ChassisMode switch
         {
             1 => "随动",

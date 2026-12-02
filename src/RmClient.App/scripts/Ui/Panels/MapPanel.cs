@@ -6,6 +6,7 @@ using RmClient.App.Ui.Components;
 using RmClient.Core.Commands;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Tactical;
 using RmClient.Core.Settings;
 using RmClient.Core.State;
 
@@ -22,6 +23,7 @@ public partial class MapPanel : TerminalPanel
     private Button _undoButton = null!;
     private Button _clearButton = null!;
     private int _markerTotal;
+    private NormalizedPoint _lastMarkerPos = new(0.5f, 0.5f);
 
     public ArenaMap ArenaMapView => _map;
     public int SelectedReceiverId => _receiverId;
@@ -31,6 +33,7 @@ public partial class MapPanel : TerminalPanel
     {
         SubscribeRefresh<ActiveRobotChangedEvent>();
         SubscribeRefresh<DemoStateResetEvent>();
+        Subscribe<TeamCoordinationUpdatedEvent>(_ => OnTeamCoordinationUpdated());
     }
 
     protected override void BuildContent()
@@ -66,11 +69,16 @@ public partial class MapPanel : TerminalPanel
         _undoButton = ButtonAt(section, "撤回最近标记", new Rect2(12f, 324f, 192f, 40f), OnUndoMarker);
         _clearButton = ButtonAt(section, "清空标记", new Rect2(12f, 374f, 192f, 40f), OnClearMarkers);
 
-        _note = TextAt(section, "左键标记，右键撤回最近一个。\n仅清除本地显示，不撤销已发指令。", new Rect2(12f, 426f, 192f, 150f), 16, UiKit.Muted);
+        ButtonAt(section, "集火 [F]", new Rect2(12f, 424f, 92f, 34f), () => SendMacro(TacticalMacroKind.FocusTarget));
+        ButtonAt(section, "求经济 [E]", new Rect2(112f, 424f, 92f, 34f), () => SendMacro(TacticalMacroKind.NeedEconomy));
+        ButtonAt(section, "残血 [B]", new Rect2(12f, 464f, 92f, 34f), () => SendMacro(TacticalMacroKind.EnemyLowOrEmpty));
+        ButtonAt(section, "求支援 [H]", new Rect2(112f, 464f, 92f, 34f), () => SendMacro(TacticalMacroKind.NeedSupport));
+
+        _note = TextAt(section, "左键标记，右键撤回最近一个。\n仅清除本地显示，不撤销已发指令。", new Rect2(12f, 516f, 192f, 64f), 13, UiKit.Muted);
         _note.Name = "MarkerInstructions";
         _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _note.VerticalAlignment = VerticalAlignment.Top;
-        _note.Size = new Vector2(192f, 150f);
+        _note.Size = new Vector2(192f, 64f);
 
         _markerTotal = _map.MarkerCount;
         _map.MarkersChanged += OnMarkersChanged;
@@ -180,7 +188,65 @@ public partial class MapPanel : TerminalPanel
             return;
         }
         var point = new NormalizedPoint(position.X, position.Y);
+        _lastMarkerPos = point;
         RunCommand(c => c.SubmitMapMarker(point, kind, _receiverId));
+    }
+
+    private void SendMacro(TacticalMacroKind macro)
+    {
+        if (!IsVisibleInTree() || Store is null)
+        {
+            return;
+        }
+        var state = Store.State;
+        var pos = _lastMarkerPos.IsInBounds
+            ? _lastMarkerPos
+            : (state.GetActiveRobot()?.MapPosition is { IsInBounds: true } selfPos ? selfPos : new NormalizedPoint(0.5f, 0.5f));
+
+        var enemyId = 0;
+        if (macro == TacticalMacroKind.FocusTarget)
+        {
+            if (state.TeamCoordination.ActiveFocus is { EnemyId: > 0 } currentFocus)
+            {
+                enemyId = currentFocus.EnemyId;
+            }
+            else
+            {
+                var enemySide = state.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+                foreach (var r in state.GetTeam(enemySide).Robots)
+                {
+                    if (r.Online && r.Health > 0)
+                    {
+                        enemyId = r.Id;
+                        break;
+                    }
+                }
+                if (enemyId == 0)
+                {
+                    enemyId = 3;
+                }
+            }
+        }
+
+        RunCommand(c => c.SendTacticalMacro(macro, pos, enemyId, _receiverId));
+    }
+
+    private void OnTeamCoordinationUpdated()
+    {
+        if (!IsVisibleInTree() || Store is null)
+        {
+            return;
+        }
+        var focus = Store.State.TeamCoordination.ActiveFocus;
+        if (focus is null)
+        {
+            return;
+        }
+        var remain = Math.Max(0.0, focus.ExpiresAtUnixSeconds - Store.NowUnixSeconds());
+        if (remain > 0.0)
+        {
+            SetFeedback($"当前全队集火目标 #{focus.EnemyId}（剩余 {remain:0.0} s）{(focus.IsHighSpeedSpin ? " [陀螺]" : string.Empty)}");
+        }
     }
 
     private void OnUndoMarker()

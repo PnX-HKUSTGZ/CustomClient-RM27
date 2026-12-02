@@ -138,16 +138,6 @@ public partial class CustomProtocolRenderer : Control
             return DispatchCommand(cmdId, span.Slice(2));
         }
 
-        // Also support standard interaction payload prefixed with [data_cmd_id(2), sender_id(2), receiver_id(2)]
-        if (span.Length >= 8)
-        {
-            var interactionCmd = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(0, 2));
-            if (IsSupportedDataCmd(interactionCmd))
-            {
-                return DispatchCommand(interactionCmd, span.Slice(6));
-            }
-        }
-
         // Fallback: raw 15-byte figure structs directly packed without command header.
         if (span.Length % FigureBytes == 0)
         {

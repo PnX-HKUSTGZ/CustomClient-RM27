@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
@@ -14,19 +15,28 @@ namespace RmClient.Core.State;
 public sealed class TerminalStore
 {
     public const int MaxEvents = 50;
+    public const double DefaultInvincibleWindowSeconds = 5.0;
     private const float FloatTolerance = 0.0001f;
 
     private readonly Func<MatchState> _initialStateFactory;
+    private readonly Func<double> _clockSeconds;
+    private readonly Dictionary<int, double> _enemyInvincibleUntil = new();
 
     public IEventBus Bus { get; }
     public MatchState State { get; private set; }
 
-    public TerminalStore(IEventBus? eventBus = null, Func<MatchState>? initialStateFactory = null)
+    public TerminalStore(
+        IEventBus? eventBus = null,
+        Func<MatchState>? initialStateFactory = null,
+        Func<double>? clockSeconds = null)
     {
         Bus = eventBus ?? new EventBus();
         _initialStateFactory = initialStateFactory ?? DemoScenario.CreateInitialState;
+        _clockSeconds = clockSeconds ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
         State = _initialStateFactory();
     }
+
+    public double NowUnixSeconds() => _clockSeconds();
 
     /// <summary>
     /// Selects an existing robot. Invalid selections leave the current selection intact.
@@ -90,10 +100,18 @@ public sealed class TerminalStore
         {
             return;
         }
+        var prevHealth = robot.Health;
         robot.Health = health;
         robot.MaxHealth = nextMax;
         robot.Online = nextOnline;
         Bus.Publish(new RobotHealthUpdatedEvent(side, robotId, robot.Health, robot.MaxHealth, robot.Online));
+
+        if (side != State.ActiveTeam && prevHealth <= 0 && health > 0 && robotId is >= 1 and <= 15)
+        {
+            var now = NowUnixSeconds();
+            _enemyInvincibleUntil[robotId] = now + DefaultInvincibleWindowSeconds;
+            RefreshEnemyInvincibleMask(now);
+        }
     }
 
     public void UpdateRobotAmmo(TeamSide side, int robotId, int ammo, float? muzzleSpeed = null)
@@ -276,7 +294,10 @@ public sealed class TerminalStore
     /// </summary>
     public void LoadSnapshot(MatchState snapshot)
     {
-        State = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
+        ArgumentNullException.ThrowIfNull(snapshot);
+        _enemyInvincibleUntil.Clear();
+        snapshot.TeamCoordination = TeamCoordinationState.Empty;
+        State = snapshot;
         Bus.Publish(new DemoStateResetEvent());
     }
 
@@ -577,5 +598,114 @@ public sealed class TerminalStore
 
         State.VehicleCustom = nextState;
         Bus.Publish(new VehicleCustomStateUpdatedEvent(nextState));
+    }
+
+    public void ApplyTacticalMacro(TacticalMacroSignal signal, double? nowUnixSeconds = null)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        var now = nowUnixSeconds ?? NowUnixSeconds();
+        var next = State.TeamCoordination.PruneExpired(now).WithMacro(signal);
+        if (signal.Kind == TacticalMacroKind.FocusTarget && signal.EnemyId > 0)
+        {
+            var isSpin = signal.Note.Contains("陀螺", StringComparison.Ordinal);
+            next = next.MergeFocusLww(new TeamFocusTarget(
+                signal.EnemyId,
+                signal.Position,
+                signal.SenderRobotId,
+                signal.LogicalClock,
+                signal.ExpiresAtUnixSeconds,
+                isSpin));
+        }
+
+        if (next != State.TeamCoordination)
+        {
+            State.TeamCoordination = next;
+            Bus.Publish(new TeamCoordinationUpdatedEvent(next));
+        }
+    }
+
+    public void SetTeamFocus(TeamFocusTarget? focus)
+    {
+        var current = State.TeamCoordination;
+        TeamCoordinationState next;
+        if (focus is null)
+        {
+            if (current.ActiveFocus is null)
+            {
+                return;
+            }
+            next = current with { ActiveFocus = null };
+        }
+        else
+        {
+            next = current.MergeFocusLww(focus);
+        }
+
+        if (next != current)
+        {
+            State.TeamCoordination = next;
+            Bus.Publish(new TeamCoordinationUpdatedEvent(next));
+        }
+    }
+
+    public void UpdatePeerAimSummary(PeerAimSummary summary)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+        var next = State.TeamCoordination.WithPeerAim(summary);
+        if (next != State.TeamCoordination)
+        {
+            State.TeamCoordination = next;
+            Bus.Publish(new TeamCoordinationUpdatedEvent(next));
+        }
+    }
+
+    public void RefreshEnemyInvincibleMask(double nowUnixSeconds)
+    {
+        ushort mask = 0;
+        if (_enemyInvincibleUntil.Count > 0)
+        {
+            List<int>? expired = null;
+            foreach (var pair in _enemyInvincibleUntil)
+            {
+                if (pair.Value <= nowUnixSeconds)
+                {
+                    expired ??= new List<int>();
+                    expired.Add(pair.Key);
+                }
+                else
+                {
+                    mask |= TeamCoordinationState.RobotIdToMaskBit(pair.Key);
+                }
+            }
+            if (expired is not null)
+            {
+                foreach (var id in expired)
+                {
+                    _enemyInvincibleUntil.Remove(id);
+                }
+            }
+        }
+
+        var pruned = State.TeamCoordination.PruneExpired(nowUnixSeconds);
+        var next = pruned.EnemyInvincibleMask == mask
+            ? pruned
+            : pruned with { EnemyInvincibleMask = mask };
+
+        if (next != State.TeamCoordination)
+        {
+            State.TeamCoordination = next;
+            Bus.Publish(new TeamCoordinationUpdatedEvent(next));
+        }
+    }
+
+    public void ClearTeamCoordination()
+    {
+        _enemyInvincibleUntil.Clear();
+        if (State.TeamCoordination == TeamCoordinationState.Empty)
+        {
+            return;
+        }
+        State.TeamCoordination = TeamCoordinationState.Empty;
+        Bus.Publish(new TeamCoordinationUpdatedEvent(TeamCoordinationState.Empty));
     }
 }

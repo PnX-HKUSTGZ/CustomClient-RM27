@@ -12,7 +12,14 @@ public sealed class PnxBinCodecTests
     public void RoundTripAllVehicleSchemasAndAimSection()
     {
         var common = new CommonVehicleExtension(23650, 88, 2, -1450, 825, 0xA5A50001u);
-        var aim = new AimOverlayFrame(2, 4, 32768, 28000, 32, 44, 415, 7, 12.5);
+        var mpc = new AimMpcTelemetry(5180, 4050, 620, (byte)((2 << 4) | 2), 0x07);
+        var aim = new AimOverlayFrame(2, 4, 5000, 4200, 32, 44, 415, 7, 12.5, mpc);
+        Assert.Equal(0.5f, aim.CenterXNormalized, 4);
+        Assert.Equal(0.42f, aim.CenterYNormalized, 4);
+        Assert.True(mpc.IsControlActive);
+        Assert.True(mpc.CanFire);
+        Assert.True(mpc.IsHighSpeedSpin);
+        Assert.Equal(6.2f, mpc.TargetOmegaRadPerSec, 2);
 
         var hero = new HeroCustomTelemetry(2680, 4950, 4960, true, 3, -12, 18);
         Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaHero, 7, common, aim, hero, null, null, null, null, out var heroFrame, out var err));
@@ -20,6 +27,7 @@ public sealed class PnxBinCodecTests
         Assert.True(PnxBinCodec.TryDecodeDownlink(heroFrame, out var decodedHero, out err, 12.5));
         Assert.Equal(common, decodedHero.Common);
         Assert.Equal(aim, decodedHero.Aim);
+        Assert.Equal(mpc, decodedHero.AimMpc);
         Assert.Equal(hero, decodedHero.Hero);
         Assert.Null(decodedHero.Infantry);
 
@@ -34,12 +42,12 @@ public sealed class PnxBinCodecTests
         Assert.Equal(sentry, decodedSentry.Sentry);
         Assert.Null(decodedSentry.Aim);
 
-        var engineer = new EngineerCustomTelemetry(0x1122334455667788UL, 0x99AABBCCDDEEFF00UL);
+        var engineer = new EngineerCustomTelemetry(-150, 1200, -850, 430, -210, 960, 0x05, 86, 0x03, 2);
         Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaEngineer, 10, null, null, null, null, null, engineer, null, out var engFrame, out err));
         Assert.True(PnxBinCodec.TryDecodeDownlink(engFrame, out var decodedEng, out err));
         Assert.Equal(engineer, decodedEng.Engineer);
 
-        var dart = new DartCustomTelemetry(0x0102030405060708UL);
+        var dart = new DartCustomTelemetry(325, 3, -14, 2);
         Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaDart, 11, null, null, null, null, null, null, dart, out var dartFrame, out err));
         Assert.True(PnxBinCodec.TryDecodeDownlink(dartFrame, out var decodedDart, out err));
         Assert.Equal(dart, decodedDart.Dart);
@@ -119,5 +127,46 @@ public sealed class PnxBinCodecTests
         Assert.False(PnxBinCodec.TryEncodeUplink(0x01, 100, tooLarge, out var rejected, out err));
         Assert.Empty(rejected);
         Assert.Contains("exceeds", err, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RoundTripTacticalUplinkAndRejectTruncatedAimMpc()
+    {
+        var tactical = new TacticalUplinkPayload(
+            FocusTargetId: 3,
+            FocusPolicy: TacticalUplinkPayload.PolicyBoostPriority,
+            InvincibleMask: (ushort)(1 << 4),
+            AimModeHint: 1,
+            FocusTtlDs: 85,
+            TacticalFlags: 0x0001);
+
+        Assert.True(PnxBinCodec.TryEncodeTacticalUplink(23, tactical, out var uplinkFrame, out var err));
+        Assert.Equal(string.Empty, err);
+        Assert.Equal(PnxBinCodec.UplinkMinFrameBytes + PnxBinCodec.TacticalUplinkPayloadBytes, uplinkFrame.Length);
+        Assert.True(PnxBinCodec.TryDecodeTacticalUplink(uplinkFrame, out var decodedSeq, out var decodedTactical, out err));
+        Assert.Equal(23, decodedSeq);
+        Assert.Equal(tactical, decodedTactical);
+
+        // Truncated tactical uplink payload
+        var truncUplink = new byte[PnxBinCodec.UplinkMinFrameBytes + 4];
+        truncUplink[0] = PnxBinCodec.UplinkMagic;
+        truncUplink[1] = PnxBinCodec.SchemaTacticalUplink;
+        truncUplink[2] = 1;
+        truncUplink[3] = 4;
+        truncUplink[^1] = PnxBinCodec.ComputeCrc8Maxim(truncUplink.AsSpan(0, truncUplink.Length - 1));
+        Assert.False(PnxBinCodec.TryDecodeTacticalUplink(truncUplink, out _, out _, out _));
+
+        // Truncated Aim MPC section (flags promises FlagAim + FlagAimMpc, payload has only AimSectionBytes + 2)
+        const int truncPayloadLen = PnxBinCodec.AimSectionBytes + 2;
+        var truncMpc = new byte[PnxBinCodec.DownlinkMinFrameBytes + truncPayloadLen];
+        BinaryPrimitives.WriteUInt16LittleEndian(truncMpc.AsSpan(0, 2), PnxBinCodec.DownlinkMagic);
+        truncMpc[2] = PnxBinCodec.ProtocolVersion;
+        truncMpc[3] = PnxBinCodec.SchemaCommon;
+        truncMpc[4] = (byte)(PnxBinCodec.FlagAim | PnxBinCodec.FlagAimMpc);
+        truncMpc[5] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(truncMpc.AsSpan(6, 2), truncPayloadLen);
+        truncMpc[^1] = PnxBinCodec.ComputeCrc8Maxim(truncMpc.AsSpan(0, truncMpc.Length - 1));
+        Assert.False(PnxBinCodec.TryDecodeDownlink(truncMpc, out _, out err));
+        Assert.Contains("MPC", err, StringComparison.OrdinalIgnoreCase);
     }
 }

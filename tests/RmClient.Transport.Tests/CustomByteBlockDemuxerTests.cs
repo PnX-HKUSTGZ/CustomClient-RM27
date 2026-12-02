@@ -28,7 +28,7 @@ public sealed class CustomByteBlockDemuxerTests
 
         // 1. "PX" private frame
         var common = new CommonVehicleExtension(24100, 92, 2, 1800, -450, 0x03u);
-        var aim = new AimOverlayFrame(2, 3, 30000, 31000, 20, 30, 500, 1, 0.0);
+        var aim = new AimOverlayFrame(2, 3, 4800, 5100, 20, 30, 500, 1, 0.0);
         var inf = new InfantryCustomTelemetry(380, 91, 20, 48);
         Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaInfantry, 1, common, aim, null, inf, null, null, null, out var pxFrame, out _));
 
@@ -97,7 +97,7 @@ public sealed class CustomByteBlockDemuxerTests
         // Aim-only frame (no scalar flags) triggers AimOverlayFrameReceivedEvent without changing MatchState.VehicleCustom or credits/robot
         var customSnapshot = store.State.VehicleCustom;
         var creditsBefore = store.State.Credits;
-        var aimOnly = new AimOverlayFrame(2, 7, 31000, 32000, 16, 20, 610, 2, 0.0);
+        var aimOnly = new AimOverlayFrame(2, 7, 5200, 4900, 16, 20, 610, 2, 0.0);
         Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaCommon, 2, null, aimOnly, null, null, null, null, null, out var fAim, out _));
         store.Bus.Publish(new CustomByteBlockReceivedEvent(fAim));
 

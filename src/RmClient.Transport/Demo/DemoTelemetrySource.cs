@@ -121,8 +121,19 @@ public sealed class DemoTelemetrySource : ITelemetrySource
             GimbalPitchCdeg: pitchCdeg,
             StatusBits: 0x01u);
 
-        var cx = (ushort)Math.Clamp(32768 + (int)(Math.Sin(elapsed * 0.6) * 4200), 8000, 57000);
-        var cy = (ushort)Math.Clamp(32768 + (int)(Math.Cos(elapsed * 0.5) * 2600), 10000, 55000);
+        var cx = (ushort)Math.Clamp(5000 + (int)(Math.Sin(elapsed * 0.6) * 650), 1200, 8800);
+        var cy = (ushort)Math.Clamp(5000 + (int)(Math.Cos(elapsed * 0.5) * 400), 1500, 8500);
+        var predX = (ushort)Math.Clamp(cx + (int)(Math.Cos(elapsed * 0.6) * 260), 1000, 9000);
+        var predY = (ushort)Math.Clamp(cy - (int)(Math.Sin(elapsed * 0.5) * 160), 1200, 8800);
+        var omegaCradS = (short)(350 + (elapsed % 6) * 110);
+        var isHighSpeed = (elapsed % 8) >= 4;
+        var fireFlags = (byte)(0x01 | (elapsed % 3 != 0 ? 0x02 : 0) | (isHighSpeed ? 0x04 : 0));
+        var mpc = new AimMpcTelemetry(
+            PredXNorm: predX,
+            PredYNorm: predY,
+            TargetOmegaCradS: omegaCradS,
+            TrackerMeta: (byte)((1 << 4) | 2),
+            FireFlags: fireFlags);
         var aim = new AimOverlayFrame(
             AimState: (byte)(elapsed % 5 == 0 ? 1 : 2),
             TargetId: (byte)(activeRobotId == 7 ? 3 : 4),
@@ -132,7 +143,8 @@ public sealed class DemoTelemetrySource : ITelemetrySource
             BoxHNorm: 36,
             DistanceCm: (ushort)(320 + (elapsed % 7) * 45),
             Sequence: _demoCustomSeq,
-            ReceivedUnixSeconds: 0.0);
+            ReceivedUnixSeconds: 0.0,
+            Mpc: mpc);
 
         byte schemaId;
         HeroCustomTelemetry? hero = null;
@@ -156,7 +168,17 @@ public sealed class DemoTelemetrySource : ITelemetrySource
                 break;
             case 2:
                 schemaId = PnxBinCodec.SchemaEngineer;
-                engineer = new EngineerCustomTelemetry(0UL, 0UL);
+                engineer = new EngineerCustomTelemetry(
+                    Joint1Cdeg: (short)((elapsed % 12) * 150 - 900),
+                    Joint2Cdeg: (short)(1200 + (elapsed % 5) * 80),
+                    Joint3Cdeg: (short)(-800 + (elapsed % 4) * 60),
+                    Joint4Cdeg: (short)(450 + (elapsed % 6) * 50),
+                    Joint5Cdeg: (short)(-300 + (elapsed % 3) * 40),
+                    Joint6Cdeg: (short)((elapsed % 10) * 120),
+                    LimitAlarmBits: (byte)(elapsed % 10 == 9 ? 0x02 : 0x00),
+                    PumpVacuumKpa: (byte)(78 + (elapsed % 15)),
+                    OreSlotBits: (byte)((elapsed % 3) + 1),
+                    ExchangeFsmStage: (byte)(elapsed % 4));
                 break;
             case 3 or 4 or 5:
                 schemaId = PnxBinCodec.SchemaInfantry;
@@ -177,7 +199,11 @@ public sealed class DemoTelemetrySource : ITelemetrySource
                 break;
             case 8:
                 schemaId = PnxBinCodec.SchemaDart;
-                dart = new DartCustomTelemetry(0UL);
+                dart = new DartCustomTelemetry(
+                    TensionPosMm: (ushort)(180 + (elapsed % 8) * 15),
+                    DartRemaining: (byte)(4 - (elapsed % 4)),
+                    GuideOffsetPx: (short)((elapsed % 7) - 3),
+                    GateState: (byte)((elapsed % 3) + 1));
                 break;
             default:
                 schemaId = PnxBinCodec.SchemaCommon;

@@ -16,7 +16,8 @@ public sealed record PnxDownlinkPacket(
     InfantryCustomTelemetry? Infantry,
     SentryCustomTelemetry? Sentry,
     EngineerCustomTelemetry? Engineer,
-    DartCustomTelemetry? Dart);
+    DartCustomTelemetry? Dart,
+    AimMpcTelemetry? AimMpc = null);
 
 /// <summary>
 /// Pure C# little-endian encoder/decoder for the PNX-Bin v1 private telemetry and uplink framing.
@@ -47,18 +48,22 @@ public static class PnxBinCodec
     public const byte SchemaInfantry = 0x03;
     public const byte SchemaSentry = 0x07;
     public const byte SchemaDart = 0x08;
+    public const byte SchemaTacticalUplink = 0x10;
 
     public const byte FlagCommon = 0x01;
     public const byte FlagAim = 0x02;
     public const byte FlagVehicleSpecific = 0x04;
+    public const byte FlagAimMpc = 0x08;
 
     public const int CommonSectionBytes = 12;
     public const int AimSectionBytes = 10;
+    public const int AimMpcSectionBytes = 8;
     public const int HeroSectionBytes = 12;
     public const int EngineerSectionBytes = 16;
     public const int InfantrySectionBytes = 8;
     public const int SentrySectionBytes = 12;
     public const int DartSectionBytes = 8;
+    public const int TacticalUplinkPayloadBytes = 10;
 
     public static byte ComputeCrc8Maxim(ReadOnlySpan<byte> data)
     {
@@ -242,15 +247,48 @@ public static class PnxBinCodec
                     break;
                 case SchemaEngineer:
                     engineer = new EngineerCustomTelemetry(
-                        ReservedLow: BinaryPrimitives.ReadUInt64LittleEndian(s.Slice(0, 8)),
-                        ReservedHigh: BinaryPrimitives.ReadUInt64LittleEndian(s.Slice(8, 8)));
+                        Joint1Cdeg: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(0, 2)),
+                        Joint2Cdeg: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(2, 2)),
+                        Joint3Cdeg: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(4, 2)),
+                        Joint4Cdeg: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(6, 2)),
+                        Joint5Cdeg: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(8, 2)),
+                        Joint6Cdeg: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(10, 2)),
+                        LimitAlarmBits: s[12],
+                        PumpVacuumKpa: s[13],
+                        OreSlotBits: s[14],
+                        ExchangeFsmStage: s[15]);
                     break;
                 case SchemaDart:
                     dart = new DartCustomTelemetry(
-                        Reserved: BinaryPrimitives.ReadUInt64LittleEndian(s.Slice(0, 8)));
+                        TensionPosMm: BinaryPrimitives.ReadUInt16LittleEndian(s.Slice(0, 2)),
+                        DartRemaining: s[2],
+                        GuideOffsetPx: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(3, 2)),
+                        GateState: s[5]);
                     break;
             }
             cursor += required;
+        }
+
+        AimMpcTelemetry? aimMpc = null;
+        if ((flags & FlagAimMpc) != 0)
+        {
+            if (cursor + AimMpcSectionBytes > payload.Length)
+            {
+                error = "PNX aim MPC section truncated";
+                return false;
+            }
+            var s = payload.Slice(cursor, AimMpcSectionBytes);
+            aimMpc = new AimMpcTelemetry(
+                PredXNorm: BinaryPrimitives.ReadUInt16LittleEndian(s.Slice(0, 2)),
+                PredYNorm: BinaryPrimitives.ReadUInt16LittleEndian(s.Slice(2, 2)),
+                TargetOmegaCradS: BinaryPrimitives.ReadInt16LittleEndian(s.Slice(4, 2)),
+                TrackerMeta: s[6],
+                FireFlags: s[7]);
+            if (aim is not null)
+            {
+                aim = aim with { Mpc = aimMpc };
+            }
+            cursor += AimMpcSectionBytes;
         }
 
         packet = new PnxDownlinkPacket(
@@ -265,7 +303,8 @@ public static class PnxBinCodec
             Infantry: infantry,
             Sentry: sentry,
             Engineer: engineer,
-            Dart: dart);
+            Dart: dart,
+            AimMpc: aimMpc);
         error = string.Empty;
         return true;
     }
@@ -299,16 +338,24 @@ public static class PnxBinCodec
         }
 
         var hasVehicle = hero is not null || infantry is not null || sentry is not null || engineer is not null || dart is not null;
+        var vehicleLen = 0;
         if (hasVehicle)
         {
-            var expectedLen = GetVehicleSectionLength(schemaId);
-            if (expectedLen == 0)
+            vehicleLen = GetVehicleSectionLength(schemaId);
+            if (vehicleLen == 0)
             {
                 error = $"Unsupported vehicle schema 0x{schemaId:X2}";
                 return false;
             }
             flags |= FlagVehicleSpecific;
-            payloadLen += expectedLen;
+            payloadLen += vehicleLen;
+        }
+
+        var aimMpc = aim?.Mpc;
+        if (aimMpc is not null)
+        {
+            flags |= FlagAimMpc;
+            payloadLen += AimMpcSectionBytes;
         }
 
         if (payloadLen > DownlinkMaxPayloadBytes)
@@ -389,20 +436,44 @@ public static class PnxBinCodec
                 case SchemaEngineer when engineer is not null:
                 {
                     var s = buffer.AsSpan(cursor, EngineerSectionBytes);
-                    BinaryPrimitives.WriteUInt64LittleEndian(s.Slice(0, 8), engineer.ReservedLow);
-                    BinaryPrimitives.WriteUInt64LittleEndian(s.Slice(8, 8), engineer.ReservedHigh);
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(0, 2), engineer.Joint1Cdeg);
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(2, 2), engineer.Joint2Cdeg);
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(4, 2), engineer.Joint3Cdeg);
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(6, 2), engineer.Joint4Cdeg);
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(8, 2), engineer.Joint5Cdeg);
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(10, 2), engineer.Joint6Cdeg);
+                    s[12] = engineer.LimitAlarmBits;
+                    s[13] = engineer.PumpVacuumKpa;
+                    s[14] = engineer.OreSlotBits;
+                    s[15] = engineer.ExchangeFsmStage;
                     break;
                 }
                 case SchemaDart when dart is not null:
                 {
                     var s = buffer.AsSpan(cursor, DartSectionBytes);
-                    BinaryPrimitives.WriteUInt64LittleEndian(s.Slice(0, 8), dart.Reserved);
+                    BinaryPrimitives.WriteUInt16LittleEndian(s.Slice(0, 2), dart.TensionPosMm);
+                    s[2] = dart.DartRemaining;
+                    BinaryPrimitives.WriteInt16LittleEndian(s.Slice(3, 2), dart.GuideOffsetPx);
+                    s[5] = dart.GateState;
+                    s[6] = 0;
+                    s[7] = 0;
                     break;
                 }
                 default:
                     error = $"Vehicle telemetry instance does not match schema 0x{schemaId:X2}";
                     return false;
             }
+            cursor += vehicleLen;
+        }
+
+        if (aimMpc is not null)
+        {
+            var s = buffer.AsSpan(cursor, AimMpcSectionBytes);
+            BinaryPrimitives.WriteUInt16LittleEndian(s.Slice(0, 2), aimMpc.PredXNorm);
+            BinaryPrimitives.WriteUInt16LittleEndian(s.Slice(2, 2), aimMpc.PredYNorm);
+            BinaryPrimitives.WriteInt16LittleEndian(s.Slice(4, 2), aimMpc.TargetOmegaCradS);
+            s[6] = aimMpc.TrackerMeta;
+            s[7] = aimMpc.FireFlags;
         }
 
         buffer[DownlinkHeaderBytes + payloadLen] = ComputeCrc8Maxim(buffer.AsSpan(0, DownlinkHeaderBytes + payloadLen));
@@ -436,6 +507,82 @@ public static class PnxBinCodec
         }
         buffer[UplinkHeaderBytes + payload.Length] = ComputeCrc8Maxim(buffer.AsSpan(0, UplinkHeaderBytes + payload.Length));
         frame = buffer;
+        error = string.Empty;
+        return true;
+    }
+
+    public static bool TryEncodeTacticalUplink(
+        byte seq,
+        TacticalUplinkPayload tactical,
+        out byte[] frame,
+        out string error)
+    {
+        ArgumentNullException.ThrowIfNull(tactical);
+        Span<byte> payload = stackalloc byte[TacticalUplinkPayloadBytes];
+        payload[0] = tactical.FocusTargetId;
+        payload[1] = tactical.FocusPolicy;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(2, 2), tactical.InvincibleMask);
+        payload[4] = tactical.AimModeHint;
+        payload[5] = tactical.FocusTtlDs;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.Slice(6, 2), tactical.TacticalFlags);
+        payload[8] = 0;
+        payload[9] = 0;
+        return TryEncodeUplink(SchemaTacticalUplink, seq, payload, out frame, out error);
+    }
+
+    public static bool TryDecodeTacticalUplink(
+        ReadOnlySpan<byte> frame,
+        out byte seq,
+        out TacticalUplinkPayload tactical,
+        out string error)
+    {
+        seq = 0;
+        tactical = default!;
+
+        if (frame.Length < UplinkMinFrameBytes || frame.Length > UplinkMaxFrameBytes)
+        {
+            error = $"PNX uplink frame length {frame.Length} out of range [{UplinkMinFrameBytes}..{UplinkMaxFrameBytes}]";
+            return false;
+        }
+        if (frame[0] != UplinkMagic)
+        {
+            error = $"Invalid PNX uplink magic 0x{frame[0]:X2}";
+            return false;
+        }
+        var schemaId = frame[1];
+        if (schemaId != SchemaTacticalUplink)
+        {
+            error = $"Unexpected PNX uplink schema 0x{schemaId:X2}";
+            return false;
+        }
+        seq = frame[2];
+        var payloadLen = frame[3];
+        if (payloadLen != TacticalUplinkPayloadBytes)
+        {
+            error = $"Unexpected tactical uplink payload length {payloadLen}, expected {TacticalUplinkPayloadBytes}";
+            return false;
+        }
+        if (frame.Length < UplinkMinFrameBytes + payloadLen)
+        {
+            error = $"PNX uplink frame length {frame.Length} shorter than declared payload {payloadLen}";
+            return false;
+        }
+        var expectedCrc = ComputeCrc8Maxim(frame.Slice(0, UplinkHeaderBytes + payloadLen));
+        var actualCrc = frame[UplinkHeaderBytes + payloadLen];
+        if (expectedCrc != actualCrc)
+        {
+            error = $"PNX uplink CRC-8 mismatch (expected 0x{expectedCrc:X2}, actual 0x{actualCrc:X2})";
+            return false;
+        }
+
+        var p = frame.Slice(UplinkHeaderBytes, payloadLen);
+        tactical = new TacticalUplinkPayload(
+            FocusTargetId: p[0],
+            FocusPolicy: p[1],
+            InvincibleMask: BinaryPrimitives.ReadUInt16LittleEndian(p.Slice(2, 2)),
+            AimModeHint: p[4],
+            FocusTtlDs: p[5],
+            TacticalFlags: BinaryPrimitives.ReadUInt16LittleEndian(p.Slice(6, 2)));
         error = string.Empty;
         return true;
     }

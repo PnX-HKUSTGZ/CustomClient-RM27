@@ -209,7 +209,10 @@ public sealed class TerminalCommands
         return SubmitMapMarker(position, kind, receiverId);
     }
 
-    public bool SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId)
+    public bool SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId) =>
+        SubmitMapMarker(position, kind, receiverId, enemyId: 0, ascii: 0);
+
+    public bool SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, int enemyId, int ascii)
     {
         if (!position.IsFinite)
         {
@@ -228,7 +231,7 @@ public sealed class TerminalCommands
 
         if (IsLiveTransport)
         {
-            var result = _transport!.SubmitMapMarker(position, kind, receiverId, _store.State.ActiveTeam);
+            var result = _transport!.SubmitMapMarker(position, kind, receiverId, _store.State.ActiveTeam, enemyId, ascii);
             if (!result.Accepted)
             {
                 return Reject(result.Message);
@@ -242,6 +245,79 @@ public sealed class TerminalCommands
         _store.SetRobotMessage($"演示地图标记：{kindCode}");
         _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
         return Accept($"地图标记 {kindCode}，位置 ({position.X:F2}, {position.Y:F2})，接收者 {receiverLabel}");
+    }
+
+    public bool SendTacticalMacro(
+        TacticalMacroKind macro,
+        NormalizedPoint position,
+        int enemyId = 0,
+        int receiverId = TeamReceiver,
+        bool isHighSpeedSpin = false)
+    {
+        if (macro == TacticalMacroKind.None)
+        {
+            return Reject("无效战术宏类型");
+        }
+        if (!position.IsFinite || !position.IsInBounds)
+        {
+            return Reject("战术坐标必须在 0..1 内");
+        }
+
+        var team = _store.State.GetTeam(_store.State.ActiveTeam);
+        if (receiverId != TeamReceiver && team.FindRobot(receiverId) is null)
+        {
+            return Reject("接收者必须是当前队机器人 ID 或 -1（全队）");
+        }
+
+        var markerKind = macro switch
+        {
+            TacticalMacroKind.FocusTarget or TacticalMacroKind.EnemyLowOrEmpty => MapMarkerKind.Attack,
+            TacticalMacroKind.NeedSupport => MapMarkerKind.Defend,
+            TacticalMacroKind.NeedEconomy => MapMarkerKind.Alert,
+            _ => MapMarkerKind.Alert,
+        };
+
+        var now = _store.NowUnixSeconds();
+        var nextClock = _store.State.TeamCoordination.LogicalClock + 1;
+        var senderId = _store.State.ActiveRobotId;
+        var label = TacticalMacroKinds.ToDisplayLabel(macro);
+        var spinTag = isHighSpeedSpin ? " [陀螺]" : string.Empty;
+        var note = enemyId > 0 ? $"{label} #{enemyId}{spinTag}" : $"{label}{spinTag}";
+        var signal = new TacticalMacroSignal(
+            Kind: macro,
+            SenderRobotId: senderId,
+            EnemyId: Math.Max(0, enemyId),
+            Position: position,
+            LogicalClock: nextClock,
+            ExpiresAtUnixSeconds: now + 10.0,
+            Note: note);
+
+        _store.ApplyTacticalMacro(signal, now);
+        if (macro == TacticalMacroKind.FocusTarget && enemyId > 0)
+        {
+            _store.SetTeamFocus(new TeamFocusTarget(
+                enemyId,
+                position,
+                senderId,
+                nextClock,
+                now + 10.0,
+                isHighSpeedSpin));
+        }
+        _bus.Publish(new TacticalMacroReceivedEvent(signal));
+
+        if (IsLiveTransport)
+        {
+            var result = _transport!.SubmitMapMarker(position, markerKind, receiverId, _store.State.ActiveTeam, Math.Max(0, enemyId), (int)macro);
+            if (!result.Accepted)
+            {
+                return Reject(result.Message);
+            }
+            _bus.Publish(new MapMarkerSubmittedEvent(position, markerKind, receiverId));
+            return AcceptLive($"战术宏 {note}");
+        }
+
+        _store.SetRobotMessage($"演示战术宏：{note}");
+        return Accept($"战术宏 {note} ({position.X:F2}, {position.Y:F2})");
     }
 
     /// <summary>

@@ -55,6 +55,8 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
     private long _decodeErrors;
     private long _publishErrors;
 
+    public event Action<string, byte[]>? RawFrameObserved;
+
     public bool IsRunning { get; private set; }
     public bool IsPaused { get; private set; }
     public bool IsLive => true;
@@ -260,9 +262,18 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         return EnqueueUplink(cmd, $"已发送{label}请求");
     }
 
-    public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam)
+    public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) =>
+        SubmitMapMarker(position, kind, receiverId, activeTeam, 0, 0);
+
+    public CommandDispatchResult SubmitMapMarker(
+        NormalizedPoint position,
+        MapMarkerKind kind,
+        int receiverId,
+        TeamSide activeTeam,
+        int enemyId,
+        int ascii)
     {
-        if (!Rm2027UplinkBuilder.TryBuildMapClick(position, kind, receiverId, activeTeam, out var cmd, out var error))
+        if (!Rm2027UplinkBuilder.TryBuildMapClick(position, kind, receiverId, activeTeam, enemyId, ascii, out var cmd, out var error))
         {
             return new CommandDispatchResult(false, error);
         }
@@ -592,6 +603,15 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
                 PostIfSessionActive(sessionId, () => _store.AppendSystemEvent($"MQTT 解码失败：{error}"));
             }
             return;
+        }
+
+        try
+        {
+            RawFrameObserved?.Invoke(topic, payload);
+        }
+        catch
+        {
+            // Never let a passive relay observer break MQTT downlink ingestion.
         }
 
         PostIfSessionActive(sessionId, () =>

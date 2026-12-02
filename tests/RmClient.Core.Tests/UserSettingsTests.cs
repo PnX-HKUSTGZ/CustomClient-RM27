@@ -268,4 +268,64 @@ public sealed class UserSettingsTests
         Assert.Equal(50, cfg.InputUplinkHz);
         Assert.Equal("vehicle.sentry_nav", reloaded.Current.VehicleSlotOverrides["7.upper_right"]);
     }
+
+    [Fact]
+    public void MultiClientConfigPersistsAndFallsBackOnInvalidEntries()
+    {
+        var data = new UserSettingsData();
+        var defaults = data.ToMultiClientConfig();
+        Assert.Equal(ClientRole.Standalone, defaults.Role);
+        Assert.Equal("127.0.0.1", defaults.RelayHost);
+        Assert.Equal(13333, defaults.RelayPort);
+        Assert.Equal(TeamSyncMode.Off, defaults.TeamSyncMode);
+
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["client_role"] = "primary",
+            ["relay_host"] = "localhost",
+            ["relay_port"] = 14444,
+            ["team_sync_mode"] = "lan_hub",
+        });
+
+        Assert.Equal(ClientRole.Primary, data.ClientRole);
+        Assert.Equal("localhost", data.RelayHost);
+        Assert.Equal(14444, data.RelayPort);
+        Assert.Equal(TeamSyncMode.LanHub, data.TeamSyncMode);
+
+        // Invalid entries fall back to prior valid values instead of accepting bad ports/hosts.
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["client_role"] = "observer",
+            ["relay_host"] = "bad host:14444",
+            ["relay_port"] = 70000,
+            ["team_sync_mode"] = "unknown_sync",
+        });
+        Assert.Equal(ClientRole.Primary, data.ClientRole);
+        Assert.Equal("localhost", data.RelayHost);
+        Assert.Equal(14444, data.RelayPort);
+        Assert.Equal(TeamSyncMode.LanHub, data.TeamSyncMode);
+
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["relay_port"] = 0,
+        });
+        Assert.Equal(14444, data.RelayPort);
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.ClientRole = ClientRole.Secondary;
+        service.Current.RelayHost = "127.0.0.1";
+        service.Current.RelayPort = 15555;
+        service.Current.TeamSyncMode = TeamSyncMode.MapClickMacro;
+        Assert.Equal(0, service.Save());
+
+        var reloaded = new UserSettingsService(bus, repo);
+        Assert.Equal(0, reloaded.Load());
+        var cfg = reloaded.Current.ToMultiClientConfig();
+        Assert.Equal(ClientRole.Secondary, cfg.Role);
+        Assert.Equal("127.0.0.1", cfg.RelayHost);
+        Assert.Equal(15555, cfg.RelayPort);
+        Assert.Equal(TeamSyncMode.MapClickMacro, cfg.TeamSyncMode);
+    }
 }

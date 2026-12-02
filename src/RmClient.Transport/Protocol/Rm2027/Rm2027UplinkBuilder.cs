@@ -86,6 +86,17 @@ public static class Rm2027UplinkBuilder
         int receiverId,
         TeamSide activeTeam,
         out MapClickCmd command,
+        out string error) =>
+        TryBuildMapClick(position, kind, receiverId, activeTeam, 0, 0, out command, out error);
+
+    public static bool TryBuildMapClick(
+        NormalizedPoint position,
+        MapMarkerKind kind,
+        int receiverId,
+        TeamSide activeTeam,
+        int enemyId,
+        int ascii,
+        out MapClickCmd command,
         out string error)
     {
         command = new MapClickCmd();
@@ -124,8 +135,8 @@ public static class Rm2027UplinkBuilder
             MapMarkerKind.Alert => 3u,
             _ => 1u,
         };
-        command.EnemyId = 0;
-        command.Ascii = 0;
+        command.EnemyId = (uint)Math.Clamp(enemyId, 0, 255);
+        command.Ascii = (uint)Math.Clamp(ascii, 0, 255);
         command.Type = 1;
         command.MapX = xMeters;
         command.MapY = yMeters;

@@ -27,6 +27,29 @@ public sealed record CustomStreamConfig(
     bool ShowDropStats,
     int InputUplinkHz);
 
+public enum ClientRole
+{
+    Standalone = 0,
+    Primary = 1,
+    Secondary = 2,
+}
+
+public enum TeamSyncMode
+{
+    Off = 0,
+    MapClickMacro = 1,
+    LanHub = 2,
+}
+
+public sealed record MultiClientConfig(
+    ClientRole Role,
+    string RelayHost,
+    int RelayPort,
+    TeamSyncMode TeamSyncMode,
+    string LanHubHost = "127.0.0.1",
+    int LanHubPort = 13334,
+    bool LanHubIsHost = false);
+
 /// <summary>
 /// Pure C# user preferences model. Loading these values never selects a real control link.
 /// </summary>
@@ -39,6 +62,60 @@ public sealed class UserSettingsData
     public static readonly string[] ValidVideoDecoders = { "auto", "cuda", "vaapi", "d3d11va", "software" };
     public static readonly string[] ValidVideoTransfers = { "auto", "yuv", "rgba", "gpu" };
     public static readonly string[] ValidRadarWireFormats = { "nested", "flat" };
+    public static readonly string[] ValidClientRoles = { "standalone", "primary", "secondary" };
+    public static readonly string[] ValidTeamSyncModes = { "off", "map_click", "lan_hub" };
+
+    public static string ClientRoleToCode(ClientRole role) => role switch
+    {
+        ClientRole.Primary => "primary",
+        ClientRole.Secondary => "secondary",
+        _ => "standalone",
+    };
+
+    public static bool TryParseClientRole(string? code, out ClientRole role)
+    {
+        switch (code?.Trim().ToLowerInvariant())
+        {
+            case "standalone":
+                role = ClientRole.Standalone;
+                return true;
+            case "primary":
+                role = ClientRole.Primary;
+                return true;
+            case "secondary":
+                role = ClientRole.Secondary;
+                return true;
+            default:
+                role = ClientRole.Standalone;
+                return false;
+        }
+    }
+
+    public static string TeamSyncModeToCode(TeamSyncMode mode) => mode switch
+    {
+        TeamSyncMode.MapClickMacro => "map_click",
+        TeamSyncMode.LanHub => "lan_hub",
+        _ => "off",
+    };
+
+    public static bool TryParseTeamSyncMode(string? code, out TeamSyncMode mode)
+    {
+        switch (code?.Trim().ToLowerInvariant())
+        {
+            case "off":
+                mode = TeamSyncMode.Off;
+                return true;
+            case "map_click":
+                mode = TeamSyncMode.MapClickMacro;
+                return true;
+            case "lan_hub":
+                mode = TeamSyncMode.LanHub;
+                return true;
+            default:
+                mode = TeamSyncMode.Off;
+                return false;
+        }
+    }
 
     public bool ShowCrosshair { get; set; } = true;
     public bool ShowMinimap { get; set; } = true;
@@ -70,6 +147,13 @@ public sealed class UserSettingsData
     public bool CustomStreamEnabled { get; set; } = true;
     public bool CustomStreamShowDropStats { get; set; }
     public int InputUplinkHz { get; set; } = 60;
+    public ClientRole ClientRole { get; set; } = ClientRole.Standalone;
+    public string RelayHost { get; set; } = "127.0.0.1";
+    public int RelayPort { get; set; } = 13333;
+    public TeamSyncMode TeamSyncMode { get; set; } = TeamSyncMode.Off;
+    public string LanHubHost { get; set; } = "127.0.0.1";
+    public int LanHubPort { get; set; } = 13334;
+    public bool LanHubIsHost { get; set; }
     public Dictionary<string, string> VehicleSlotOverrides { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, HudElementLayout> HudLayouts { get; } = CreateDefaultHudLayouts();
@@ -126,6 +210,15 @@ public sealed class UserSettingsData
         CustomStreamShowDropStats,
         InputUplinkHz);
 
+    public MultiClientConfig ToMultiClientConfig() => new(
+        ClientRole,
+        RelayHost,
+        RelayPort,
+        TeamSyncMode,
+        LanHubHost,
+        LanHubPort,
+        LanHubIsHost);
+
     public void ApplyRawValues(IReadOnlyDictionary<string, object?> raw)
     {
         ShowCrosshair = ReadBool(raw, "show_crosshair", ShowCrosshair);
@@ -170,6 +263,20 @@ public sealed class UserSettingsData
         CustomStreamEnabled = ReadBool(raw, "custom_stream_enabled", CustomStreamEnabled);
         CustomStreamShowDropStats = ReadBool(raw, "custom_stream_show_drop_stats", CustomStreamShowDropStats);
         InputUplinkHz = ReadInt(raw, "input_uplink_hz", InputUplinkHz, MinInputUplinkHz, MaxInputUplinkHz);
+
+        if (raw.TryGetValue("client_role", out var roleObj) && roleObj is string roleRaw && TryParseClientRole(roleRaw, out var parsedRole))
+        {
+            ClientRole = parsedRole;
+        }
+        RelayHost = ReadHost(raw, "relay_host", RelayHost);
+        RelayPort = ReadPort(raw, "relay_port", RelayPort);
+        if (raw.TryGetValue("team_sync_mode", out var syncObj) && syncObj is string syncRaw && TryParseTeamSyncMode(syncRaw, out var parsedSyncMode))
+        {
+            TeamSyncMode = parsedSyncMode;
+        }
+        LanHubHost = ReadHost(raw, "lan_hub_host", LanHubHost);
+        LanHubPort = ReadPort(raw, "lan_hub_port", LanHubPort);
+        LanHubIsHost = ReadBool(raw, "lan_hub_is_host", LanHubIsHost);
 
         foreach (var pair in raw)
         {
@@ -239,6 +346,13 @@ public sealed class UserSettingsData
             ["custom_stream_enabled"] = CustomStreamEnabled,
             ["custom_stream_show_drop_stats"] = CustomStreamShowDropStats,
             ["input_uplink_hz"] = InputUplinkHz,
+            ["client_role"] = ClientRoleToCode(ClientRole),
+            ["relay_host"] = RelayHost,
+            ["relay_port"] = RelayPort,
+            ["team_sync_mode"] = TeamSyncModeToCode(TeamSyncMode),
+            ["lan_hub_host"] = LanHubHost,
+            ["lan_hub_port"] = LanHubPort,
+            ["lan_hub_is_host"] = LanHubIsHost,
         };
         foreach (var pair in VehicleSlotOverrides)
         {
@@ -380,6 +494,20 @@ public sealed class UserSettingsData
         }
         var trimmed = text.Trim();
         return IsValidHost(trimmed) ? trimmed : fallback;
+    }
+
+    private static int ReadPort(IReadOnlyDictionary<string, object?> raw, string key, int fallback)
+    {
+        if (!raw.TryGetValue(key, out var val) || val is null)
+        {
+            return fallback;
+        }
+        return val switch
+        {
+            int i when i is >= 1 and <= 65535 => i,
+            long l when l is >= 1 and <= 65535 => (int)l,
+            _ => fallback,
+        };
     }
 
     private static string ReadClientId(IReadOnlyDictionary<string, object?> raw, string key, string fallback)

@@ -14,6 +14,9 @@ public interface ICommandTransport
     CommandDispatchResult PurchaseAmmo(int amount, int caliber);
     CommandDispatchResult RemoteExchange(RemoteExchangeKind kind);
     CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam);
+    CommandDispatchResult SubmitMapMarker(
+        NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam, int enemyId, int ascii) =>
+        SubmitMapMarker(position, kind, receiverId, activeTeam);
     CommandDispatchResult TriggerRune();
     CommandDispatchResult RequestRespawn(bool paid);
     CommandDispatchResult SendAssembly(int operation, int difficulty);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Text.Json;
 using System.Threading.Tasks;
 using RmClient.Core.Commands;
@@ -9,9 +10,11 @@ using RmClient.Core.Events;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
 using RmClient.Core.Events.Tactical;
+using RmClient.Core.Settings;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
 using RmClient.Transport.Mqtt;
+using RmClient.Transport.MultiClient;
 using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.WslVerify.E2eHarness;
@@ -159,6 +162,7 @@ public static class Program
             ("3. Radar Dual Wire Format (nested + flat)", TestRadarDualWireFormatAsync),
             ("4. Reconnect & Resubscribe After Server Restart", TestReconnectResubscribeAsync),
             ("5. Multi-Client Concurrency (ID 3 & ID 103)", TestMultiClientConcurrencyAsync),
+            ("6. Primary-Replica Local Relay Sync & Idempotency", TestPrimaryReplicaRelayAsync),
         };
 
         var passed = 0;
@@ -451,6 +455,116 @@ public static class Program
         var topicsB = ParseServerTopics(outPath, expectedClientId: "103");
         Assert(topicsA.Contains(Rm2027Topics.DartCommand), "Server missing DartCommand from client 3");
         Assert(topicsB.Contains(Rm2027Topics.SentryCtrlCommand), "Server missing SentryCtrlCommand from client 103");
+    }
+
+    private static async Task TestPrimaryReplicaRelayAsync(HarnessArgs cfg)
+    {
+        var port = cfg.BasePort + 6;
+        var outPath = Path.Combine(cfg.OutDir, "e2e_relay_server.out");
+        var errPath = Path.Combine(cfg.OutDir, "e2e_relay_server.err");
+        var scenario = Path.Combine(cfg.BackendRoot, "tests", "scenarios", "all_down.json");
+
+        using var server = ManagedProcess.Start(
+            cfg.ServerBin,
+            $"--host {cfg.Host} --port {port} --scenario \"{scenario}\" --interval 40 --start-after 1 --wait-clients 10000 --linger 500",
+            outPath,
+            errPath);
+
+        await Task.Delay(500).ConfigureAwait(false);
+
+        var primaryStore = new TerminalStore(new EventBus(), () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var primaryIdentity = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Primary);
+        using var primaryMqtt = new Rm2027MqttTelemetrySource(
+            primaryStore,
+            new ImmediateDispatcher(),
+            new MqttTransportOptions
+            {
+                Host = cfg.Host,
+                Port = port,
+                ClientId = "3",
+                EnableRateLimiting = false,
+            });
+        var arbiter = new CommandArbiter(primaryMqtt, primaryIdentity.InstanceId);
+        var primaryCommands = new TerminalCommands(primaryStore, new ArbitratedCommandTransport(arbiter, primaryIdentity.InstanceId));
+        using var relayServer = new LocalRelayServer(arbiter, port: 0, bindAddress: IPAddress.Loopback);
+        primaryMqtt.RawFrameObserved += relayServer.BroadcastDownlink;
+        relayServer.Start();
+        primaryMqtt.Start();
+
+        await WaitUntilAsync(
+            () => primaryMqtt.IsConnected && primaryMqtt.MessagesReceived >= 23,
+            TimeSpan.FromSeconds(10),
+            () => $"primaryConnected={primaryMqtt.IsConnected}, rx={primaryMqtt.MessagesReceived}").ConfigureAwait(false);
+
+        var replicaStore = new TerminalStore(new EventBus(), () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var replicaIdentity = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary);
+        using var replica = new ReplicaTelemetrySource(
+            replicaStore,
+            new ImmediateDispatcher(),
+            replicaIdentity,
+            "127.0.0.1",
+            relayServer.BoundPort,
+            commandTimeoutMs: 1200);
+        var replicaCommands = new TerminalCommands(replicaStore, replica);
+        replica.Start();
+
+        await WaitUntilAsync(
+            () => replica.IsConnected && replicaStore.State.Red.Score == 3100 && replicaStore.State.Blue.Score == 4100,
+            TimeSpan.FromSeconds(8),
+            () => $"repConnected={replica.IsConnected}, R={replicaStore.State.Red.Score}, B={replicaStore.State.Blue.Score}").ConfigureAwait(false);
+
+        // Submit identical PurchaseAmmo(20, 17) from Primary and immediately from Secondary -> only 1 uplink published.
+        Assert(primaryCommands.PurchaseAmmo(20, 17), "Primary PurchaseAmmo(20, 17) unexpectedly rejected");
+        Assert(!replicaCommands.PurchaseAmmo(20, 17), "Duplicate Secondary PurchaseAmmo(20, 17) within 1.5s should be rejected");
+
+        await WaitUntilAsync(
+            () => primaryMqtt.MessagesSent >= 1,
+            TimeSpan.FromSeconds(6),
+            () => $"primarySent={primaryMqtt.MessagesSent}").ConfigureAwait(false);
+
+        await Task.Delay(500).ConfigureAwait(false);
+        replica.Stop();
+        primaryMqtt.RawFrameObserved -= relayServer.BroadcastDownlink;
+        relayServer.Stop();
+        primaryMqtt.Stop();
+        server.Stop();
+
+        var commonCmdCount = CountServerTopic(outPath, expectedClientId: "3", Rm2027Topics.CommonCommand);
+        Assert(commonCmdCount == 1, $"Expected exactly 1 CommonCommand uplink from clientId='3', got {commonCmdCount}");
+    }
+
+    private static int CountServerTopic(string serverOutPath, string expectedClientId, string targetTopic)
+    {
+        var count = 0;
+        if (!File.Exists(serverOutPath))
+        {
+            return count;
+        }
+        foreach (var rawLine in File.ReadLines(serverOutPath))
+        {
+            var line = rawLine.Trim();
+            if (!line.StartsWith('{'))
+            {
+                continue;
+            }
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                var dir = root.TryGetProperty("dir", out var dirProp) ? dirProp.GetString() : null;
+                var topic = root.TryGetProperty("topic", out var topicProp) ? topicProp.GetString() : null;
+                var cid = root.TryGetProperty("client_id", out var cidProp) ? cidProp.GetString()
+                    : root.TryGetProperty("clientId", out var cidProp2) ? cidProp2.GetString() : null;
+                if (dir == "up" && topic == targetTopic && (string.IsNullOrEmpty(expectedClientId) || cid == expectedClientId))
+                {
+                    count++;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+        return count;
     }
 
     private static HashSet<string> ParseServerTopics(string serverOutPath, string expectedClientId)

@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using RmClient.Core.Commands;
 using RmClient.Core.Events;
+using RmClient.Core.Events.Commands;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
 using RmClient.Core.Events.Tactical;
@@ -497,6 +498,14 @@ public static class Program
             () => $"primaryConnected={primaryMqtt.IsConnected}, rx={primaryMqtt.MessagesReceived}").ConfigureAwait(false);
 
         var replicaStore = new TerminalStore(new EventBus(), () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var replicaDupRejected = false;
+        using var replicaFeedbackSub = replicaStore.Bus.Subscribe<CommandFeedbackEvent>(e =>
+        {
+            if (!e.Accepted && e.Message.Contains(CommandArbiter.DuplicateCommandRejectedMessage, StringComparison.Ordinal))
+            {
+                replicaDupRejected = true;
+            }
+        });
         var replicaIdentity = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary);
         using var replica = new ReplicaTelemetrySource(
             replicaStore,
@@ -515,7 +524,12 @@ public static class Program
 
         // Submit identical PurchaseAmmo(20, 17) from Primary and immediately from Secondary -> only 1 uplink published.
         Assert(primaryCommands.PurchaseAmmo(20, 17), "Primary PurchaseAmmo(20, 17) unexpectedly rejected");
-        Assert(!replicaCommands.PurchaseAmmo(20, 17), "Duplicate Secondary PurchaseAmmo(20, 17) within 1.5s should be rejected");
+        Assert(replicaCommands.PurchaseAmmo(20, 17), "Secondary PurchaseAmmo(20, 17) should be queued non-blockingly");
+
+        await WaitUntilAsync(
+            () => replicaDupRejected,
+            TimeSpan.FromSeconds(4),
+            () => $"replicaDupRejected={replicaDupRejected}").ConfigureAwait(false);
 
         await WaitUntilAsync(
             () => primaryMqtt.MessagesSent >= 1,

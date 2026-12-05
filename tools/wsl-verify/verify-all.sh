@@ -6,6 +6,7 @@
 #   3. Run live C# <-> C++ MQTT E2E suite (E2eHarness)
 #   4. Run Linux Godot 4.7.2 .NET headless import & C# --self-test
 #   5. Run live WSLg/X11 Godot client against mock_match_server.py + rm_video_tx (--live-verify)
+#   6. Verify two headless Godot clients, relay command acknowledgements and reconnect
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,7 +57,7 @@ record_stage() {
 # ---- Stage 1: Sync + Backend integrated check ----
 echo ""
 echo "================================================================"
-echo "[Stage 1/5] Sync workspace & verify rm2027-comm-backend"
+echo "[Stage 1/6] Sync workspace & verify rm2027-comm-backend"
 echo "================================================================"
 if bash "$HERE/sync-workspace.sh"; then
     if [[ $SKIP_BACKEND_INTEGRATED -eq 1 ]]; then
@@ -75,7 +76,7 @@ fi
 # ---- Stage 2: Linux .NET 8 build & unit tests ----
 echo ""
 echo "================================================================"
-echo "[Stage 2/5] Linux .NET 8 build & unit tests"
+echo "[Stage 2/6] Linux .NET 8 build & unit tests"
 echo "================================================================"
 if "$DOTNET_BIN" build "$LINUX_REPO_DIR/RmClient.sln" --verbosity minimal && \
    "$DOTNET_BIN" test "$LINUX_REPO_DIR/RmClient.sln" --no-build --verbosity minimal; then
@@ -87,7 +88,7 @@ fi
 # ---- Stage 3: Live C# <-> C++ MQTT E2E ----
 echo ""
 echo "================================================================"
-echo "[Stage 3/5] Live C# <-> C++ MQTT E2E (5 suites)"
+echo "[Stage 3/6] Live C# <-> C++ MQTT E2E"
 echo "================================================================"
 HARNESS_PROJ="$LINUX_REPO_DIR/tools/wsl-verify/E2eHarness/RmClient.WslVerify.E2eHarness.csproj"
 if "$DOTNET_BIN" run --project "$HARNESS_PROJ" -- \
@@ -104,7 +105,7 @@ fi
 # ---- Stage 4: Linux Godot 4.7.2 .NET headless import & self-test ----
 echo ""
 echo "================================================================"
-echo "[Stage 4/5] Linux Godot headless import & C# --self-test"
+echo "[Stage 4/6] Linux Godot headless import & C# --self-test"
 echo "================================================================"
 APP_DIR="$LINUX_REPO_DIR/src/RmClient.App"
 if timeout 90 "$GODOT_LINUX_BIN" --headless --path "$APP_DIR" --import && \
@@ -117,7 +118,7 @@ fi
 # ---- Stage 5: Live WSLg/X11 Godot + Mock Server + HEVC Video ----
 echo ""
 echo "================================================================"
-echo "[Stage 5/5] Live Godot GUI + MQTT + HEVC Video E2E"
+echo "[Stage 5/6] Live Godot GUI + MQTT + HEVC Video E2E"
 echo "================================================================"
 if [[ $SKIP_GUI -eq 1 ]]; then
     record_stage "5. Live GUI + MQTT + HEVC Video" "SKIP (--skip-gui)"
@@ -190,6 +191,13 @@ else
         cat "$UPLINK_LOG" 2>/dev/null || true
         record_stage "5. Live GUI + MQTT + HEVC Video" "FAIL"
     fi
+fi
+
+echo "[Stage 6/6] Godot primary/secondary relay & reconnect"
+if bash "$HERE/verify-relay.sh"; then
+    record_stage "6. Godot Relay & Reconnect" "PASS"
+else
+    record_stage "6. Godot Relay & Reconnect" "FAIL"
 fi
 
 echo ""

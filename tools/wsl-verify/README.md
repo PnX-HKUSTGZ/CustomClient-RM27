@@ -18,7 +18,7 @@
 # 1) 初始化 Ubuntu 侧工具链、后端检查、ext4 镜像同步与 NuGet 缓存回写
 .\tools\wsl-verify\run-from-windows.ps1 -Mode setup
 
-# 2) 运行全套 5 阶段端到端自动化验证（含 WSLg 实时 Godot + MQTT + HEVC 图传）
+# 2) 运行全套 6 阶段验证（含 WSLg 图传及主副端重连）
 .\tools\wsl-verify\run-from-windows.ps1 -Mode verify
 
 # 3) 快速迭代回归（跳过后端 C++ 10 秒集成测试，保留全部 C#/MQTT/Godot/图传校验）
@@ -37,9 +37,13 @@
 # PyQt5 裁判控制面板（可手动编辑/发送任意 23 条下行指令）+ 图传 + Godot 客户端
 .\tools\wsl-verify\run-from-windows.ps1 -Mode sim-gui
 
-# 双客户端并发仿真（ID 3 主端带图传 + ID 103 副端）
+# 主端连接模拟裁判服务并显示图传；同一机器人 ID 的副端只连接本地中继
 .\tools\wsl-verify\run-from-windows.ps1 -Mode sim-multi
 ```
+
+`sim-multi` 默认使用 `127.0.0.1:13333` 中继端口，可向 `launch-sim.sh` 传 `--relay-port=<port>`。两端使用独立的临时配置，不覆盖日常设置。两个不同 MQTT Client ID 的直连并发仍由 C#↔C++ 测试覆盖。
+
+完整验证的第 6 阶段启动两份真实 Godot 客户端，不依赖 WSLg 窗口或键鼠注入。副端发出第一个地图标记并等主端发布回执；随后脚本停止、重启主端，同一个副端观测到断开并重新接收遥测，再发第二个标记。模拟裁判服务必须按顺序记录来自主端 ClientID 3 的两个不同坐标。`-SkipGui` 不会跳过此阶段。逐次日志保存在 `~/.cache/rm27-wsl-verify/out/relay-*`。
 
 ## 4. 直接在 Ubuntu 终端内运行
 

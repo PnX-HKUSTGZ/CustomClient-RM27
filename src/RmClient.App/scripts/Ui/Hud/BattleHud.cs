@@ -55,6 +55,8 @@ public partial class BattleHud : Control
     private BeveledBar _blueBaseBar = null!;
     private Label _redBaseHealth = null!;
     private Label _blueBaseHealth = null!;
+    private BeveledBar _redOutpostBar = null!;
+    private BeveledBar _blueOutpostBar = null!;
     private Label _redOutpost = null!;
     private Label _blueOutpost = null!;
     private Label _aliveRed = null!;
@@ -104,6 +106,8 @@ public partial class BattleHud : Control
         _blueBaseBar = GetNode<BeveledBar>("%BlueBaseBar");
         _redBaseHealth = GetNode<Label>("%RedBaseHealth");
         _blueBaseHealth = GetNode<Label>("%BlueBaseHealth");
+        _redOutpostBar = GetNode<BeveledBar>("%RedOutpostBar");
+        _blueOutpostBar = GetNode<BeveledBar>("%BlueOutpostBar");
         _redOutpost = GetNode<Label>("%RedOutpost");
         _blueOutpost = GetNode<Label>("%BlueOutpost");
         _aliveRed = GetNode<Label>("%AliveRed");
@@ -368,17 +372,21 @@ public partial class BattleHud : Control
     private void OnBaseHealthUpdated(BaseHealthUpdatedEvent e)
     {
         var ratio = (float)e.BaseHealth / Math.Max(e.BaseMaxHealth, 1);
+        var outpostRatio = (float)e.OutpostHealth / TeamState.OutpostFullHealth;
+        var outpostText = $"前哨站 {e.OutpostHealth}/{TeamState.OutpostFullHealth}";
         if (e.Side == TeamSide.Red)
         {
             _redBaseBar.Ratio = ratio;
             _redBaseHealth.Text = e.BaseHealth.ToString();
-            _redOutpost.Text = $"前哨站 {e.OutpostHealth}";
+            _redOutpostBar.Ratio = outpostRatio;
+            _redOutpost.Text = outpostText;
         }
         else
         {
             _blueBaseBar.Ratio = ratio;
             _blueBaseHealth.Text = e.BaseHealth.ToString();
-            _blueOutpost.Text = $"前哨站 {e.OutpostHealth}";
+            _blueOutpostBar.Ratio = outpostRatio;
+            _blueOutpost.Text = outpostText;
         }
     }
 
@@ -688,7 +696,8 @@ public partial class BattleHud : Control
             GetNodeOrNull<Control>("RedLogo"), GetNodeOrNull<Control>("BlueLogo"),
             _redBaseHealth, GetNodeOrNull<Control>("BaseCaption"), _blueBaseHealth,
             _redBaseBar, _blueBaseBar, GetNodeOrNull<Control>("BaseRule"), GetNodeOrNull<Control>("BaseMarker"),
-            _redOutpost, _blueOutpost, GetNodeOrNull<Control>("RedRebuild"), GetNodeOrNull<Control>("BlueRebuild"),
+            _redOutpost, _blueOutpost, _redOutpostBar, _blueOutpostBar,
+            GetNodeOrNull<Control>("RedRebuild"), GetNodeOrNull<Control>("BlueRebuild"),
             GetNodeOrNull<Control>("AliveRedPlate"), _aliveRed,
             GetNodeOrNull<Control>("AliveBluePlate"), _aliveBlue,
             _demoBadge, _videoStatus,

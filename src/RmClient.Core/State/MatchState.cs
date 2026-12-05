@@ -35,11 +35,13 @@ public sealed class RobotState
 
 public sealed class TeamState
 {
+    public const int OutpostFullHealth = 1500;
+
     public TeamSide Side { get; set; } = TeamSide.Red;
     public string Title { get; set; } = "红方";
     public int BaseHealth { get; set; } = 5000;
     public int BaseMaxHealth { get; set; } = 5000;
-    public int OutpostHealth { get; set; } = 1500;
+    public int OutpostHealth { get; set; } = OutpostFullHealth;
     public int BaseStatus { get; set; }
     public int BaseControlState { get; set; }
     public int OutpostControlState { get; set; }

@@ -429,12 +429,12 @@ anchor_left = 0.5
 anchor_right = 0.5
 offset_left = -544.0
 offset_top = 82.0
-offset_right = -176.0
+offset_right = -404.0
 offset_bottom = 108.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
 theme_override_font_sizes/font_size = 17
-text = "前哨站 1500"
+text = "前哨站 1500/1500"
 vertical_alignment = 1
 
 [node name="BlueOutpost" type="Label" parent="." unique_id=90477356]
@@ -443,16 +443,51 @@ layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = 176.0
+offset_left = 404.0
 offset_top = 82.0
 offset_right = 544.0
 offset_bottom = 108.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
 theme_override_font_sizes/font_size = 17
-text = "前哨站 1500"
+text = "前哨站 1500/1500"
 horizontal_alignment = 2
 vertical_alignment = 1
+
+[node name="RedOutpostBar" type="Control" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -392.0
+offset_top = 91.0
+offset_right = -176.0
+offset_bottom = 99.0
+grow_horizontal = 2
+mouse_filter = 2
+script = ExtResource("2")
+Tint = Color(0.8, 0.4157, 0.3765, 1)
+Segment = 0.0
+Gap = 0.0
+
+[node name="BlueOutpostBar" type="Control" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = 176.0
+offset_top = 91.0
+offset_right = 392.0
+offset_bottom = 99.0
+grow_horizontal = 2
+mouse_filter = 2
+script = ExtResource("2")
+Tint = Color(0.3804, 0.6, 0.8, 1)
+Reverse = true
+Segment = 0.0
+Gap = 0.0
 
 [node name="RedRebuild" type="Label" parent="." unique_id=1271877029]
 unique_name_in_owner = true

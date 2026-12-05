@@ -56,6 +56,23 @@ public static class AppSelfTest
         Check(hud.GetNode<Label>("%Time").Text == "1:56", "HUD binds initial 116s clock");
         Check(hud.Portrait.RobotId == 3 && hud.Portrait.Side == "red", "Portrait binds initial red infantry 3");
 
+        var redOutpostBar = hud.GetNode<BeveledBar>("%RedOutpostBar");
+        var blueOutpostBar = hud.GetNode<BeveledBar>("%BlueOutpostBar");
+        var redOutpostLabel = hud.GetNode<Label>("%RedOutpost");
+        var blueOutpostLabel = hud.GetNode<Label>("%BlueOutpost");
+        var match = root.Store!.State;
+        var redOutpostHealth = match.Red.OutpostHealth;
+        var blueOutpostHealth = match.Blue.OutpostHealth;
+        Check(redOutpostBar.Ratio == 1f && blueOutpostBar.Ratio == 1f, "HUD starts with both outpost bars full");
+        root.Store.UpdateBaseHealth(TeamSide.Red, match.Red.BaseHealth, match.Red.BaseMaxHealth, 750);
+        Check(redOutpostBar.Ratio == 0.5f && blueOutpostBar.Ratio == 1f && redOutpostLabel.Text == "前哨站 750/1500",
+            "Red outpost health update fills only the red outpost bar to half");
+        root.Store.UpdateBaseHealth(TeamSide.Blue, match.Blue.BaseHealth, match.Blue.BaseMaxHealth, 0);
+        Check(blueOutpostBar.Ratio == 0f && redOutpostBar.Ratio == 0.5f && blueOutpostLabel.Text == "前哨站 0/1500",
+            "Blue outpost destruction empties only the blue outpost bar");
+        root.Store.UpdateBaseHealth(TeamSide.Red, match.Red.BaseHealth, match.Red.BaseMaxHealth, redOutpostHealth);
+        root.Store.UpdateBaseHealth(TeamSide.Blue, match.Blue.BaseHealth, match.Blue.BaseMaxHealth, blueOutpostHealth);
+
         // 2. All 11 panels mutually exclusive + initial focus check
         foreach (var id in PanelHost.PanelIds)
         {
@@ -606,6 +623,7 @@ public static class AppSelfTest
                     hud.GetNodeOrNull<Control>("BaseCaption"), hud.GetNodeOrNull<Control>("%BlueBaseHealth"),
                     hud.GetNodeOrNull<Control>("%RedBaseBar"), hud.GetNodeOrNull<Control>("%BlueBaseBar"),
                     hud.GetNodeOrNull<Control>("%RedOutpost"), hud.GetNodeOrNull<Control>("%BlueOutpost"),
+                    hud.GetNodeOrNull<Control>("%RedOutpostBar"), hud.GetNodeOrNull<Control>("%BlueOutpostBar"),
                     hud.GetNodeOrNull<Control>("AliveRedPlate"), hud.GetNodeOrNull<Control>("%AliveRed"),
                     hud.GetNodeOrNull<Control>("AliveBluePlate"), hud.GetNodeOrNull<Control>("%AliveBlue"),
                     hud.GetNodeOrNull<Control>("%DemoBadge"), hud.GetNodeOrNull<Control>("%VideoStatus"),

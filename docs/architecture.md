@@ -1,4 +1,4 @@
-# PnX RM27自定义客户端项目架构说明（26.11.26更新）
+# PnX RM27自定义客户端项目架构说明（26.12.02更新）
 
 本项目基于 **Godot 4.7.2 .NET** 与 **.NET 8** 构建，目标是替代官方选手端，并支持多客户端协同与自定义功能扩展。
 
@@ -31,11 +31,11 @@ rm-custom-client/
 ### `src/` 源码子目录说明
 
 #### 1. `src/RmClient.Core/`（领域核心层）
-- `State/`：全局状态仓库 `TerminalStore`、比赛状态结构 `MatchState`、基础领域类型 `DomainTypes` 及演示初始数据 `DemoScenario`。
+- `State/`：全局状态仓库 `TerminalStore`（拆分为 `TerminalStore.cs`、`TerminalStore.Robot.cs`、`TerminalStore.Coordination.cs`）、敌方复活无敌追踪 `RespawnInvincibilityTracker`、比赛状态结构 `MatchState`、基础领域类型 `DomainTypes` 及演示初始数据 `DemoScenario`。
 - `Events/`：事件总线 `EventBus`，以及按业务划分的五个事件子目录（`Match/`、`Robot/`、`Tactical/`、`Runtime/`、`Commands/`）。
 - `Commands/`：用户操作前置校验与状态变更入口 `TerminalCommands`。
 - `Settings/`：用户配置数据模型与值域校验逻辑 `UserSettings`。
-- `Profiles/`（预留）：各兵种特性配置与 HUD 槽位布局定义。
+- `Profiles/`：各兵种特性配置与 HUD 槽位布局定义 `VehicleProfileRegistry`。
 
 #### 2. `src/RmClient.Transport/`（传输与外设适配层）
 - `Abstractions/`：遥测数据源接口 `ITelemetrySource` 与跨线程主线程调度接口 `IMainThreadDispatcher`。
@@ -43,22 +43,33 @@ rm-custom-client/
 - `Peripherals/`：自定义外设注册、启停与输入通道转发中心 `PeripheralHub`。
 - `Mqtt/`：RM2027 MQTT 3.1.1 客户端连接（MQTTnet 5.x）、指数退避重连、QoS 1 全量订阅、有界非阻塞上行队列与分主题超时管理。
 - `Protocol/Rm2027/`：基于 `proto/` 的 RM2027 V1.0.0 Protobuf 编解码（含 `RadarInfoToClient` 双线格式）、发送前约束校验与 32 条协议消息双向映射。
-- `MultiClient/`（预留）：多客户端会话标识、消息去重与多端状态同步。
+- `MultiClient/`：多客户端会话标识、主从本地中继与控制权仲裁（`LocalRelayServer` / `ReplicaTelemetrySource` / `CommandArbiter`）及跨车协同传输（`MapClickCoordinationTransport` / `LanHubCoordinationTransport`）。
 
 #### 3. `src/RmClient.App/`（Godot 前端应用层）
 - `addons/rm_video/`：原生 UDP HEVC 图传解码与零回读渲染扩展（GDExtension）。
 - `assets/`：机器人立绘（`portraits/`）、场地地图与阵营图标（`reference/`）及全局主题资源（`theme/`）。
 - `scenes/`：主场景 `main.tscn`、战斗 HUD 场景 `hud/battle_hud.tscn` 及 11 个独立弹窗场景 `panels/*.tscn`。
-- `scripts/Bootstrap/`：组合根与快捷键管理 `AppRoot`、主线程调度实现 `GodotMainThreadDispatcher` 及无头集成自检 `AppSelfTest`。
+- `scripts/Bootstrap/`：精简组合根 `AppRoot`、CLI 启动参数解析 `StartupOptionsResolver`、运行时会话与多端宿主 `RuntimeSessionHost`、自动战术上行发布 `TacticalUplinkPublisher`、人工键鼠与外设上行桥接 `InputUplinkBridge`、全局快捷键与面板栈路由 `GlobalHotkeyRouter`、主线程调度 `GodotMainThreadDispatcher` 及无头集成自检 `AppSelfTest`。
 - `scripts/Ui/`：界面脚本，进一步细分为：
   - `Components/`：血条、准星、机器人卡片、小地图、图传画布等基础控件；
   - `Hud/`：主界面布局控制器 `BattleHud` 与扩展挂载层 `CustomUiLayer`；
   - `Panels/`：面板宿主 `PanelHost`、面板基类 `TerminalPanel` 及各功能面板脚本；
-  - `Widgets/`（预留）：按兵种动态挂载的专属 HUD 组件；
-  - `CustomProtocol/`（预留）：官方 `0x0310` / `0x0311` 自定义图形协议渲染器。
+  - `Widgets/`：兵种专属 HUD 基类 `CustomTelemetryWidgetBase` 及按兵种动态挂载的专属组件；
+  - `CustomProtocol/`：官方 `0x0310` / `0x0311` 自定义图形协议渲染器。
 - `scripts/Video/`：原生图传会话生命周期管理、状态轮询与 HEVC 参数集缓存 `VideoLink`。
-- `scripts/Settings/`：基于 Godot `ConfigFile` 的本地设置读写实现 `GodotSettingsRepository`。
+- `scripts/Settings/`：基于 `config/client_settings.json` 的本地设置读写实现 `GodotSettingsRepository`。
 - `scripts/Theme/`：UI 样式构建工具 `UiKit` 与轻量过渡控制 `UiMotion`。
+
+## 核心必跑主链路 vs 可选扩展模块
+
+| 分类 | 模块 / 数据流 | 职责说明 |
+| :--- | :--- | :--- |
+| **核心必跑主链路** | 1. 遥测下行链路 | `Rm2027MqttTelemetrySource` / `DemoTelemetrySource` → `TerminalStore` → `EventBus` → `BattleHud` / `PanelHost` |
+| **核心必跑主链路** | 2. 人工指令上行链路 | `BattleHud` / `Panels` / `InputUplinkBridge` → `TerminalCommands` → `ICommandTransport` |
+| **核心必跑主链路** | 3. 自动战术上行链路 | `AimOverlayFrameReceivedEvent` / `RespawnInvincibilityTracker` → `TacticalUplinkPublisher` → `PnxBinCodec` → `TerminalCommands` |
+| **核心必跑主链路** | 4. 图传视频链路 | UDP HEVC → `addons/rm_video` (`VideoLink`) → `VideoSurface` |
+| **可选扩展模块** | MultiClient (M3/M4) | 主从本地中继 (`LocalRelayServer` / `ReplicaTelemetrySource`) 与跨车协同 (`MapClick` / `LanHub`) |
+| **可选扩展模块** | CustomProtocol 兼容层 | 官方 `0x0310` / `0x0311` 自定义 UI 图形协议渲染器 (`CustomProtocolRenderer`) |
 
 ## 分层与依赖关系
 

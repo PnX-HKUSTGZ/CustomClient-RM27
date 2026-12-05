@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "runtime_source_commit": "136681794a862d9086ec196590fc886491d55c4d",
-  "acceptance": "Named local replay combinations meet the user accepted mean 55 fps scope. See docs/evidence/r6/current-input-check.md.",
+  "acceptance": "Named local replay combinations meet the user accepted mean 55 fps scope, covered by this repository's tools/wsl-verify and RmVideo self-tests.",
   "artifacts": {
     "windows-x86_64": {
       "runtime_commit": "136681794a862d9086ec196590fc886491d55c4d",

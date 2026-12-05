@@ -100,7 +100,11 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
             .WithRetainFlag(false)
             .Build();
 
-        await _client.PublishAsync(message, cancellationToken).ConfigureAwait(false);
+        var result = await _client.PublishAsync(message, cancellationToken).ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            throw new InvalidOperationException($"MQTT publish rejected: {result.ReasonCode} ({result.ReasonString})");
+        }
     }
 
     private Task OnApplicationMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)

@@ -34,13 +34,18 @@ public sealed class TopicFreshnessTracker
         }
     }
 
-    public void RecordReceived(string topic)
+    public bool RecordReceived(string topic, double ageSeconds = 0.0)
     {
+        var clampedAge = Math.Max(0.0, ageSeconds);
+        var isStale = Rm2027Topics.TryGetMetadata(topic, out var meta)
+            && meta.StaleTimeoutSeconds > 0
+            && clampedAge > meta.StaleTimeoutSeconds;
         lock (_gate)
         {
-            _lastReceivedAt[topic] = _clockSeconds();
-            _staleStates[topic] = false;
+            _lastReceivedAt[topic] = _clockSeconds() - clampedAge;
+            _staleStates[topic] = isStale;
         }
+        return isStale;
     }
 
     public bool IsTopicStale(string topic)

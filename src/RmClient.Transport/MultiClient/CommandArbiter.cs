@@ -141,10 +141,16 @@ public sealed class CommandArbiter
     public static string BuildDartCommandKey(int targetId, bool open, bool launchConfirm) => $"dart:{targetId}:{open}:{launchConfirm}";
 
     public CommandDispatchResult PurchaseAmmo(int amount, int caliber) =>
-        ExecuteIdempotent(BuildPurchaseAmmoKey(amount, caliber), () => _innerTransport.PurchaseAmmo(amount, caliber));
+        PurchaseAmmo(_innerTransport, amount, caliber);
+
+    private CommandDispatchResult PurchaseAmmo(ICommandTransport transport, int amount, int caliber) =>
+        ExecuteIdempotent(BuildPurchaseAmmoKey(amount, caliber), () => transport.PurchaseAmmo(amount, caliber));
 
     public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind) =>
-        ExecuteIdempotent(BuildRemoteExchangeKey(kind), () => _innerTransport.RemoteExchange(kind));
+        RemoteExchange(_innerTransport, kind);
+
+    private CommandDispatchResult RemoteExchange(ICommandTransport transport, RemoteExchangeKind kind) =>
+        ExecuteIdempotent(BuildRemoteExchangeKey(kind), () => transport.RemoteExchange(kind));
 
     public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) =>
         _innerTransport.SubmitMapMarker(position, kind, receiverId, activeTeam);
@@ -162,7 +168,10 @@ public sealed class CommandArbiter
         _innerTransport.TriggerRune();
 
     public CommandDispatchResult RequestRespawn(bool paid) =>
-        ExecuteIdempotent(BuildRespawnKey(paid), () => _innerTransport.RequestRespawn(paid));
+        RequestRespawn(_innerTransport, paid);
+
+    private CommandDispatchResult RequestRespawn(ICommandTransport transport, bool paid) =>
+        ExecuteIdempotent(BuildRespawnKey(paid), () => transport.RequestRespawn(paid));
 
     public CommandDispatchResult SendAssembly(int operation, int difficulty) =>
         _innerTransport.SendAssembly(operation, difficulty);
@@ -174,7 +183,10 @@ public sealed class CommandArbiter
         _innerTransport.SendSentryControl(commandId);
 
     public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) =>
-        ExecuteIdempotent(BuildDartCommandKey(targetId, open, launchConfirm), () => _innerTransport.SendDartCommand(targetId, open, launchConfirm));
+        SendDartCommand(_innerTransport, targetId, open, launchConfirm);
+
+    private CommandDispatchResult SendDartCommand(ICommandTransport transport, int targetId, bool open, bool launchConfirm) =>
+        ExecuteIdempotent(BuildDartCommandKey(targetId, open, launchConfirm), () => transport.SendDartCommand(targetId, open, launchConfirm));
 
     public CommandDispatchResult SendKeyboardMouse(
         string senderInstanceId,
@@ -203,7 +215,23 @@ public sealed class CommandArbiter
         return _innerTransport.SendCustomControl(data);
     }
 
-    public CommandDispatchResult DispatchEnvelope(CommandEnvelope envelope)
+    public CommandDispatchResult DispatchEnvelope(CommandEnvelope envelope) =>
+        DispatchEnvelope(envelope, _innerTransport);
+
+    internal CommandDispatchResult DispatchEnvelope(
+        CommandEnvelope envelope, long deadlineTickMs, out RelayCommandPublication? publication)
+    {
+        if (_innerTransport is IRelayCommandPublisher publisher)
+        {
+            publication = new RelayCommandPublication(envelope.CorrelationId, deadlineTickMs);
+            return DispatchEnvelope(envelope, publisher.CreateCommandTransport(publication));
+        }
+
+        publication = null;
+        return DispatchEnvelope(envelope);
+    }
+
+    private CommandDispatchResult DispatchEnvelope(CommandEnvelope envelope, ICommandTransport transport)
     {
         ArgumentNullException.ThrowIfNull(envelope);
 
@@ -211,12 +239,12 @@ public sealed class CommandArbiter
         {
             case RelayCommandKind.PurchaseAmmo:
                 return RelayProtocol.TryDecodePurchaseAmmoPayload(envelope.Payload, out var amount, out var caliber)
-                    ? PurchaseAmmo(amount, caliber)
+                    ? PurchaseAmmo(transport, amount, caliber)
                     : new CommandDispatchResult(false, "无效的补弹指令载荷");
 
             case RelayCommandKind.RemoteExchange:
                 return RelayProtocol.TryDecodeRemoteExchangePayload(envelope.Payload, out var exchangeKind)
-                    ? RemoteExchange(exchangeKind)
+                    ? RemoteExchange(transport, exchangeKind)
                     : new CommandDispatchResult(false, "无效的远程兑换载荷");
 
             case RelayCommandKind.SubmitMapMarker:
@@ -228,35 +256,35 @@ public sealed class CommandArbiter
                         out var side,
                         out var enemyId,
                         out var ascii)
-                    ? SubmitMapMarker(pos, markerKind, receiverId, side, enemyId, ascii)
+                    ? transport.SubmitMapMarker(pos, markerKind, receiverId, side, enemyId, ascii)
                     : new CommandDispatchResult(false, "无效的地图标点载荷");
 
             case RelayCommandKind.TriggerRune:
-                return TriggerRune();
+                return transport.TriggerRune();
 
             case RelayCommandKind.RequestRespawn:
                 return RelayProtocol.TryDecodeRespawnPayload(envelope.Payload, out var paid)
-                    ? RequestRespawn(paid)
+                    ? RequestRespawn(transport, paid)
                     : new CommandDispatchResult(false, "无效的复活指令载荷");
 
             case RelayCommandKind.SendAssembly:
                 return RelayProtocol.TryDecodeAssemblyPayload(envelope.Payload, out var op, out var diff)
-                    ? SendAssembly(op, diff)
+                    ? transport.SendAssembly(op, diff)
                     : new CommandDispatchResult(false, "无效的装配指令载荷");
 
             case RelayCommandKind.SendPerformanceSelection:
                 return RelayProtocol.TryDecodePerformanceSelectionPayload(envelope.Payload, out var shooter, out var chassis, out var sentryCtrl)
-                    ? SendPerformanceSelection(shooter, chassis, sentryCtrl)
+                    ? transport.SendPerformanceSelection(shooter, chassis, sentryCtrl)
                     : new CommandDispatchResult(false, "无效的性能体系载荷");
 
             case RelayCommandKind.SendSentryControl:
                 return RelayProtocol.TryDecodeSentryControlPayload(envelope.Payload, out var cmdId)
-                    ? SendSentryControl(cmdId)
+                    ? transport.SendSentryControl(cmdId)
                     : new CommandDispatchResult(false, "无效的哨兵指令载荷");
 
             case RelayCommandKind.SendDartCommand:
                 return RelayProtocol.TryDecodeDartCommandPayload(envelope.Payload, out var targetId, out var open, out var launchConfirm)
-                    ? SendDartCommand(targetId, open, launchConfirm)
+                    ? SendDartCommand(transport, targetId, open, launchConfirm)
                     : new CommandDispatchResult(false, "无效的飞镖指令载荷");
 
             case RelayCommandKind.SendKeyboardMouse:

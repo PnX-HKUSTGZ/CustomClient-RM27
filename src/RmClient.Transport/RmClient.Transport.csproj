@@ -19,5 +19,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RmClient.Core\RmClient.Core.csproj" />
+    <InternalsVisibleTo Include="RmClient.Transport.Tests" />
   </ItemGroup>
 </Project>

@@ -408,17 +408,6 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
                     return;
                 }
                 _store.ApplyTacticalMacro(signal);
-                if (signal.Kind == TacticalMacroKind.FocusTarget && signal.EnemyId > 0)
-                {
-                    var isSpin = signal.Note.Contains("陀螺", StringComparison.Ordinal);
-                    _store.SetTeamFocus(new TeamFocusTarget(
-                        signal.EnemyId,
-                        signal.Position,
-                        signal.SenderRobotId,
-                        signal.LogicalClock,
-                        signal.ExpiresAtUnixSeconds,
-                        isSpin));
-                }
                 _store.Bus.Publish(new TacticalMacroReceivedEvent(signal));
             }
             PostToMainThread(Apply);

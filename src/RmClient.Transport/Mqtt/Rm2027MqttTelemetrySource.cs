@@ -5,8 +5,10 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using RmClient.Core.Commands;
+using RmClient.Core.Events.Commands;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
+using RmClient.Transport.MultiClient;
 using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.Transport.Mqtt;
@@ -16,18 +18,19 @@ namespace RmClient.Transport.Mqtt;
 /// Runs a single connection loop with exponential backoff, QoS 1 re-subscription, non-blocking uplink queue,
 /// per-topic stale tracking, and main-thread event dispatching via IMainThreadDispatcher.
 /// </summary>
-public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransport, IDisposable
+public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransport, IRelayCommandPublisher, IDisposable
 {
     private const int PriorityQueueCapacity = 64;
     private const int StreamQueueCapacity = 16;
     private const double FreshnessCheckIntervalSeconds = 0.5;
-    private const double DecodeErrorLogCooldownSeconds = 5.0;
+    private const double TopicErrorLogCooldownSeconds = 5.0;
     private const int StopDisconnectTimeoutMs = 1500;
 
     private readonly TerminalStore _store;
     private readonly IMainThreadDispatcher _dispatcher;
     private readonly MqttTransportOptions _options;
     private readonly IMqttClientAdapter _client;
+    private readonly UplinkCommands _commands;
     private readonly TopicFreshnessTracker _freshness;
     private readonly Func<double> _clockSeconds;
 
@@ -35,13 +38,17 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
     private readonly Dictionary<string, double> _lastPublishAt = new(StringComparer.Ordinal);
     private readonly object _rateGate = new();
     private readonly Dictionary<string, double> _lastDecodeErrorLogAt = new(StringComparer.Ordinal);
-    private readonly object _decodeLogGate = new();
+    private readonly Dictionary<string, double> _lastStreamPublishErrorLogAt = new(StringComparer.Ordinal);
+    private readonly object _diagnosticLogGate = new();
+
+    private readonly record struct OutboundItem(
+        string Topic, byte[] Payload, bool IsDiscrete, string Label, RelayCommandPublication? Publication);
 
     private CancellationTokenSource? _cts;
     private Task? _connectTask;
     private Task? _publishTask;
-    private Channel<(string Topic, byte[] Payload)>? _priorityOutboundChannel;
-    private Channel<(string Topic, byte[] Payload)>? _streamOutboundChannel;
+    private Channel<OutboundItem>? _priorityOutboundChannel;
+    private Channel<OutboundItem>? _streamOutboundChannel;
     private SemaphoreSlim? _outboundSignal;
     private TaskCompletionSource<bool>? _disconnectSignal;
 
@@ -54,6 +61,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
     private long _messagesSent;
     private long _decodeErrors;
     private long _publishErrors;
+    private long _streamDropped;
 
     public event Action<string, byte[]>? RawFrameObserved;
 
@@ -66,6 +74,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
     public long MessagesSent => Interlocked.Read(ref _messagesSent);
     public long DecodeErrors => Interlocked.Read(ref _decodeErrors);
     public long PublishErrors => Interlocked.Read(ref _publishErrors);
+    public long StreamDropped => Interlocked.Read(ref _streamDropped);
 
     public Rm2027MqttTelemetrySource(
         TerminalStore store,
@@ -80,6 +89,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         _clockSeconds = clockSeconds ?? (() => Environment.TickCount64 / 1000.0);
         _freshness = new TopicFreshnessTracker(_clockSeconds);
         _client = clientAdapter ?? new MqttNetClientAdapter();
+        _commands = new UplinkCommands((message, label) => EnqueueUplink(message, label, null));
         _client.MessageReceived += OnMessageReceived;
         _client.Disconnected += OnClientDisconnected;
     }
@@ -98,18 +108,20 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             sessionId = Interlocked.Increment(ref _sessionId);
             _freshnessAccumulator = 0.0;
             _cts = new CancellationTokenSource();
-            _priorityOutboundChannel = Channel.CreateBounded<(string Topic, byte[] Payload)>(new BoundedChannelOptions(PriorityQueueCapacity)
+            _priorityOutboundChannel = Channel.CreateBounded<OutboundItem>(new BoundedChannelOptions(PriorityQueueCapacity)
             {
                 SingleReader = true,
                 SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest,
+                FullMode = BoundedChannelFullMode.Wait,
             });
-            _streamOutboundChannel = Channel.CreateBounded<(string Topic, byte[] Payload)>(new BoundedChannelOptions(StreamQueueCapacity)
-            {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest,
-            });
+            _streamOutboundChannel = Channel.CreateBounded<OutboundItem>(
+                new BoundedChannelOptions(StreamQueueCapacity)
+                {
+                    SingleReader = true,
+                    SingleWriter = false,
+                    FullMode = BoundedChannelFullMode.DropOldest,
+                },
+                itemDropped: _ => Interlocked.Increment(ref _streamDropped));
             var outboundSignal = new SemaphoreSlim(0);
             _outboundSignal = outboundSignal;
 
@@ -129,8 +141,8 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         CancellationTokenSource? cts;
         Task? connectTask;
         Task? publishTask;
-        Channel<(string Topic, byte[] Payload)>? priorityChannel;
-        Channel<(string Topic, byte[] Payload)>? streamChannel;
+        Channel<OutboundItem>? priorityChannel;
+        Channel<OutboundItem>? streamChannel;
         SemaphoreSlim? outboundSignal;
         TaskCompletionSource<bool>? signal;
         long stopSessionId;
@@ -166,9 +178,10 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         {
             _lastPublishAt.Clear();
         }
-        lock (_decodeLogGate)
+        lock (_diagnosticLogGate)
         {
             _lastDecodeErrorLogAt.Clear();
+            _lastStreamPublishErrorLogAt.Clear();
         }
 
         signal?.TrySetResult(true);
@@ -243,121 +256,160 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         }
     }
 
-    public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
-    {
-        if (!Rm2027UplinkBuilder.TryBuildPurchaseAmmo(amount, caliber, out var cmd, out var error))
-        {
-            return new CommandDispatchResult(false, error);
-        }
-        return EnqueueUplink(cmd, $"已发送 {caliber} mm 补弹请求 (+{amount})");
-    }
-
-    public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind)
-    {
-        if (!Rm2027UplinkBuilder.TryBuildRemoteExchange(kind, out var cmd, out var error))
-        {
-            return new CommandDispatchResult(false, error);
-        }
-        var label = kind == RemoteExchangeKind.Ammo ? "远程补弹" : "远程回血";
-        return EnqueueUplink(cmd, $"已发送{label}请求");
-    }
-
+    public CommandDispatchResult PurchaseAmmo(int amount, int caliber) => _commands.PurchaseAmmo(amount, caliber);
+    public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind) => _commands.RemoteExchange(kind);
     public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) =>
-        SubmitMapMarker(position, kind, receiverId, activeTeam, 0, 0);
+        _commands.SubmitMapMarker(position, kind, receiverId, activeTeam);
 
     public CommandDispatchResult SubmitMapMarker(
-        NormalizedPoint position,
-        MapMarkerKind kind,
-        int receiverId,
-        TeamSide activeTeam,
-        int enemyId,
-        int ascii)
-    {
-        if (!Rm2027UplinkBuilder.TryBuildMapClick(position, kind, receiverId, activeTeam, enemyId, ascii, out var cmd, out var error))
-        {
-            return new CommandDispatchResult(false, error);
-        }
-        var receiverLabel = receiverId == TerminalCommands.TeamReceiver ? "全队" : $"{receiverId} 号";
-        return EnqueueUplink(cmd, $"已发送地图标点 ({kind.ToCode()} -> {receiverLabel})");
-    }
+        NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam, int enemyId, int ascii) =>
+        _commands.SubmitMapMarker(position, kind, receiverId, activeTeam, enemyId, ascii);
 
-    public CommandDispatchResult TriggerRune()
-    {
-        return EnqueueUplink(Rm2027UplinkBuilder.BuildRuneActivate(), "已发送能量机关激活指令");
-    }
+    public CommandDispatchResult TriggerRune() => _commands.TriggerRune();
+    public CommandDispatchResult RequestRespawn(bool paid) => _commands.RequestRespawn(paid);
+    public CommandDispatchResult SendAssembly(int operation, int difficulty) => _commands.SendAssembly(operation, difficulty);
+    public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) =>
+        _commands.SendPerformanceSelection(shooter, chassis, sentryControl);
 
-    public CommandDispatchResult RequestRespawn(bool paid)
-    {
-        return EnqueueUplink(Rm2027UplinkBuilder.BuildRespawn(paid), paid ? "已发送买活请求" : "已发送确认复活请求");
-    }
-
-    public CommandDispatchResult SendAssembly(int operation, int difficulty)
-    {
-        if (!Rm2027UplinkBuilder.TryBuildAssembly(operation, difficulty, out var cmd, out var error))
-        {
-            return new CommandDispatchResult(false, error);
-        }
-        return EnqueueUplink(cmd, $"已发送装配指令 (op={operation}, diff={difficulty})");
-    }
-
-    public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl)
-    {
-        if (!Rm2027UplinkBuilder.TryBuildPerformanceSelection(shooter, chassis, sentryControl, out var cmd, out var error))
-        {
-            return new CommandDispatchResult(false, error);
-        }
-        return EnqueueUplink(cmd, "已发送性能体系选择指令");
-    }
-
-    public CommandDispatchResult SendSentryControl(int commandId)
-    {
-        if (!Rm2027UplinkBuilder.TryBuildSentryControl(commandId, out var cmd, out var error))
-        {
-            return new CommandDispatchResult(false, error);
-        }
-        return EnqueueUplink(cmd, $"已发送哨兵控制指令 #{commandId}");
-    }
-
-    public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm)
-    {
-        var cmd = Rm2027UplinkBuilder.BuildDartCommand(targetId, open, launchConfirm);
-        return EnqueueUplink(cmd, $"已发送飞镖指令 (target={targetId}, open={open}, launch={launchConfirm})");
-    }
+    public CommandDispatchResult SendSentryControl(int commandId) => _commands.SendSentryControl(commandId);
+    public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) =>
+        _commands.SendDartCommand(targetId, open, launchConfirm);
 
     public CommandDispatchResult SendKeyboardMouse(
-        int mouseX,
-        int mouseY,
-        int mouseZ,
-        bool leftDown,
-        bool rightDown,
-        uint keyboardValue,
-        bool midDown)
+        int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) =>
+        _commands.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
+
+    public CommandDispatchResult SendCustomControl(byte[] data) => _commands.SendCustomControl(data);
+
+    ICommandTransport IRelayCommandPublisher.CreateCommandTransport(RelayCommandPublication publication) =>
+        new UplinkCommands((message, label) => EnqueueUplink(message, label, publication));
+
+    private sealed class UplinkCommands(Func<IMessage, string, CommandDispatchResult> enqueue) : ICommandTransport
     {
-        if (!Rm2027UplinkBuilder.TryBuildKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown, out var cmd, out var error))
+        public bool IsLive => true;
+
+        public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
         {
-            return new CommandDispatchResult(false, error);
+            if (!Rm2027UplinkBuilder.TryBuildPurchaseAmmo(amount, caliber, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            return enqueue(cmd, $"已发送 {caliber} mm 补弹请求 (+{amount})");
         }
-        return EnqueueUplink(cmd, "已发送键鼠控制");
+
+        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildRemoteExchange(kind, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            var label = kind == RemoteExchangeKind.Ammo ? "远程补弹" : "远程回血";
+            return enqueue(cmd, $"已发送{label}请求");
+        }
+
+        public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) =>
+            SubmitMapMarker(position, kind, receiverId, activeTeam, 0, 0);
+
+        public CommandDispatchResult SubmitMapMarker(
+            NormalizedPoint position,
+            MapMarkerKind kind,
+            int receiverId,
+            TeamSide activeTeam,
+            int enemyId,
+            int ascii)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildMapClick(position, kind, receiverId, activeTeam, enemyId, ascii, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            var receiverLabel = receiverId == TerminalCommands.TeamReceiver ? "全队" : $"{receiverId} 号";
+            return enqueue(cmd, $"已发送地图标点 ({kind.ToCode()} -> {receiverLabel})");
+        }
+
+        public CommandDispatchResult TriggerRune()
+        {
+            return enqueue(Rm2027UplinkBuilder.BuildRuneActivate(), "已发送能量机关激活指令");
+        }
+
+        public CommandDispatchResult RequestRespawn(bool paid)
+        {
+            return enqueue(Rm2027UplinkBuilder.BuildRespawn(paid), paid ? "已发送买活请求" : "已发送确认复活请求");
+        }
+
+        public CommandDispatchResult SendAssembly(int operation, int difficulty)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildAssembly(operation, difficulty, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            return enqueue(cmd, $"已发送装配指令 (op={operation}, diff={difficulty})");
+        }
+
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildPerformanceSelection(shooter, chassis, sentryControl, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            return enqueue(cmd, "已发送性能体系选择指令");
+        }
+
+        public CommandDispatchResult SendSentryControl(int commandId)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildSentryControl(commandId, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            return enqueue(cmd, $"已发送哨兵控制指令 #{commandId}");
+        }
+
+        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm)
+        {
+            var cmd = Rm2027UplinkBuilder.BuildDartCommand(targetId, open, launchConfirm);
+            return enqueue(cmd, $"已发送飞镖指令 (target={targetId}, open={open}, launch={launchConfirm})");
+        }
+
+        public CommandDispatchResult SendKeyboardMouse(
+            int mouseX,
+            int mouseY,
+            int mouseZ,
+            bool leftDown,
+            bool rightDown,
+            uint keyboardValue,
+            bool midDown)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            return enqueue(cmd, "已发送键鼠控制");
+        }
+
+        public CommandDispatchResult SendCustomControl(byte[] data)
+        {
+            if (!Rm2027UplinkBuilder.TryBuildCustomControl(data, out var cmd, out var error))
+            {
+                return new CommandDispatchResult(false, error);
+            }
+            return enqueue(cmd, $"已发送自定义控制 ({data.Length} B)");
+        }
     }
 
-    public CommandDispatchResult SendCustomControl(byte[] data)
+    private CommandDispatchResult EnqueueUplink(
+        IMessage message, string acceptedMessage, RelayCommandPublication? publication)
     {
-        if (!Rm2027UplinkBuilder.TryBuildCustomControl(data, out var cmd, out var error))
+        if (publication?.IsExpired == true)
         {
-            return new CommandDispatchResult(false, error);
+            return new CommandDispatchResult(false, "指令已过期，未进入 MQTT 队列");
         }
-        return EnqueueUplink(cmd, $"已发送自定义控制 ({data.Length} B)");
-    }
 
-    private CommandDispatchResult EnqueueUplink(IMessage message, string acceptedMessage)
-    {
         if (!Rm2027Codec.TryEncodeUplink(message, out var topic, out var payload, out var error))
         {
             return new CommandDispatchResult(false, error);
         }
 
         var isStream = topic == Rm2027Topics.KeyboardMouseControl || topic == Rm2027Topics.CustomControl;
-        Channel<(string Topic, byte[] Payload)>? targetChannel;
+        Channel<OutboundItem>? targetChannel;
         SemaphoreSlim? signal;
         lock (_lifecycleGate)
         {
@@ -379,9 +431,12 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             return new CommandDispatchResult(false, $"{topic} 发送频率超过协议上限");
         }
 
-        if (!targetChannel.Writer.TryWrite((topic, payload)))
+        var item = new OutboundItem(topic, payload, !isStream, acceptedMessage, publication);
+        if (!targetChannel.Writer.TryWrite(item))
         {
-            return new CommandDispatchResult(false, "MQTT 发送队列不可用");
+            return new CommandDispatchResult(
+                false,
+                isStream ? "MQTT 发送队列不可用" : "MQTT 离散指令队列已满，未提交");
         }
 
         try
@@ -393,7 +448,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             return new CommandDispatchResult(false, "MQTT 发送队列已关闭");
         }
 
-        return new CommandDispatchResult(true, acceptedMessage);
+        return new CommandDispatchResult(true, isStream ? acceptedMessage : $"已排队：{acceptedMessage}");
     }
 
     private bool TryAcquireRateLimitSlot(string topic)
@@ -525,8 +580,8 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
 
     private async Task RunPublishLoopAsync(
         long sessionId,
-        ChannelReader<(string Topic, byte[] Payload)> priorityReader,
-        ChannelReader<(string Topic, byte[] Payload)> streamReader,
+        ChannelReader<OutboundItem> priorityReader,
+        ChannelReader<OutboundItem> streamReader,
         SemaphoreSlim signal,
         CancellationToken token)
     {
@@ -554,17 +609,30 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
                 await signal.WaitAsync(token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             // Normal cancellation on Stop().
         }
+        finally
+        {
+            while (priorityReader.TryRead(out var item))
+            {
+                item.Publication?.Complete(false, "MQTT 已停止，排队指令未发布");
+            }
+        }
     }
 
-    private async Task PublishOneAsync(long sessionId, (string Topic, byte[] Payload) item, CancellationToken token)
+    private async Task PublishOneAsync(long sessionId, OutboundItem item, CancellationToken token)
     {
-        if (!_isConnected || !_client.IsConnected)
+        if (!_isConnected || !_client.IsConnected || token.IsCancellationRequested)
         {
-            Interlocked.Increment(ref _publishErrors);
+            ReportPublishFailure(sessionId, item, "MQTT 已断开，排队指令未发布");
+            return;
+        }
+
+        if (item.Publication?.IsExpired == true)
+        {
+            ReportPublishFailure(sessionId, item, "指令已过期，未发布");
             return;
         }
 
@@ -572,18 +640,45 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         {
             await _client.PublishAsync(item.Topic, item.Payload, token).ConfigureAwait(false);
             Interlocked.Increment(ref _messagesSent);
+            item.Publication?.Complete(true, item.Label);
+            if (item.IsDiscrete)
+            {
+                PostIfSessionActive(sessionId, () =>
+                    _store.Bus.Publish(new CommandFeedbackEvent($"实时已发布：{PublishLabel(item)}", true)));
+            }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            item.Publication?.Complete(false, "MQTT 发布因会话关闭而中断，结果未知");
             throw;
         }
         catch (Exception ex)
         {
-            Interlocked.Increment(ref _publishErrors);
-            PostIfSessionActive(sessionId, () =>
-                _store.AppendSystemEvent($"MQTT 发送失败 ({item.Topic})：{ex.Message}"));
+            ReportPublishFailure(sessionId, item, $"MQTT 发送失败，结果未知：{ex.Message}");
         }
     }
+
+    private void ReportPublishFailure(long sessionId, OutboundItem item, string reason)
+    {
+        Interlocked.Increment(ref _publishErrors);
+        item.Publication?.Complete(false, reason);
+        if (!item.IsDiscrete && !ShouldLogTopicError(_lastStreamPublishErrorLogAt, item.Topic))
+        {
+            return;
+        }
+        PostIfSessionActive(sessionId, () =>
+        {
+            var text = $"{reason} ({item.Topic} · {PublishLabel(item)})";
+            _store.AppendSystemEvent(text);
+            if (item.IsDiscrete)
+            {
+                _store.Bus.Publish(new CommandFeedbackEvent(text, false));
+            }
+        });
+    }
+
+    private static string PublishLabel(OutboundItem item) =>
+        item.Publication is { } publication ? $"{item.Label} · #{publication.CorrelationId}" : item.Label;
 
     private void OnMessageReceived(string topic, byte[] payload)
     {
@@ -598,7 +693,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             || decoded is null)
         {
             Interlocked.Increment(ref _decodeErrors);
-            if (ShouldLogDecodeError(topic))
+            if (ShouldLogTopicError(_lastDecodeErrorLogAt, topic))
             {
                 PostIfSessionActive(sessionId, () => _store.AppendSystemEvent($"MQTT 解码失败：{error}"));
             }
@@ -666,17 +761,17 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         });
     }
 
-    private bool ShouldLogDecodeError(string topic)
+    private bool ShouldLogTopicError(Dictionary<string, double> lastLogAt, string topic)
     {
         var now = _clockSeconds();
-        lock (_decodeLogGate)
+        lock (_diagnosticLogGate)
         {
-            if (_lastDecodeErrorLogAt.TryGetValue(topic, out var last)
-                && (now - last) < DecodeErrorLogCooldownSeconds)
+            if (lastLogAt.TryGetValue(topic, out var last)
+                && (now - last) < TopicErrorLogCooldownSeconds)
             {
                 return false;
             }
-            _lastDecodeErrorLogAt[topic] = now;
+            lastLogAt[topic] = now;
             return true;
         }
     }

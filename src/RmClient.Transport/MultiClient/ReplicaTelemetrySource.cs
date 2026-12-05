@@ -1,13 +1,14 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
+using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using RmClient.Core.Commands;
+using RmClient.Core.Events.Commands;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
+using RmClient.Transport.Mqtt;
 using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.Transport.MultiClient;
@@ -21,8 +22,11 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 {
     private const int InitialReconnectDelayMs = 200;
     private const int MaxReconnectDelayMs = 2000;
-    private const int OutboundQueueCapacity = 128;
+    private const int ControlQueueCapacity = 64;
+    private const int StreamQueueCapacity = 128;
     private const int PingIntervalMs = 2000;
+    private const int MaxPendingCommands = 256;
+    private const int LateResponseRetentionMs = 10_000;
 
     private readonly TerminalStore _store;
     private readonly IMainThreadDispatcher _dispatcher;
@@ -33,22 +37,84 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
     private readonly int _commandTimeoutMs;
     private readonly Action<string, bool>? _onLeaseChanged;
 
+    internal sealed class PendingCommand(string label, int timeoutMs, Action? onAccepted)
+    {
+        private const int Queued = 0;
+        private const int Sending = 1;
+        private const int Cancelled = 2;
+
+        private readonly long _sendDeadlineMs =
+            Environment.TickCount64 + Math.Min(timeoutMs, RelayProtocol.DiscreteCommandLifetimeMs);
+        private readonly long _responseDeadlineMs = Environment.TickCount64 + timeoutMs;
+        private int _state = Queued;
+        public volatile bool HasResponse;
+        public volatile bool ResponseTimedOut;
+        public bool QueuedByPrimary { get; set; }
+
+        public string Label { get; } = label;
+        public Action? OnAccepted { get; } = onAccepted;
+        public CancellationTokenSource TimeoutCts { get; } = new();
+        public bool IsLate => ResponseTimedOut || Environment.TickCount64 >= _responseDeadlineMs;
+
+        public bool TryBeginSend() =>
+            Environment.TickCount64 < _sendDeadlineMs
+            && Interlocked.CompareExchange(ref _state, Sending, Queued) == Queued;
+
+        public bool CancelBeforeSend() =>
+            Interlocked.CompareExchange(ref _state, Cancelled, Queued) != Sending;
+    }
+
+    private sealed class RelayConnection(long sessionId, Func<double>? clockSeconds)
+    {
+        public long SessionId { get; } = sessionId;
+        public TopicFreshnessTracker Freshness { get; } = new(clockSeconds);
+        public double FreshnessAccumulator { get; set; }
+        private readonly SemaphoreSlim _pendingSlots = new(MaxPendingCommands, MaxPendingCommands);
+        public RelayOutboundQueue Outbound { get; } = new(ControlQueueCapacity, StreamQueueCapacity);
+        public ConcurrentDictionary<string, PendingCommand> PendingCommands { get; } = new(StringComparer.Ordinal);
+
+        public bool TryTrackCommand(string id, PendingCommand command)
+        {
+            if (!_pendingSlots.Wait(0))
+            {
+                return false;
+            }
+            if (PendingCommands.TryAdd(id, command))
+            {
+                return true;
+            }
+
+            _pendingSlots.Release();
+            return false;
+        }
+
+        public PendingCommand? TakeCommand(string id)
+        {
+            if (!PendingCommands.TryRemove(id, out var command))
+            {
+                return null;
+            }
+
+            _pendingSlots.Release();
+            return command;
+        }
+    }
+
     private readonly object _lifecycleGate = new();
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<CommandDispatchResult>> _pendingCommands = new(StringComparer.Ordinal);
+    private readonly Func<double>? _clockSeconds;
 
     private CancellationTokenSource? _cts;
     private Task? _connectionTask;
-    private Channel<byte[]>? _outboundChannel;
+    private volatile RelayConnection? _connection;
     private long _sessionId;
     private long _framesReceived;
-    private volatile bool _isConnected;
     private volatile bool _disposed;
     private volatile string _customControlOwnerId = string.Empty;
 
     public bool IsRunning { get; private set; }
     public bool IsPaused { get; private set; }
     public bool IsLive => true;
-    public bool IsConnected => _isConnected;
+    public bool IsConnected => _connection is not null;
     public long FramesReceived => Interlocked.Read(ref _framesReceived);
     public string CustomControlOwnerId => _customControlOwnerId;
     public bool IsLocalCustomControlOwner => string.Equals(_customControlOwnerId, _identity.InstanceId, StringComparison.Ordinal);
@@ -61,7 +127,8 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         int relayPort = 13333,
         RadarWireFormat radarWireFormat = RadarWireFormat.NestedMessage,
         int commandTimeoutMs = 800,
-        Action<string, bool>? onLeaseChanged = null)
+        Action<string, bool>? onLeaseChanged = null,
+        Func<double>? clockSeconds = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
@@ -71,6 +138,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         _radarWireFormat = radarWireFormat;
         _commandTimeoutMs = Math.Max(100, commandTimeoutMs);
         _onLeaseChanged = onLeaseChanged;
+        _clockSeconds = clockSeconds;
     }
 
     public void Start()
@@ -86,25 +154,18 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             IsRunning = true;
             sessionId = Interlocked.Increment(ref _sessionId);
             _cts = new CancellationTokenSource();
-            _outboundChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(OutboundQueueCapacity)
-            {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest,
-            });
             var token = _cts.Token;
             _connectionTask = Task.Run(() => RunConnectionLoopAsync(sessionId, token), CancellationToken.None);
         }
 
-        PostIfSessionActive(sessionId, () =>
-            _store.SetConnectionStatus("代理 · 重连中", false));
+        PostLinkStatus(sessionId, null, "代理 · 重连中");
     }
 
     public void Stop()
     {
         CancellationTokenSource? cts;
         Task? connectionTask;
-        Channel<byte[]>? outboundChannel;
+        RelayConnection? connection;
         long stopSessionId;
 
         lock (_lifecycleGate)
@@ -115,17 +176,16 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             }
 
             IsRunning = false;
-            _isConnected = false;
             stopSessionId = Interlocked.Increment(ref _sessionId);
             cts = _cts;
             connectionTask = _connectionTask;
-            outboundChannel = _outboundChannel;
+            connection = _connection;
             _cts = null;
             _connectionTask = null;
-            _outboundChannel = null;
+            _connection = null;
+            _customControlOwnerId = string.Empty;
         }
 
-        outboundChannel?.Writer.TryComplete();
         try
         {
             cts?.Cancel();
@@ -134,7 +194,11 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         {
         }
 
-        FailPendingCommands("代理连接已关闭");
+        if (connection is not null)
+        {
+            connection.Outbound.Complete();
+            FailPendingCommands(connection, stopSessionId, "代理连接已关闭");
+        }
 
         try
         {
@@ -145,8 +209,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         }
 
         cts?.Dispose();
-        PostIfSessionActive(stopSessionId, () =>
-            _store.SetConnectionStatus("代理 · 已断开", false));
+        PostLinkStatus(stopSessionId, null, "代理 · 已断开");
     }
 
     public void SetPaused(bool paused)
@@ -156,24 +219,48 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 
     public void Tick(double deltaSeconds)
     {
+        var connection = _connection;
+        if (connection is null || IsPaused || deltaSeconds <= 0)
+        {
+            return;
+        }
+
+        connection.FreshnessAccumulator += deltaSeconds;
+        if (connection.FreshnessAccumulator < 0.5)
+        {
+            return;
+        }
+
+        connection.FreshnessAccumulator = 0.0;
+        var changes = connection.Freshness.Evaluate();
+        if (changes.Count > 0)
+        {
+            PostIfLinkCurrent(connection.SessionId, connection, () =>
+            {
+                foreach (var change in changes)
+                {
+                    _store.SetTopicStaleness(change.Topic, connection.Freshness.IsTopicStale(change.Topic));
+                }
+            });
+        }
     }
 
     public Task<bool> RequestCustomControlLeaseAsync(bool acquire, CancellationToken ct = default)
     {
-        if (!_isConnected || !IsRunning || _disposed)
+        if (!IsConnected || !IsRunning || _disposed)
         {
             return Task.FromResult(false);
         }
 
-        var channel = _outboundChannel;
-        if (channel is null)
+        var connection = _connection;
+        if (connection is null)
         {
             return Task.FromResult(false);
         }
 
         var payload = RelayProtocol.EncodeLeaseRequest(_identity.InstanceId, acquire);
         var frameBytes = RelayProtocol.BuildFrameBytes(RelayMessageType.LeaseRequest, payload);
-        return Task.FromResult(channel.Writer.TryWrite(frameBytes));
+        return Task.FromResult(connection.Outbound.TryWriteControl(frameBytes));
     }
 
     public CommandDispatchResult PurchaseAmmo(int amount, int caliber) =>
@@ -202,6 +289,20 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             RelayCommandKind.SubmitMapMarker,
             string.Empty,
             RelayProtocol.EncodeMapMarkerPayload(position, kind, receiverId, activeTeam, enemyId, ascii));
+
+    public CommandDispatchResult SubmitMapMarker(
+        NormalizedPoint position,
+        MapMarkerKind kind,
+        int receiverId,
+        TeamSide activeTeam,
+        int enemyId,
+        int ascii,
+        Action onAccepted) =>
+        SendDiscreteCommand(
+            RelayCommandKind.SubmitMapMarker,
+            string.Empty,
+            RelayProtocol.EncodeMapMarkerPayload(position, kind, receiverId, activeTeam, enemyId, ascii),
+            onAccepted);
 
     public CommandDispatchResult TriggerRune() =>
         SendDiscreteCommand(
@@ -263,7 +364,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 
     private CommandDispatchResult SendStreamCommand(RelayCommandKind kind, byte[] payload, string acceptedMessage)
     {
-        if (!_isConnected || !IsRunning || _disposed)
+        if (!IsConnected || !IsRunning || _disposed)
         {
             return new CommandDispatchResult(false, "代理未连接主端");
         }
@@ -276,8 +377,8 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             return new CommandDispatchResult(false, "当前未持有自定义控制权");
         }
 
-        var channel = _outboundChannel;
-        if (channel is null)
+        var connection = _connection;
+        if (connection is null)
         {
             return new CommandDispatchResult(false, "代理发送队列不可用");
         }
@@ -291,55 +392,100 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var reqBytes = RelayProtocol.EncodeCommandRequest(envelope);
         var frameBytes = RelayProtocol.BuildFrameBytes(RelayMessageType.CommandRequest, reqBytes);
-        return channel.Writer.TryWrite(frameBytes)
+        return connection.Outbound.TryWriteStream(frameBytes)
             ? new CommandDispatchResult(true, acceptedMessage)
             : new CommandDispatchResult(false, "代理发送队列已满");
     }
 
-    private CommandDispatchResult SendDiscreteCommand(RelayCommandKind kind, string idempotencyKey, byte[] payload)
+    private CommandDispatchResult SendDiscreteCommand(
+        RelayCommandKind kind, string idempotencyKey, byte[] payload, Action? onAccepted = null)
     {
-        if (!_isConnected || !IsRunning || _disposed)
+        if (!IsConnected || !IsRunning || _disposed)
         {
             return new CommandDispatchResult(false, "代理未连接主端，指令未发送");
         }
 
-        var channel = _outboundChannel;
-        if (channel is null)
+        var connection = _connection;
+        if (connection is null)
         {
             return new CommandDispatchResult(false, "代理发送队列不可用");
         }
 
         var correlationId = Guid.NewGuid().ToString("N")[..12];
-        var tcs = new TaskCompletionSource<CommandDispatchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingCommands[correlationId] = tcs;
+        var label = GetCommandLabel(kind);
+        var sessionId = Interlocked.Read(ref _sessionId);
+        var envelope = new CommandEnvelope(
+            correlationId,
+            idempotencyKey,
+            _identity.InstanceId,
+            kind,
+            payload,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var reqBytes = RelayProtocol.EncodeCommandRequest(envelope);
+        var frameBytes = RelayProtocol.BuildFrameBytes(RelayMessageType.CommandRequest, reqBytes);
+        var pending = new PendingCommand(label, _commandTimeoutMs, onAccepted);
+        var timeoutToken = pending.TimeoutCts.Token;
+        if (!connection.TryTrackCommand(correlationId, pending))
+        {
+            pending.TimeoutCts.Dispose();
+            return new CommandDispatchResult(false, "代理待回执指令已满，未提交");
+        }
+        if (!connection.Outbound.TryWriteControl(frameBytes, pending.TryBeginSend))
+        {
+            connection.TakeCommand(correlationId)?.TimeoutCts.Dispose();
+            return new CommandDispatchResult(false, "代理指令队列已满或连接已关闭，未提交");
+        }
 
+        _ = WatchCommandTimeoutAsync(connection, sessionId, correlationId, pending, timeoutToken);
+        return new CommandDispatchResult(true, $"已排队，等待主端回执（{label} · #{correlationId}）");
+    }
+
+    private async Task WatchCommandTimeoutAsync(
+        RelayConnection connection,
+        long sessionId,
+        string correlationId,
+        PendingCommand pending,
+        CancellationToken timeoutToken)
+    {
         try
         {
-            var envelope = new CommandEnvelope(
-                correlationId,
-                idempotencyKey,
-                _identity.InstanceId,
-                kind,
-                payload,
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            var reqBytes = RelayProtocol.EncodeCommandRequest(envelope);
-            var frameBytes = RelayProtocol.BuildFrameBytes(RelayMessageType.CommandRequest, reqBytes);
-            if (!channel.Writer.TryWrite(frameBytes))
+            await Task.Delay(_commandTimeoutMs, timeoutToken).ConfigureAwait(false);
+            if (pending.CancelBeforeSend())
             {
-                return new CommandDispatchResult(false, "代理发送队列已满");
+                if (connection.TakeCommand(correlationId) is { } unsent)
+                {
+                    unsent.TimeoutCts.Dispose();
+                    var text = $"代理指令排队超时，未发送（{pending.Label} · #{correlationId}）";
+                    PostIfSessionActive(sessionId, () => PublishCommandFeedback(text, false));
+                }
+                return;
             }
 
-            if (tcs.Task.Wait(_commandTimeoutMs))
+            pending.ResponseTimedOut = true;
+            PostIfSessionActive(sessionId, () =>
             {
-                return tcs.Task.Result;
-            }
-            return new CommandDispatchResult(false, $"等待主端指令回执超时 ({_commandTimeoutMs} ms)");
+                if (!pending.HasResponse)
+                {
+                    PublishCommandFeedback($"代理回执超时，结果未知（{pending.Label} · #{correlationId}）", false);
+                }
+            });
+
+            // A command already passed to the socket can still receive a definitive response.
+            await Task.Delay(LateResponseRetentionMs, timeoutToken).ConfigureAwait(false);
+            connection.TakeCommand(correlationId)?.TimeoutCts.Dispose();
         }
-        finally
+        catch (OperationCanceledException)
         {
-            _pendingCommands.TryRemove(correlationId, out _);
         }
     }
+
+    private static string GetCommandLabel(RelayCommandKind kind) => kind switch
+    {
+        RelayCommandKind.PurchaseAmmo => "补弹",
+        RelayCommandKind.RemoteExchange => "远程兑换",
+        RelayCommandKind.SubmitMapMarker => "地图标点",
+        _ => kind.ToString(),
+    };
 
     private async Task RunConnectionLoopAsync(long sessionId, CancellationToken token)
     {
@@ -348,6 +494,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         {
             TcpClient? client = null;
             CancellationTokenSource? linkCts = null;
+            RelayConnection? connection = null;
             try
             {
                 client = new TcpClient { NoDelay = true };
@@ -357,21 +504,32 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                 var helloPayload = RelayProtocol.EncodeHello(_identity.InstanceId, _identity.RobotId);
                 await RelayProtocol.WriteFrameAsync(stream, RelayMessageType.Hello, helloPayload, token).ConfigureAwait(false);
 
-                backoffMs = InitialReconnectDelayMs;
-                _isConnected = true;
-                PostIfSessionActive(sessionId, () =>
-                {
-                    _store.SetConnectionStatus("代理 · 已连接主端", true);
-                    _store.SetModuleStatus("custom_terminal", true);
-                });
-
-                DrainStaleOutbound();
                 linkCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                 var linkToken = linkCts.Token;
+                connection = new RelayConnection(sessionId, _clockSeconds);
+                var writeTask = RunWriteLoopAsync(connection, stream, linkToken);
 
-                var readTask = RunReadLoopAsync(sessionId, stream, linkToken);
-                var writeTask = RunWriteLoopAsync(stream, linkToken);
-                var pingTask = RunPingLoopAsync(linkToken);
+                lock (_lifecycleGate)
+                {
+                    if (IsSessionActive(sessionId))
+                    {
+                        connection.Freshness.MarkConnected();
+                        _connection = connection;
+                    }
+                }
+
+                if (!ReferenceEquals(_connection, connection))
+                {
+                    linkCts.Cancel();
+                    await IgnoreErrorsAsync(writeTask).ConfigureAwait(false);
+                    break;
+                }
+
+                backoffMs = InitialReconnectDelayMs;
+                PostLinkStatus(sessionId, connection, "代理 · 已连接主端");
+
+                var readTask = RunReadLoopAsync(connection, sessionId, stream, linkToken);
+                var pingTask = RunPingLoopAsync(connection, linkToken);
 
                 await Task.WhenAny(readTask, writeTask, pingTask).ConfigureAwait(false);
                 linkCts.Cancel();
@@ -386,10 +544,22 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             }
             finally
             {
-                _isConnected = false;
+                if (connection is not null)
+                {
+                    lock (_lifecycleGate)
+                    {
+                        if (ReferenceEquals(_connection, connection))
+                        {
+                            _connection = null;
+                            _customControlOwnerId = string.Empty;
+                        }
+                    }
+
+                    connection.Outbound.Complete();
+                    FailPendingCommands(connection, sessionId, "代理连接已断开");
+                }
                 linkCts?.Dispose();
                 client?.Dispose();
-                FailPendingCommands("代理连接已断开");
             }
 
             if (token.IsCancellationRequested || !IsSessionActive(sessionId))
@@ -397,11 +567,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                 break;
             }
 
-            PostIfSessionActive(sessionId, () =>
-            {
-                _store.SetConnectionStatus("代理 · 重连中", false);
-                _store.SetModuleStatus("custom_terminal", false);
-            });
+            PostLinkStatus(sessionId, null, "代理 · 重连中");
 
             try
             {
@@ -415,8 +581,10 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         }
     }
 
-    private async Task RunReadLoopAsync(long sessionId, NetworkStream stream, CancellationToken token)
+    private async Task RunReadLoopAsync(
+        RelayConnection connection, long sessionId, NetworkStream stream, CancellationToken token)
     {
+        (string Topic, int AgeMs)? pendingAge = null;
         while (!token.IsCancellationRequested && IsSessionActive(sessionId))
         {
             var frame = await RelayProtocol.TryReadFrameAsync(stream, token).ConfigureAwait(false);
@@ -425,29 +593,60 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                 break;
             }
 
+            var previousAge = pendingAge;
+            pendingAge = null;
             switch (frame.Value.Type)
             {
+                case RelayMessageType.SnapshotAge:
+                    if (RelayProtocol.TryDecodeDownlinkFrame(frame.Value.Payload, out var ageTopic, out var empty, out var snapshotAgeMs)
+                        && empty.Length == 0)
+                    {
+                        pendingAge = (ageTopic, snapshotAgeMs);
+                    }
+                    break;
+
                 case RelayMessageType.DownlinkFrame:
-                    if (RelayProtocol.TryDecodeDownlinkFrame(frame.Value.Payload, out var topic, out var rawPayload)
+                    if (RelayProtocol.TryDecodeDownlinkFrame(frame.Value.Payload, out var topic, out var rawPayload, out var ageMs)
                         && Rm2027Codec.TryDecodeDownlink(topic, rawPayload, _radarWireFormat, out var decoded, out _)
                         && decoded is not null)
                     {
-                        Interlocked.Increment(ref _framesReceived);
-                        var capturedTopic = topic;
-                        var capturedDecoded = decoded;
-                        PostIfSessionActive(sessionId, () =>
+                        if (previousAge is { } snapshot && snapshot.Topic == topic)
                         {
-                            _store.SetTopicStaleness(capturedTopic, false);
-                            Rm2027DownlinkMapper.Apply(_store, capturedDecoded);
+                            ageMs = Math.Max(ageMs, snapshot.AgeMs);
+                        }
+                        connection.Freshness.RecordReceived(topic, ageMs / 1000.0);
+                        Interlocked.Increment(ref _framesReceived);
+                        PostIfLinkCurrent(sessionId, connection, () =>
+                        {
+                            _store.SetTopicStaleness(topic, connection.Freshness.IsTopicStale(topic));
+                            Rm2027DownlinkMapper.Apply(_store, decoded);
                         });
+                    }
+                    break;
+
+                case RelayMessageType.CommandQueued:
+                    if (RelayProtocol.TryDecodeCommandResponse(frame.Value.Payload, out var queuedId, out var queued, out _)
+                        && queued && connection.PendingCommands.TryGetValue(queuedId, out var queuedCommand))
+                    {
+                        queuedCommand.QueuedByPrimary = true;
+                        var text = $"主端已排队，等待 MQTT 发布（{queuedCommand.Label} · #{queuedId}）";
+                        PostIfSessionActive(sessionId, () => PublishCommandFeedback(text, true));
                     }
                     break;
 
                 case RelayMessageType.CommandResponse:
                     if (RelayProtocol.TryDecodeCommandResponse(frame.Value.Payload, out var corrId, out var accepted, out var msg)
-                        && _pendingCommands.TryRemove(corrId, out var pending))
+                        && connection.TakeCommand(corrId) is { } pending)
                     {
-                        pending.TrySetResult(new CommandDispatchResult(accepted, msg));
+                        pending.HasResponse = true;
+                        pending.TimeoutCts.Cancel();
+                        pending.TimeoutCts.Dispose();
+                        var status = pending.QueuedByPrimary
+                            ? (accepted ? "MQTT 已发布" : "MQTT 发布失败")
+                            : (accepted ? "主端已受理" : "主端拒绝");
+                        var late = pending.IsLate ? " · 迟到回执" : string.Empty;
+                        var text = $"{status}（{pending.Label} · #{corrId}{late}）：{msg}";
+                        PostIfSessionActive(sessionId, () => PublishCommandFeedback(text, accepted, pending.OnAccepted));
                     }
                     break;
 
@@ -463,52 +662,87 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         }
     }
 
-    private async Task RunWriteLoopAsync(NetworkStream stream, CancellationToken token)
+    private static async Task RunWriteLoopAsync(
+        RelayConnection connection, NetworkStream stream, CancellationToken token)
     {
-        var channel = _outboundChannel;
-        if (channel is null)
+        await foreach (var frameBytes in connection.Outbound.ReadAllAsync(token).ConfigureAwait(false))
         {
-            return;
-        }
-        while (!token.IsCancellationRequested)
-        {
-            var frameBytes = await channel.Reader.ReadAsync(token).ConfigureAwait(false);
             await stream.WriteAsync(frameBytes, token).ConfigureAwait(false);
         }
     }
 
-    private async Task RunPingLoopAsync(CancellationToken token)
+    private static async Task RunPingLoopAsync(RelayConnection connection, CancellationToken token)
     {
         var pingFrame = RelayProtocol.BuildFrameBytes(RelayMessageType.Ping, ReadOnlySpan<byte>.Empty);
         while (!token.IsCancellationRequested)
         {
             await Task.Delay(PingIntervalMs, token).ConfigureAwait(false);
-            _outboundChannel?.Writer.TryWrite(pingFrame);
+            connection.Outbound.TryWriteStream(pingFrame);
         }
     }
 
-    private void DrainStaleOutbound()
+    private void FailPendingCommands(RelayConnection connection, long sessionId, string reason)
     {
-        var channel = _outboundChannel;
-        if (channel is null)
+        var unsentCount = 0;
+        var unknownCount = 0;
+        foreach (var correlationId in connection.PendingCommands.Keys)
         {
-            return;
-        }
-        while (channel.Reader.TryRead(out _))
-        {
-        }
-    }
-
-    private void FailPendingCommands(string reason)
-    {
-        foreach (var pair in _pendingCommands)
-        {
-            if (_pendingCommands.TryRemove(pair.Key, out var tcs))
+            if (connection.TakeCommand(correlationId) is { } pending)
             {
-                tcs.TrySetResult(new CommandDispatchResult(false, reason));
+                if (pending.CancelBeforeSend())
+                {
+                    unsentCount++;
+                }
+                else
+                {
+                    unknownCount++;
+                }
+                pending.TimeoutCts.Cancel();
+                pending.TimeoutCts.Dispose();
             }
         }
+
+        if (unsentCount + unknownCount > 0)
+        {
+            var text = $"{reason}，未发送 {unsentCount} 条，结果未知 {unknownCount} 条";
+            PostIfSessionActive(sessionId, () => PublishCommandFeedback(text, false));
+        }
     }
+
+    private void PublishCommandFeedback(string text, bool accepted, Action? onAccepted = null)
+    {
+        _store.AppendSystemEvent(text);
+        if (accepted)
+        {
+            onAccepted?.Invoke();
+        }
+        _store.Bus.Publish(new CommandFeedbackEvent(text, accepted));
+    }
+
+    private void PostLinkStatus(long sessionId, RelayConnection? connection, string status) =>
+        PostIfLinkCurrent(sessionId, connection, () =>
+        {
+            // Reconcile what actually reached the HUD. A fresh frame or the previous link's
+            // cleanup may still be in the dispatcher when Stop/Start or reconnect takes over.
+            foreach (var (topic, stale) in _store.State.StaleTopics.ToArray())
+            {
+                if (stale && connection?.Freshness.IsTopicStale(topic) != true)
+                {
+                    _store.SetTopicStaleness(topic, false);
+                }
+            }
+            _store.SetConnectionStatus(status, connection is not null);
+            _store.SetModuleStatus("custom_terminal", connection is not null);
+        });
+
+    private void PostIfLinkCurrent(long sessionId, RelayConnection? connection, Action action) =>
+        PostIfSessionActive(sessionId, () =>
+        {
+            if (ReferenceEquals(_connection, connection))
+            {
+                action();
+            }
+        });
 
     private bool IsSessionActive(long sessionId) =>
         !_disposed && IsRunning && Interlocked.Read(ref _sessionId) == sessionId;

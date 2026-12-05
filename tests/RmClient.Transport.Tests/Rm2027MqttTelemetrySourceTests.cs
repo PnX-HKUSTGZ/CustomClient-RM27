@@ -10,9 +10,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using RmClient.Core.Commands;
+using RmClient.Core.Events;
+using RmClient.Core.Events.Commands;
+using RmClient.Core.Events.Tactical;
+using RmClient.Core.Settings;
 using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
 using RmClient.Transport.Mqtt;
+using RmClient.Transport.MultiClient;
 using RmClient.Transport.Protocol.Rm2027;
 using RmClientDown;
 using RmClientUp;
@@ -213,6 +218,200 @@ public sealed class Rm2027MqttTelemetrySourceTests
         Assert.Equal("演示数据 · 未连接", store.State.ConnectionLabel);
     }
 
+    [Fact]
+    public async Task CustomControlPublishFailureBurstsAreCountedButLogsAreThrottled()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var dispatcher = new RecordingDispatcher();
+        var fakeClient = new FakeMqttAdapter { FailingTopic = Rm2027Topics.CustomControl };
+        var options = new MqttTransportOptions { EnableRateLimiting = false };
+        var feedbacks = new List<CommandFeedbackEvent>();
+        using var sub = store.Bus.Subscribe<CommandFeedbackEvent>(feedbacks.Add);
+        var now = 100.0;
+        using var source = new Rm2027MqttTelemetrySource(store, dispatcher, options, fakeClient, () => now);
+        source.Start();
+        await WaitUntilAsync(() => source.IsConnected, TimeSpan.FromSeconds(5));
+
+        await SendFailingBurstAsync();
+        Assert.Equal(1, CountFailureLogs());
+        Assert.Empty(feedbacks);
+
+        now += 5.0;
+        await SendFailingBurstAsync();
+        Assert.Equal(2, CountFailureLogs());
+        Assert.Empty(feedbacks);
+
+        async Task SendFailingBurstAsync()
+        {
+            var errorsBefore = source.PublishErrors;
+            var sentBefore = source.MessagesSent;
+            for (var i = 0; i < 8; i++)
+            {
+                Assert.True(source.SendCustomControl(new byte[] { 1, 2, 3 }).Accepted);
+            }
+
+            // Wait for a successful frame on the same queue so all preceding failures have been handled.
+            Assert.True(source.SendKeyboardMouse(1, 0, 0, false, false, 0, false).Accepted);
+            await WaitUntilAsync(() => source.MessagesSent > sentBefore, TimeSpan.FromSeconds(3));
+            dispatcher.Drain();
+            Assert.Equal(errorsBefore + 8, source.PublishErrors);
+        }
+
+        int CountFailureLogs() => store.State.Events.Count(e => e.Contains("MQTT 发送失败", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DiscreteQueue_RejectsOverflowWithoutSilentDrop_AndPublishesFeedback()
+    {
+        var store = new TerminalStore(new EventBus(), () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var feedbacks = new List<CommandFeedbackEvent>();
+        store.Bus.Subscribe<CommandFeedbackEvent>(e => feedbacks.Add(e));
+        var dispatcher = new RecordingDispatcher();
+        var fakeClient = new FakeMqttAdapter();
+        var options = new MqttTransportOptions { EnableRateLimiting = false };
+        using var source = new Rm2027MqttTelemetrySource(store, dispatcher, options, fakeClient);
+
+        source.Start();
+        await WaitUntilAsync(() => source.IsConnected, TimeSpan.FromSeconds(3));
+        dispatcher.Drain();
+
+        fakeClient.HoldNextPublish();
+        var acceptedCount = 0;
+        var rejectedCount = 0;
+
+        // 1st item is dequeued and blocked in PublishAsync; next 64 fill PriorityQueueCapacity; 66th+ must be rejected.
+        for (var i = 0; i < 70; i++)
+        {
+            var res = source.PurchaseAmmo(10 + i, 17);
+            if (res.Accepted)
+            {
+                acceptedCount++;
+            }
+            else
+            {
+                rejectedCount++;
+            }
+            if (i == 0)
+            {
+                await Task.Delay(30);
+            }
+        }
+
+        Assert.True(rejectedCount >= 5, $"Expected at least 5 rejections, got {rejectedCount}");
+        fakeClient.ReleasePublish();
+
+        await WaitUntilAsync(() => fakeClient.Published.Count == acceptedCount, TimeSpan.FromSeconds(5));
+        dispatcher.Drain();
+
+        Assert.Equal(acceptedCount, fakeClient.Published.Count);
+        Assert.Equal(acceptedCount, feedbacks.Count(f => f.Accepted));
+    }
+
+    [Fact]
+    public async Task StreamQueue_TracksDroppedCount_WhenFull()
+    {
+        var store = new TerminalStore(new EventBus(), () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var dispatcher = new RecordingDispatcher();
+        var fakeClient = new FakeMqttAdapter();
+        var options = new MqttTransportOptions { EnableRateLimiting = false };
+        using var source = new Rm2027MqttTelemetrySource(store, dispatcher, options, fakeClient);
+
+        source.Start();
+        await WaitUntilAsync(() => source.IsConnected, TimeSpan.FromSeconds(3));
+
+        fakeClient.HoldNextPublish();
+        for (var i = 0; i < 30; i++)
+        {
+            source.SendKeyboardMouse(i, 0, 0, false, false, 0, false);
+            if (i == 0)
+            {
+                await Task.Delay(20);
+            }
+        }
+        fakeClient.ReleasePublish();
+
+        Assert.True(source.StreamDropped > 0);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    public async Task RelayReportsActualPublishOutcomeAndDoesNotPublishExpiredCommands(
+        bool expireInQueue, bool failPublish, bool stopMqtt)
+    {
+        var fakeClient = new FakeMqttAdapter { FailingTopic = failPublish ? Rm2027Topics.MapClickCmd : null };
+        using var source = new Rm2027MqttTelemetrySource(new TerminalStore(), new ImmediateDispatcher(),
+            new MqttTransportOptions { EnableRateLimiting = false }, fakeClient);
+        source.Start();
+        await WaitUntilAsync(() => source.IsConnected, TimeSpan.FromSeconds(3));
+        fakeClient.HoldNextPublish();
+        Assert.True(source.PurchaseAmmo(10, 17).Accepted);
+        await WaitUntilAsync(() => fakeClient.PublishAttempts == 1, TimeSpan.FromSeconds(3));
+
+        var primary = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Primary);
+        using var server = new LocalRelayServer(new CommandArbiter(source, primary.InstanceId), 0, IPAddress.Loopback);
+        server.Start();
+        var bus = new EventBus();
+        var store = new TerminalStore(bus, () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        using var replica = new ReplicaTelemetrySource(store, new ImmediateDispatcher(),
+            ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary), relayPort: server.BoundPort);
+        var queued = new TaskCompletionSource<CommandFeedbackEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var final = new TaskCompletionSource<CommandFeedbackEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var feedbackSub = bus.Subscribe<CommandFeedbackEvent>(e =>
+        {
+            if (e.Message.StartsWith("主端已排队", StringComparison.Ordinal))
+            {
+                queued.TrySetResult(e);
+            }
+            if (e.Message.StartsWith("MQTT 已发布", StringComparison.Ordinal)
+                || e.Message.StartsWith("MQTT 发布失败", StringComparison.Ordinal))
+            {
+                final.TrySetResult(e);
+            }
+        });
+        var markers = 0;
+        using var markerSub = bus.Subscribe<MapMarkerSubmittedEvent>(_ => Interlocked.Increment(ref markers));
+
+        replica.Start();
+        await WaitUntilAsync(() => replica.IsConnected, TimeSpan.FromSeconds(3));
+        var commands = new TerminalCommands(store);
+        commands.SetTransport(replica);
+        Assert.True(commands.SubmitMapMarker(new NormalizedPoint(0.5f, 0.5f), MapMarkerKind.Alert, TerminalCommands.TeamReceiver));
+        var queuedFeedback = await queued.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(final.Task.IsCompleted);
+        Assert.Equal(0, Volatile.Read(ref markers));
+
+        if (expireInQueue)
+        {
+            await Task.Delay(RelayProtocol.DiscreteCommandLifetimeMs + 100);
+        }
+        if (stopMqtt)
+        {
+            source.Stop();
+        }
+        else
+        {
+            fakeClient.ReleasePublish();
+        }
+
+        var result = await final.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var correlationId = queuedFeedback.Message.Split('#')[1].TrimEnd('）');
+        Assert.Contains($"#{correlationId}", result.Message);
+        Assert.Equal(!expireInQueue && !failPublish && !stopMqtt, result.Accepted);
+        Assert.Equal(result.Accepted ? 1 : 0, Volatile.Read(ref markers));
+        Assert.Equal(expireInQueue || stopMqtt ? 1 : 2, fakeClient.PublishAttempts);
+        if (expireInQueue)
+        {
+            Assert.Contains("过期", result.Message);
+        }
+        if (stopMqtt)
+        {
+            Assert.Contains("未发布", result.Message);
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -250,6 +449,9 @@ public sealed class Rm2027MqttTelemetrySourceTests
         public List<(string Topic, byte[] Payload)> Published { get; } = new();
         public bool IsConnected { get; private set; }
         private TaskCompletionSource<bool>? _publishGate;
+        private int _publishAttempts;
+        public int PublishAttempts => Volatile.Read(ref _publishAttempts);
+        public string? FailingTopic { get; init; }
 
         public event Action<string, byte[]>? MessageReceived;
         public event Action<string>? Disconnected;
@@ -292,9 +494,14 @@ public sealed class Rm2027MqttTelemetrySourceTests
         public async Task PublishAsync(string topic, byte[] payload, CancellationToken cancellationToken)
         {
             var gate = _publishGate;
+            Interlocked.Increment(ref _publishAttempts);
             if (gate is not null)
             {
                 await gate.Task.WaitAsync(cancellationToken);
+            }
+            if (string.Equals(topic, FailingTopic, StringComparison.Ordinal))
+            {
+                throw new IOException("Simulated publish failure");
             }
             Published.Add((topic, payload));
         }

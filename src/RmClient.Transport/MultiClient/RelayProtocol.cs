@@ -19,6 +19,8 @@ public enum RelayMessageType : byte
     LeaseNotice = 0x06,
     Ping = 0x07,
     Pong = 0x08,
+    CommandQueued = 0x09,
+    SnapshotAge = 0x0A,
 }
 
 public readonly record struct RelayFrame(RelayMessageType Type, byte[] Payload);
@@ -30,6 +32,7 @@ public readonly record struct RelayFrame(RelayMessageType Type, byte[] Payload);
 public static class RelayProtocol
 {
     public const int MaxFrameLength = 64 * 1024;
+    internal const int DiscreteCommandLifetimeMs = 2_000;
     private const int LengthPrefixBytes = 4;
 
     public static byte[] BuildFrameBytes(RelayMessageType type, ReadOnlySpan<byte> payload)
@@ -112,21 +115,34 @@ public static class RelayProtocol
     }
 
     public static byte[] EncodeDownlinkFrame(string topic, ReadOnlySpan<byte> payload)
+        => EncodeDownlinkFrame(topic, payload, 0);
+
+    public static byte[] EncodeDownlinkFrame(string topic, ReadOnlySpan<byte> payload, int ageMs)
     {
         var topicBytes = Encoding.UTF8.GetBytes(topic ?? string.Empty);
-        var buffer = new byte[2 + topicBytes.Length + 4 + payload.Length];
+        var hasAge = ageMs > 0;
+        var buffer = new byte[2 + topicBytes.Length + 4 + payload.Length + (hasAge ? 4 : 0)];
         var offset = 0;
         WriteUInt16String(buffer, ref offset, topicBytes);
         BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(offset, 4), payload.Length);
         offset += 4;
         payload.CopyTo(buffer.AsSpan(offset));
+        offset += payload.Length;
+        if (hasAge)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(offset, 4), ageMs);
+        }
         return buffer;
     }
 
     public static bool TryDecodeDownlinkFrame(ReadOnlySpan<byte> framePayload, out string topic, out byte[] rawPayload)
+        => TryDecodeDownlinkFrame(framePayload, out topic, out rawPayload, out _);
+
+    public static bool TryDecodeDownlinkFrame(ReadOnlySpan<byte> framePayload, out string topic, out byte[] rawPayload, out int ageMs)
     {
         topic = string.Empty;
         rawPayload = Array.Empty<byte>();
+        ageMs = 0;
         var offset = 0;
         if (!TryReadUInt16String(framePayload, ref offset, out topic) || offset + 4 > framePayload.Length)
         {
@@ -134,7 +150,19 @@ public static class RelayProtocol
         }
         var len = BinaryPrimitives.ReadInt32BigEndian(framePayload.Slice(offset, 4));
         offset += 4;
-        if (len < 0 || offset + len != framePayload.Length)
+        if (len < 0)
+        {
+            return false;
+        }
+        if (offset + len == framePayload.Length)
+        {
+            ageMs = 0;
+        }
+        else if (offset + len + 4 == framePayload.Length)
+        {
+            ageMs = Math.Max(0, BinaryPrimitives.ReadInt32BigEndian(framePayload.Slice(offset + len, 4)));
+        }
+        else
         {
             return false;
         }

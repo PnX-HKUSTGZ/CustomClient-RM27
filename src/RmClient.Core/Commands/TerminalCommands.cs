@@ -231,12 +231,11 @@ public sealed class TerminalCommands
 
         if (IsLiveTransport)
         {
-            var result = _transport!.SubmitMapMarker(position, kind, receiverId, _store.State.ActiveTeam, enemyId, ascii);
+            var result = DispatchLiveMapMarker(position, kind, receiverId, enemyId, ascii);
             if (!result.Accepted)
             {
                 return Reject(result.Message);
             }
-            _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
             return AcceptLive(result.Message);
         }
 
@@ -290,34 +289,39 @@ public sealed class TerminalCommands
             Position: position,
             LogicalClock: nextClock,
             ExpiresAtUnixSeconds: now + 10.0,
-            Note: note);
+            Note: note,
+            IsHighSpeedSpin: isHighSpeedSpin);
 
         _store.ApplyTacticalMacro(signal, now);
-        if (macro == TacticalMacroKind.FocusTarget && enemyId > 0)
-        {
-            _store.SetTeamFocus(new TeamFocusTarget(
-                enemyId,
-                position,
-                senderId,
-                nextClock,
-                now + 10.0,
-                isHighSpeedSpin));
-        }
         _bus.Publish(new TacticalMacroReceivedEvent(signal));
 
         if (IsLiveTransport)
         {
-            var result = _transport!.SubmitMapMarker(position, markerKind, receiverId, _store.State.ActiveTeam, Math.Max(0, enemyId), (int)macro);
+            var result = DispatchLiveMapMarker(position, markerKind, receiverId, Math.Max(0, enemyId), (int)macro);
             if (!result.Accepted)
             {
                 return Reject(result.Message);
             }
-            _bus.Publish(new MapMarkerSubmittedEvent(position, markerKind, receiverId));
             return AcceptLive($"战术宏 {note}");
         }
 
         _store.SetRobotMessage($"演示战术宏：{note}");
         return Accept($"战术宏 {note} ({position.X:F2}, {position.Y:F2})");
+    }
+
+    private CommandDispatchResult DispatchLiveMapMarker(
+        NormalizedPoint position, MapMarkerKind kind, int receiverId, int enemyId, int ascii)
+    {
+        var transport = _transport!;
+        return transport.SubmitMapMarker(
+            position, kind, receiverId, _store.State.ActiveTeam, enemyId, ascii,
+            () =>
+            {
+                if (ReferenceEquals(_transport, transport))
+                {
+                    _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
+                }
+            });
     }
 
     /// <summary>
@@ -415,31 +419,40 @@ public sealed class TerminalCommands
         return DispatchLive(_transport!.SendDartCommand(targetId, open, launchConfirm));
     }
 
-    public bool SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown)
+    /// <summary>
+    /// Returns transport acceptance. Automatic input streams can opt out of rejection feedback.
+    /// </summary>
+    public bool SendKeyboardMouse(
+        int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown,
+        bool reportFeedback = true)
     {
         if (!IsLiveTransport)
         {
-            return Reject("本地演示模式不发送键鼠控制流");
+            return reportFeedback ? Reject("本地演示模式不发送键鼠控制流") : false;
         }
         var result = _transport!.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
-        if (!result.Accepted)
+        if (!result.Accepted && reportFeedback)
         {
-            _bus.Publish(new CommandFeedbackEvent($"指令未发送：{result.Message}", false));
+            return RejectLive(result.Message);
         }
         return result.Accepted;
     }
 
-    public bool SendCustomControl(byte[] data)
+    /// <summary>
+    /// Returns transport acceptance. Automatic frames should opt out of operator feedback and event logging.
+    /// </summary>
+    public bool SendCustomControl(byte[] data, bool reportFeedback = true)
     {
         if (data is null)
         {
-            return Reject("自定义控制数据不能为空");
+            return reportFeedback ? Reject("自定义控制数据不能为空") : false;
         }
         if (!IsLiveTransport)
         {
-            return Reject("本地演示模式不发送自定义控制数据");
+            return reportFeedback ? Reject("本地演示模式不发送自定义控制数据") : false;
         }
-        return DispatchLive(_transport!.SendCustomControl(data));
+        var result = _transport!.SendCustomControl(data);
+        return reportFeedback ? DispatchLive(result) : result.Accepted;
     }
 
     public bool ResetDemo()

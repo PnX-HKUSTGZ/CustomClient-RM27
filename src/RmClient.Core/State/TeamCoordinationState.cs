@@ -53,7 +53,8 @@ public sealed record TacticalMacroSignal(
     NormalizedPoint Position,
     long LogicalClock,
     double ExpiresAtUnixSeconds,
-    string Note);
+    string Note,
+    bool IsHighSpeedSpin = false);
 
 public sealed record PeerAimSummary(
     int RobotId,

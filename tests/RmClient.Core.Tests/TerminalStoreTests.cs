@@ -1,4 +1,5 @@
 using System.Linq;
+using RmClient.Core.Commands;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
 using RmClient.Core.Events.Runtime;
@@ -290,5 +291,61 @@ public sealed class TerminalStoreTests
         var duplicate = next with { };
         store.UpdateVehicleCustomState(duplicate);
         Assert.Equal(1, count);
+    }
+
+    [Fact]
+    public void RespawnInvincibilityTrackerTracksWindowAndPrunesExpiredIds()
+    {
+        var tracker = new RespawnInvincibilityTracker(windowSeconds: 5.0);
+        tracker.TrackRespawn(1, 100.0);
+        tracker.TrackRespawn(11, 102.0);
+        tracker.TrackRespawn(0, 100.0);
+
+        var activeAt103 = tracker.ComputeActiveMaskAndPrune(103.0);
+        Assert.Equal(
+            (ushort)(TeamCoordinationState.RobotIdToMaskBit(1) | TeamCoordinationState.RobotIdToMaskBit(11)),
+            activeAt103);
+
+        var activeAt105 = tracker.ComputeActiveMaskAndPrune(105.0);
+        Assert.Equal(TeamCoordinationState.RobotIdToMaskBit(11), activeAt105);
+
+        tracker.Clear();
+        Assert.Equal((ushort)0, tracker.ComputeActiveMaskAndPrune(106.0));
+    }
+
+    [Fact]
+    public void ApplyTacticalMacroFocusTargetEmitsSingleEventAndRespectsSpinFlag()
+    {
+        var now = 200.0;
+        var store = new TerminalStore(clockSeconds: () => now);
+        var commands = new TerminalCommands(store);
+        var coordEvents = 0;
+        using var sub = store.Bus.Subscribe<TeamCoordinationUpdatedEvent>(_ => coordEvents++);
+
+        var result = commands.SendTacticalMacro(
+            TacticalMacroKind.FocusTarget,
+            new NormalizedPoint(0.4f, 0.6f),
+            enemyId: 4,
+            isHighSpeedSpin: true);
+
+        Assert.True(result);
+        Assert.Equal(1, coordEvents);
+        Assert.NotNull(store.State.TeamCoordination.ActiveFocus);
+        Assert.Equal(4, store.State.TeamCoordination.ActiveFocus!.EnemyId);
+        Assert.True(store.State.TeamCoordination.ActiveFocus.IsHighSpeedSpin);
+
+        store.ApplyTacticalMacro(new TacticalMacroSignal(
+            TacticalMacroKind.FocusTarget,
+            SenderRobotId: 3,
+            EnemyId: 5,
+            Position: new NormalizedPoint(0.5f, 0.5f),
+            LogicalClock: store.State.TeamCoordination.LogicalClock + 1,
+            ExpiresAtUnixSeconds: now + 10.0,
+            Note: "Focus #5",
+            IsHighSpeedSpin: true), now);
+
+        Assert.Equal(2, coordEvents);
+        Assert.Equal(5, store.State.TeamCoordination.ActiveFocus!.EnemyId);
+        Assert.True(store.State.TeamCoordination.ActiveFocus.IsHighSpeedSpin);
     }
 }

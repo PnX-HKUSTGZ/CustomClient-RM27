@@ -166,10 +166,50 @@ public sealed class TerminalCommandsTests
         Assert.Equal(3, store.State.ActiveRobotId);
     }
 
+    [Fact]
+    public void AutomaticUplinkReturnsAcceptanceWithoutReplacingOperatorFeedbackOrLog()
+    {
+        var store = new TerminalStore();
+        var transport = new FakeCommandTransport();
+        var commands = new TerminalCommands(store, transport);
+        var feedbacks = new List<CommandFeedbackEvent>();
+        using var sub = store.Bus.Subscribe<CommandFeedbackEvent>(feedbacks.Add);
+        var payload = new byte[] { 1, 2, 3 };
+
+        Assert.True(commands.TriggerRune());
+        var operatorFeedback = Assert.Single(feedbacks);
+        Assert.True(operatorFeedback.Accepted);
+        var operatorLog = store.State.Events.ToArray();
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(commands.SendCustomControl(payload, reportFeedback: false));
+        }
+        transport.AcceptStreamFrames = false;
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.False(commands.SendCustomControl(payload, reportFeedback: false));
+            Assert.False(commands.SendKeyboardMouse(0, 0, 0, false, false, 0, false, reportFeedback: false));
+        }
+        Assert.Equal(10, transport.CustomControlAttempts);
+        Assert.Equal(operatorFeedback, Assert.Single(feedbacks));
+        Assert.Equal(operatorLog, store.State.Events.ToArray());
+
+        // Explicit commands still use the operator feedback path.
+        Assert.False(commands.SendCustomControl(payload));
+        Assert.False(feedbacks[^1].Accepted);
+        transport.AcceptStreamFrames = true;
+        Assert.True(commands.SendCustomControl(payload));
+        Assert.True(feedbacks[^1].Accepted);
+        Assert.Equal(operatorLog.Length + 1, store.State.Events.Count);
+    }
+
     private sealed class FakeCommandTransport : ICommandTransport
     {
         public bool IsLive => true;
         public List<string> Calls { get; } = new();
+        public bool AcceptStreamFrames { get; set; } = true;
+        public int CustomControlAttempts { get; private set; }
 
         public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
         {
@@ -200,7 +240,16 @@ public sealed class TerminalCommandsTests
         public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
         public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
         public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
-        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");
-        public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
+        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) =>
+            StreamResult();
+
+        public CommandDispatchResult SendCustomControl(byte[] data)
+        {
+            CustomControlAttempts++;
+            return StreamResult();
+        }
+
+        private CommandDispatchResult StreamResult() =>
+            AcceptStreamFrames ? new(true, "ok") : new(false, "rate limited");
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using RmClient.Core.State;
 
 namespace RmClient.Core.Commands;
@@ -17,6 +18,22 @@ public interface ICommandTransport
     CommandDispatchResult SubmitMapMarker(
         NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam, int enemyId, int ascii) =>
         SubmitMapMarker(position, kind, receiverId, activeTeam);
+
+    /// <summary>
+    /// Calls onAccepted when the transport accepts the marker. A replica waits for the primary's response.
+    /// </summary>
+    CommandDispatchResult SubmitMapMarker(
+        NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam,
+        int enemyId, int ascii, Action onAccepted)
+    {
+        var result = SubmitMapMarker(position, kind, receiverId, activeTeam, enemyId, ascii);
+        if (result.Accepted)
+        {
+            onAccepted();
+        }
+        return result;
+    }
+
     CommandDispatchResult TriggerRune();
     CommandDispatchResult RequestRespawn(bool paid);
     CommandDispatchResult SendAssembly(int operation, int difficulty);

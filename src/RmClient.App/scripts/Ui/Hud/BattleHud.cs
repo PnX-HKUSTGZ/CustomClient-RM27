@@ -414,6 +414,12 @@ public partial class BattleHud : Control
         var profile = VehicleProfileRegistry.ResolveProfile(robotId, _settings?.Current.VehicleSlotOverrides);
         _upperLeftSlot.Mount(profile.UpperLeftWidgetId, _store);
         _upperRightSlot.Mount(profile.UpperRightWidgetId, _store);
+        if (_settings is not null)
+        {
+            var showDropStats = _settings.Current.CustomStreamShowDropStats;
+            (_upperLeftSlot.MountedWidget as SuperCapCompassWidget)?.SetShowDropStats(showDropStats);
+            (_upperRightSlot.MountedWidget as SuperCapCompassWidget)?.SetShowDropStats(showDropStats);
+        }
         CurrentOverlayWidgetIds = profile.OverlayWidgetIds;
         OverlayProfileChanged?.Invoke(profile.OverlayWidgetIds);
         if (_settings is not null)

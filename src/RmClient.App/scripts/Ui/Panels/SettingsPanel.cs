@@ -97,33 +97,24 @@ public partial class SettingsPanel : TerminalPanel
         AddChild(_saveTimer);
         VisibilityChanged += OnSaveVisibilityChanged;
 
+        BuildLoginSection();
+        BuildPerformanceSection();
+        BuildHardwareSection();
+        BuildInterfaceSection();
+        BuildLayoutSection();
+
+        ButtonAt(Body, "保存设置", new Rect2(1530f, 498f, 188f, 36f), () => FlushSave(force: true));
+        ButtonAt(Body, "重新读取", new Rect2(1732f, 498f, 188f, 36f), OnLoad);
+    }
+
+    private void BuildLoginSection()
+    {
         var login = Body.GetNode<Control>("Login");
         TextAt(login, "连接 / 登录", new Rect2(16f, 6f, 318f, 30f), 21, UiKit.Accent);
         _mqttEnabled = CreateToggle(login, "启用 MQTT 实时通信", new Rect2(16f, 38f, 318f, 32f), "mqtt_enabled");
 
-        _mqttHost = new LineEdit
-        {
-            PlaceholderText = "192.168.12.1",
-            FocusMode = FocusModeEnum.All,
-        };
-        _mqttHost.AddThemeFontOverride("font", UiKit.Font());
-        _mqttHost.AddThemeFontSizeOverride("font_size", 16);
-        _mqttHost.TextSubmitted += _ => ApplyMqttNetworkFields();
-        _mqttHost.FocusExited += ApplyMqttNetworkFields;
-        login.AddChild(_mqttHost);
-        UiKit.SetRect(_mqttHost, 16f, 76f, 224f, 34f);
-
-        _mqttPort = new LineEdit
-        {
-            PlaceholderText = "3333",
-            FocusMode = FocusModeEnum.All,
-        };
-        _mqttPort.AddThemeFontOverride("font", UiKit.Font());
-        _mqttPort.AddThemeFontSizeOverride("font_size", 16);
-        _mqttPort.TextSubmitted += _ => ApplyMqttNetworkFields();
-        _mqttPort.FocusExited += ApplyMqttNetworkFields;
-        login.AddChild(_mqttPort);
-        UiKit.SetRect(_mqttPort, 248f, 76f, 86f, 34f);
+        _mqttHost = CreateLineEdit(login, "192.168.12.1", new Rect2(16f, 76f, 224f, 34f), ApplyMqttNetworkFields);
+        _mqttPort = CreateLineEdit(login, "3333", new Rect2(248f, 76f, 86f, 34f), ApplyMqttNetworkFields);
 
         _teamChoice = ChoiceAt(login, new[] { "红方", "蓝方" }, new Rect2(16f, 118f, 120f, 36f), OnSelectTeam);
         _robotChoice = ChoiceAt(login, new[] { "等待机器人数据" }, new Rect2(142f, 118f, 192f, 36f));
@@ -140,44 +131,11 @@ public partial class SettingsPanel : TerminalPanel
             new[] { "单机独立 (Standalone)", "主控主机 (Primary)", "副屏从机 (Secondary)" },
             new Rect2(16f, 316f, 224f, 34f),
             OnSelectClientRole);
-        _clientRoleChoice.FitToLongestItem = false;
-        _clientRoleChoice.ClipText = true;
-        _clientRoleChoice.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        _clientRoleChoice.AddThemeFontSizeOverride("font_size", 14);
-        var compactNormal = UiKit.CreateButtonStyle(new Color(0.07f, 0.09f, 0.12f, 0.9f), new Color(UiKit.Cyan, 0.5f));
-        compactNormal.ContentMarginTop = 4;
-        compactNormal.ContentMarginBottom = 4;
-        compactNormal.ContentMarginLeft = 8;
-        compactNormal.ContentMarginRight = 8;
-        var compactHover = UiKit.CreateButtonStyle(new Color(0.11f, 0.13f, 0.17f, 0.95f), UiKit.Cyan);
-        compactHover.ContentMarginTop = 4;
-        compactHover.ContentMarginBottom = 4;
-        compactHover.ContentMarginLeft = 8;
-        compactHover.ContentMarginRight = 8;
-        var compactPressed = UiKit.CreateButtonStyle(new Color(0.16f, 0.2f, 0.26f, 0.95f), UiKit.Cyan);
-        compactPressed.ContentMarginTop = 4;
-        compactPressed.ContentMarginBottom = 4;
-        compactPressed.ContentMarginLeft = 8;
-        compactPressed.ContentMarginRight = 8;
-        var compactDisabled = UiKit.CreateButtonStyle(new Color(0.06f, 0.07f, 0.09f, 0.85f), new Color(UiKit.Dim, 0.4f));
-        compactDisabled.ContentMarginTop = 4;
-        compactDisabled.ContentMarginBottom = 4;
-        compactDisabled.ContentMarginLeft = 8;
-        compactDisabled.ContentMarginRight = 8;
-        _clientRoleChoice.AddThemeStyleboxOverride("normal", compactNormal);
-        _clientRoleChoice.AddThemeStyleboxOverride("hover", compactHover);
-        _clientRoleChoice.AddThemeStyleboxOverride("pressed", compactPressed);
-        _clientRoleChoice.AddThemeStyleboxOverride("disabled", compactDisabled);
+        ApplyCompactOptionStyle(_clientRoleChoice);
         UiKit.SetRect(_clientRoleChoice, 16f, 316f, 224f, 34f);
 
         _relayPort = CreateLineEdit(login, "13333", new Rect2(248f, 316f, 86f, 34f), ApplyRelayPortField);
-        _relayPort.AddThemeFontSizeOverride("font_size", 14);
-        var compactEdit = UiKit.CreateStyle(new Color(0.06f, 0.08f, 0.11f, 0.9f), UiKit.Line);
-        compactEdit.ContentMarginTop = 4;
-        compactEdit.ContentMarginBottom = 4;
-        compactEdit.ContentMarginLeft = 8;
-        compactEdit.ContentMarginRight = 8;
-        _relayPort.AddThemeStyleboxOverride("normal", compactEdit);
+        ApplyCompactLineEditStyle(_relayPort);
         UiKit.SetRect(_relayPort, 248f, 316f, 86f, 34f);
 
         _relayStatus = TextAt(login, string.Empty, new Rect2(16f, 354f, 318f, 54f), 13, UiKit.Muted);
@@ -185,7 +143,10 @@ public partial class SettingsPanel : TerminalPanel
         _relayStatus.VerticalAlignment = VerticalAlignment.Top;
         _relayStatus.AutowrapMode = TextServer.AutowrapMode.Off;
         UiKit.SetRect(_relayStatus, 16f, 354f, 318f, 54f);
+    }
 
+    private void BuildPerformanceSection()
+    {
         var performance = Body.GetNode<Control>("Performance");
         TextAt(performance, "性能 / 图传", new Rect2(16f, 8f, 328f, 28f), 21, UiKit.Accent);
         TextAt(performance, "帧率上限", new Rect2(16f, 40f, 96f, 34f), 17);
@@ -203,13 +164,19 @@ public partial class SettingsPanel : TerminalPanel
         _videoSourceAddress = CreateLineEdit(performance, "留空接收任意来源", new Rect2(16f, 324f, 328f, 34f), ApplyVideoNetworkFields);
         _videoStatus = TextAt(performance, string.Empty, new Rect2(16f, 364f, 328f, 46f), 13, UiKit.Muted);
         _videoStatus.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+    }
 
+    private void BuildHardwareSection()
+    {
         var hardware = Body.GetNode<Control>("Hardware");
         TextAt(hardware, "硬件设置", new Rect2(16f, 8f, 328f, 34f), 22, UiKit.Accent);
         CreateSlider(hardware, "sensitivity", "控制灵敏度", 56f);
         CreateSlider(hardware, "volume", "音量", 148f);
         CreateSlider(hardware, "effect_volume", "音效音量", 240f);
+    }
 
+    private void BuildInterfaceSection()
+    {
         var uiSection = Body.GetNode<Control>("Interface");
         TextAt(uiSection, "UI / 操作设置", new Rect2(16f, 8f, 358f, 34f), 22, UiKit.Accent);
         _toggles["show_crosshair"] = CreateToggle(uiSection, "显示准心", new Rect2(16f, 50f, 358f, 34f), "show_crosshair");
@@ -224,7 +191,10 @@ public partial class SettingsPanel : TerminalPanel
             new[] { "关闭 (Off)", "官方地图宏 (MapClick · 合规)", "训练场局域网 (LanHub)" },
             new Rect2(16f, 348f, 358f, 36f),
             OnSelectTeamSyncMode);
+    }
 
+    private void BuildLayoutSection()
+    {
         var layoutSection = Body.GetNode<Control>("Layout");
         TextAt(layoutSection, "布局设置", new Rect2(16f, 8f, 328f, 32f), 22, UiKit.Accent);
         ButtonAt(layoutSection, "进入 HUD 实时拖拽编辑", new Rect2(16f, 46f, 328f, 38f), () => LayoutEditRequested?.Invoke());
@@ -276,9 +246,41 @@ public partial class SettingsPanel : TerminalPanel
         _layoutOffsetInfo = TextAt(layoutSection, "偏移: (0, 0)", new Rect2(16f, 298f, 328f, 24f), 14, UiKit.Muted);
         ButtonAt(layoutSection, "重置当前模块", new Rect2(16f, 330f, 158f, 36f), OnResetCurrentLayout);
         ButtonAt(layoutSection, "全部重置", new Rect2(186f, 330f, 158f, 36f), OnResetAllLayouts);
+    }
 
-        ButtonAt(Body, "保存设置", new Rect2(1530f, 498f, 188f, 36f), () => FlushSave(force: true));
-        ButtonAt(Body, "重新读取", new Rect2(1732f, 498f, 188f, 36f), OnLoad);
+    private static void ApplyCompactOptionStyle(OptionButton option)
+    {
+        option.FitToLongestItem = false;
+        option.ClipText = true;
+        option.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        option.AddThemeFontSizeOverride("font_size", 14);
+        var states = new (string Name, Color Bg, Color Border)[]
+        {
+            ("normal", new Color(0.07f, 0.09f, 0.12f, 0.9f), new Color(UiKit.Cyan, 0.5f)),
+            ("hover", new Color(0.11f, 0.13f, 0.17f, 0.95f), UiKit.Cyan),
+            ("pressed", new Color(0.16f, 0.2f, 0.26f, 0.95f), UiKit.Cyan),
+            ("disabled", new Color(0.06f, 0.07f, 0.09f, 0.85f), new Color(UiKit.Dim, 0.4f)),
+        };
+        foreach (var (name, bg, border) in states)
+        {
+            var style = UiKit.CreateButtonStyle(bg, border);
+            style.ContentMarginTop = 4;
+            style.ContentMarginBottom = 4;
+            style.ContentMarginLeft = 8;
+            style.ContentMarginRight = 8;
+            option.AddThemeStyleboxOverride(name, style);
+        }
+    }
+
+    private static void ApplyCompactLineEditStyle(LineEdit edit)
+    {
+        edit.AddThemeFontSizeOverride("font_size", 14);
+        var compactEdit = UiKit.CreateStyle(new Color(0.06f, 0.08f, 0.11f, 0.9f), UiKit.Line);
+        compactEdit.ContentMarginTop = 4;
+        compactEdit.ContentMarginBottom = 4;
+        compactEdit.ContentMarginLeft = 8;
+        compactEdit.ContentMarginRight = 8;
+        edit.AddThemeStyleboxOverride("normal", compactEdit);
     }
 
     protected override Control? GetInitialFocusControl() => _mqttEnabled;

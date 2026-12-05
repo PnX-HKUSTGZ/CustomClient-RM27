@@ -30,28 +30,27 @@ public sealed class InputUplinkBridge : IDisposable
     private bool _leftDown;
     private bool _rightDown;
     private bool _midDown;
+    private bool _heldInputSent;
+    private bool _releasePending;
     private byte _uplinkSeq;
-    private TacticalUplinkPayload? _pendingTactical;
-    private TacticalUplinkPayload? _lastSentTactical;
-    private double _tacticalTimer;
     private bool _disposed;
+    private readonly Func<uint> _sampleKeyboard;
 
     public InputUplinkBridge(TerminalCommands commands, UserSettingsService settings)
+        : this(commands, settings, SampleKeyboardBitmask)
+    {
+    }
+
+    internal InputUplinkBridge(TerminalCommands commands, UserSettingsService settings, Func<uint> sampleKeyboard)
     {
         _commands = commands ?? throw new ArgumentNullException(nameof(commands));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _sampleKeyboard = sampleKeyboard ?? throw new ArgumentNullException(nameof(sampleKeyboard));
     }
 
     public bool IsSuppressed { get; private set; }
     public long KeyboardFramesSent { get; private set; }
     public long PeripheralFramesSent { get; private set; }
-    public long TacticalFramesSent { get; private set; }
-
-    public void UpdateTacticalUplink(TacticalUplinkPayload payload)
-    {
-        ArgumentNullException.ThrowIfNull(payload);
-        _pendingTactical = payload;
-    }
 
     public void OnInputEvent(InputEvent @event, bool combatInputAllowed)
     {
@@ -137,17 +136,17 @@ public sealed class InputUplinkBridge : IDisposable
             return;
         }
 
-        FlushTacticalUplink(deltaSeconds);
-
-        var suppressed = !combatInputAllowed || !_commands.IsLiveTransport;
-        if (suppressed)
+        var isLive = _commands.IsLiveTransport;
+        IsSuppressed = !combatInputAllowed || !isLive;
+        if (IsSuppressed)
         {
-            IsSuppressed = true;
             ClearPendingMouseAndButtons();
+            _releasePending |= _heldInputSent;
         }
-        else
+        if (!isLive)
         {
-            IsSuppressed = false;
+            _heldInputSent = false;
+            _releasePending = false;
         }
 
         var hz = Math.Clamp(_settings.Current.InputUplinkHz, UserSettingsData.MinInputUplinkHz, UserSettingsData.MaxInputUplinkHz);
@@ -161,7 +160,11 @@ public sealed class InputUplinkBridge : IDisposable
         // Cap catch-up to one frame per tick to avoid burst storms after focus recovery.
         _accumulatedSeconds %= interval;
 
-        if (!suppressed)
+        if (_releasePending)
+        {
+            SendKeyboardMouse(0, 0, 0, false, false, 0, false);
+        }
+        else if (!IsSuppressed)
         {
             FlushKeyboardMouse();
         }
@@ -177,32 +180,6 @@ public sealed class InputUplinkBridge : IDisposable
         _disposed = true;
         ClearPendingMouseAndButtons();
         _peripheralQueue.Clear();
-        _pendingTactical = null;
-        _lastSentTactical = null;
-        _tacticalTimer = 0.0;
-    }
-
-    private void FlushTacticalUplink(double deltaSeconds)
-    {
-        if (!_commands.IsLiveTransport || _pendingTactical is not { } tactical)
-        {
-            return;
-        }
-        _tacticalTimer += deltaSeconds;
-        if (tactical == _lastSentTactical && _tacticalTimer < 0.1)
-        {
-            return;
-        }
-        if (PnxBinCodec.TryEncodeTacticalUplink(_uplinkSeq, tactical, out var frame, out _))
-        {
-            _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));
-            if (_commands.SendCustomControl(frame))
-            {
-                TacticalFramesSent++;
-                _lastSentTactical = tactical;
-                _tacticalTimer = 0.0;
-            }
-        }
     }
 
     private void FlushKeyboardMouse()
@@ -214,15 +191,22 @@ public sealed class InputUplinkBridge : IDisposable
         _pendingMouseDy = 0f;
         _pendingWheelZ = 0;
 
-        var keyMask = SampleKeyboardBitmask();
-        var hasActivity = mouseX != 0 || mouseY != 0 || mouseZ != 0 || _leftDown || _rightDown || _midDown || keyMask != 0;
-        if (!hasActivity)
+        var keyMask = _sampleKeyboard();
+        if (!_heldInputSent && mouseX == 0 && mouseY == 0 && mouseZ == 0
+            && !_leftDown && !_rightDown && !_midDown && keyMask == 0)
         {
             return;
         }
 
-        if (_commands.SendKeyboardMouse(mouseX, mouseY, mouseZ, _leftDown, _rightDown, keyMask, _midDown))
+        SendKeyboardMouse(mouseX, mouseY, mouseZ, _leftDown, _rightDown, keyMask, _midDown);
+    }
+
+    private void SendKeyboardMouse(int x, int y, int z, bool left, bool right, uint keys, bool middle)
+    {
+        if (_commands.SendKeyboardMouse(x, y, z, left, right, keys, middle, reportFeedback: false))
         {
+            _heldInputSent = left || right || middle || keys != 0;
+            _releasePending = false;
             KeyboardFramesSent++;
         }
     }
@@ -241,7 +225,7 @@ public sealed class InputUplinkBridge : IDisposable
             if (PnxBinCodec.TryEncodeUplink(schemaId, _uplinkSeq, payload, out var frame, out _))
             {
                 _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));
-                if (_commands.SendCustomControl(frame))
+                if (_commands.SendCustomControl(frame, reportFeedback: false))
                 {
                     PeripheralFramesSent++;
                 }

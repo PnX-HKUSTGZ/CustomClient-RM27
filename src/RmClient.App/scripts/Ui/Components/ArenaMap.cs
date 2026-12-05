@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events.Match;
@@ -19,9 +20,93 @@ public partial class ArenaMap : Control
     public event Action<Vector2, string>? MarkerRequested;
     public event Action? MarkersChanged;
 
-    private static event Action<TerminalStore, ArenaMap, IReadOnlyList<(Vector2 Position, string Kind)>>? StoreMarkersSynced;
+    // Both views must make the same decision even if an echo arrives at the window boundary.
+    private static readonly ConditionalWeakTable<TerminalStore, MarkerHistory> StoreMarkers = new();
 
     public const int MaxMarkers = 12;
+    internal const ulong EchoWindowMs = 500;
+    internal Func<ulong> MarkerClock { get => _markers.NowMs; set => _markers.NowMs = value; }
+
+    private enum MarkerSource { None, Local, Remote }
+    private readonly record struct Marker(Vector2 Position, string Kind, MarkerSource Source, ulong AddedAt);
+
+    private sealed class MarkerHistory
+    {
+        public readonly List<Marker> Items = new();
+        public Func<ulong> NowMs = Time.GetTicksMsec;
+        private event Action? Changed;
+        private IDisposable? _local;
+        private IDisposable? _remote;
+
+        public void Attach(TerminalStore? store, Action onChanged)
+        {
+            Changed += onChanged;
+            if (store is null || _local is not null) return;
+            _local = store.Bus.Subscribe<MapMarkerSubmittedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Local));
+            _remote = store.Bus.Subscribe<RemoteMapMarkerReceivedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Remote));
+        }
+
+        public void Detach(Action onChanged)
+        {
+            Changed -= onChanged;
+            if (Changed is not null) return;
+            _local?.Dispose();
+            _remote?.Dispose();
+            _local = _remote = null;
+        }
+
+        private void Receive(NormalizedPoint position, MapMarkerKind kind, MarkerSource source)
+        {
+            if (!position.IsInBounds) return;
+            var point = new Vector2(position.X, position.Y);
+            var code = kind.ToCode();
+            var now = NowMs();
+            var opposite = source == MarkerSource.Local ? MarkerSource.Remote : MarkerSource.Local;
+            var match = -1;
+            // Search only the recent suffix, preferring the oldest pending counterpart for repeated clicks.
+            for (var i = Items.Count - 1; i >= 0; i--)
+            {
+                var marker = Items[i];
+                if (now - marker.AddedAt > EchoWindowMs) break;
+                if (marker.Source == opposite && marker.Kind == code && marker.Position.DistanceSquaredTo(point) < 0.005f * 0.005f)
+                    match = i;
+            }
+            if (match >= 0)
+            {
+                Items[match] = Items[match] with { Source = MarkerSource.None };
+                return;
+            }
+            Add(new Marker(point, code, source, now));
+        }
+
+        public bool Add(Marker marker)
+        {
+            var p = marker.Position;
+            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || p.X < 0f || p.X > 1f || p.Y < 0f || p.Y > 1f
+                || Array.IndexOf(MapMarkerIcon.Kinds, marker.Kind) < 0) return false;
+            Items.Add(marker);
+            if (Items.Count > MaxMarkers) Items.RemoveAt(0);
+            Changed?.Invoke();
+            return true;
+        }
+
+        public bool Undo()
+        {
+            if (Items.Count == 0) return false;
+            Items.RemoveAt(Items.Count - 1);
+            Changed?.Invoke();
+            return true;
+        }
+
+        public int Clear()
+        {
+            var removed = Items.Count;
+            if (removed == 0) return 0;
+            Items.Clear();
+            Changed?.Invoke();
+            return removed;
+        }
+    }
 
     private static readonly string[] CachedIdLabels =
     {
@@ -55,12 +140,13 @@ public partial class ArenaMap : Control
 
     private TerminalStore? _store;
     private readonly List<IDisposable> _subscriptions = new();
-    private readonly List<(Vector2 Position, string Kind)> _markers = new();
+    private MarkerHistory _markers = new();
     private readonly HashSet<(TeamSide Side, int RobotId)> _radarHighlighted = new();
     private bool _hasGeometryHash;
     private ulong _geometryHash;
     private int _geometryAliveCount;
-    private bool _syncedSubscribed;
+
+    public ArenaMap() => _markers.Attach(null, OnMarkersChanged);
 
     public override void _Ready()
     {
@@ -92,18 +178,14 @@ public partial class ArenaMap : Control
         _subscriptions.Add(bus.Subscribe<RobotPositionUpdatedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RobotYawUpdatedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RadarPositionsUpdatedEvent>(OnRadarPositionsUpdated));
-        _subscriptions.Add(bus.Subscribe<MapMarkerSubmittedEvent>(OnLocalMarkerSubmitted));
-        _subscriptions.Add(bus.Subscribe<RemoteMapMarkerReceivedEvent>(OnRemoteMarkerReceived));
+        _markers = StoreMarkers.GetValue(store, static _ => new MarkerHistory());
+        _markers.Attach(store, OnMarkersChanged);
+        OnMarkersChanged();
         _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
         {
             _radarHighlighted.Clear();
             RefreshGeometryIfChanged();
         }));
-        if (!_syncedSubscribed)
-        {
-            StoreMarkersSynced += OnStoreMarkersSynced;
-            _syncedSubscribed = true;
-        }
         _radarHighlighted.Clear();
         _hasGeometryHash = false;
         RefreshGeometryIfChanged();
@@ -122,45 +204,8 @@ public partial class ArenaMap : Control
         RefreshGeometryIfChanged();
     }
 
-    private void OnLocalMarkerSubmitted(MapMarkerSubmittedEvent e)
+    private void OnMarkersChanged()
     {
-        if (!e.Position.IsInBounds)
-        {
-            return;
-        }
-        AddMarkerInternal(new Vector2(e.Position.X, e.Position.Y), e.Kind.ToCode(), broadcast: false);
-    }
-
-    private void OnRemoteMarkerReceived(RemoteMapMarkerReceivedEvent e)
-    {
-        if (!e.Position.IsInBounds)
-        {
-            return;
-        }
-        var nextPos = new Vector2(e.Position.X, e.Position.Y);
-        var kindCode = e.Kind.ToCode();
-        if (_markers.Count > 0)
-        {
-            var last = _markers[^1];
-            if (last.Kind == kindCode && last.Position.DistanceSquaredTo(nextPos) < 0.005f * 0.005f)
-            {
-                return;
-            }
-        }
-        AddMarkerInternal(nextPos, kindCode, broadcast: false);
-    }
-
-    private void OnStoreMarkersSynced(TerminalStore store, ArenaMap source, IReadOnlyList<(Vector2 Position, string Kind)> markers)
-    {
-        if (!ReferenceEquals(store, _store) || ReferenceEquals(source, this))
-        {
-            return;
-        }
-        _markers.Clear();
-        for (var i = 0; i < markers.Count; i++)
-        {
-            _markers.Add(markers[i]);
-        }
         MarkersChanged?.Invoke();
         QueueRedraw();
     }
@@ -172,11 +217,7 @@ public partial class ArenaMap : Control
             sub.Dispose();
         }
         _subscriptions.Clear();
-        if (_syncedSubscribed)
-        {
-            StoreMarkersSynced -= OnStoreMarkersSynced;
-            _syncedSubscribed = false;
-        }
+        _markers.Detach(OnMarkersChanged);
     }
 
     private void RefreshGeometryIfChanged()
@@ -306,74 +347,21 @@ public partial class ArenaMap : Control
         }
 
         var markerRadius = Size.X > 600f ? 19f : 11f;
-        for (var i = 0; i < _markers.Count; i++)
+        foreach (var marker in _markers.Items)
         {
-            var marker = _markers[i];
             var point = marker.Position * Size;
             MapMarkerIcon.DrawIcon(this, marker.Kind, point, markerRadius);
         }
     }
 
-    public int MarkerCount => _markers.Count;
+    public int MarkerCount => _markers.Items.Count;
 
-    public bool AddMarker(Vector2 position, string kind)
-    {
-        return AddMarkerInternal(position, kind, broadcast: true);
-    }
+    public bool AddMarker(Vector2 position, string kind) =>
+        _markers.Add(new Marker(position, kind, MarkerSource.None, _markers.NowMs()));
 
-    private bool AddMarkerInternal(Vector2 position, string kind, bool broadcast)
-    {
-        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y)
-            || position.X < 0f || position.X > 1f || position.Y < 0f || position.Y > 1f
-            || Array.IndexOf(MapMarkerIcon.Kinds, kind) < 0)
-        {
-            return false;
-        }
-        _markers.Add((position, kind));
-        if (_markers.Count > MaxMarkers)
-        {
-            _markers.RemoveAt(0);
-        }
-        MarkersChanged?.Invoke();
-        QueueRedraw();
-        if (broadcast && _store is not null)
-        {
-            StoreMarkersSynced?.Invoke(_store, this, _markers);
-        }
-        return true;
-    }
+    public bool UndoLastMarker() => _markers.Undo();
 
-    public bool UndoLastMarker()
-    {
-        if (_markers.Count == 0)
-        {
-            return false;
-        }
-        _markers.RemoveAt(_markers.Count - 1);
-        MarkersChanged?.Invoke();
-        QueueRedraw();
-        if (_store is not null)
-        {
-            StoreMarkersSynced?.Invoke(_store, this, _markers);
-        }
-        return true;
-    }
-
-    public int ClearMarkers()
-    {
-        var removed = _markers.Count;
-        if (removed > 0)
-        {
-            _markers.Clear();
-            MarkersChanged?.Invoke();
-            QueueRedraw();
-            if (_store is not null)
-            {
-                StoreMarkersSynced?.Invoke(_store, this, _markers);
-            }
-        }
-        return removed;
-    }
+    public int ClearMarkers() => _markers.Clear();
 
     public override void _GuiInput(InputEvent @event)
     {

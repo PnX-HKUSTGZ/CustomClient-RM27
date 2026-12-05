@@ -6,6 +6,7 @@ using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Robot;
+using RmClient.Transport.Protocol.Custom;
 
 namespace RmClient.App.Ui.CustomProtocol;
 
@@ -15,18 +16,18 @@ namespace RmClient.App.Ui.CustomProtocol;
 /// Supports layers 0..9, add/modify/delete operations, line/rect/circle/ellipse/arc/float/int/char primitives,
 /// and zero child-node allocations per frame.
 /// </summary>
-public partial class CustomProtocolRenderer : Control
+public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
 {
     public const float ReferenceWidth = 1920f;
     public const float ReferenceHeight = 1080f;
-    public const int MaxLayerIndex = 9;
+    public const int MaxLayerIndex = GraphicCommandReader.MaxLayer;
 
-    public const ushort CmdDeleteLayer = 0x0100;
-    public const ushort CmdDrawOne = 0x0101;
-    public const ushort CmdDrawTwo = 0x0102;
-    public const ushort CmdDrawFive = 0x0103;
-    public const ushort CmdDrawSeven = 0x0104;
-    public const ushort CmdDrawChar = 0x0110;
+    public const ushort CmdDeleteLayer = GraphicCommandReader.DeleteLayer;
+    public const ushort CmdDrawOne = GraphicCommandReader.DrawOne;
+    public const ushort CmdDrawTwo = GraphicCommandReader.DrawTwo;
+    public const ushort CmdDrawFive = GraphicCommandReader.DrawFive;
+    public const ushort CmdDrawSeven = GraphicCommandReader.DrawSeven;
+    public const ushort CmdDrawChar = GraphicCommandReader.DrawChar;
 
     private const byte OpNone = 0;
     private const byte OpAdd = 1;
@@ -42,8 +43,7 @@ public partial class CustomProtocolRenderer : Control
     private const byte FigureInt = 6;
     private const byte FigureChar = 7;
 
-    private const int FigureBytes = 15;
-    private const int CharTextBytes = 30;
+    private const int FigureBytes = GraphicCommandReader.FigureBytes;
 
     private readonly Dictionary<uint, GraphicPrimitive>[] _layers = CreateLayerArray();
     private IDisposable? _subscription;
@@ -110,41 +110,9 @@ public partial class CustomProtocolRenderer : Control
 
     public bool IngestPayload(ReadOnlySpan<byte> payload)
     {
-        if (payload.Length < 2)
-        {
-            return false;
-        }
-
-        // Unwrap optional 0xA5 SOF header or raw RoboMaster sub-cmd_id frame.
-        var span = payload;
-        if (span[0] == 0xA5 && span.Length >= 9)
-        {
-            var dataLen = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(1, 2));
-            if (5 + 2 + dataLen + 2 <= span.Length)
-            {
-                var subCmdId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(5, 2));
-                if (IsSupportedDataCmd(subCmdId))
-                {
-                    var body = span.Slice(7, dataLen);
-                    // Skip 6-byte interaction header (data_cmd_id, sender_id, receiver_id) if present inside data.
-                    return DispatchCommand(subCmdId, body);
-                }
-            }
-        }
-
-        var cmdId = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(0, 2));
-        if (IsSupportedDataCmd(cmdId))
-        {
-            return DispatchCommand(cmdId, span.Slice(2));
-        }
-
-        // Fallback: raw 15-byte figure structs directly packed without command header.
-        if (span.Length % FigureBytes == 0)
-        {
-            return ApplyFigures(span, span.Length / FigureBytes);
-        }
-
-        return false;
+        var changed = GraphicCommandReader.Apply(payload, this);
+        if (changed) QueueRedraw();
+        return changed;
     }
 
     /// <summary>
@@ -191,115 +159,16 @@ public partial class CustomProtocolRenderer : Control
         }
     }
 
-    private bool DispatchCommand(ushort cmdId, ReadOnlySpan<byte> body)
+    void IGraphicCommandSink.ClearGraphics(byte? layer)
     {
-        // Strip optional 6-byte [data_cmd(2), sender(2), receiver(2)] envelope if body starts with interaction header.
-        if (cmdId == CmdDeleteLayer && body.Length == 8)
-        {
-            body = body.Slice(6, 2);
-        }
-        else if (cmdId == CmdDrawOne && body.Length == 6 + FigureBytes)
-        {
-            body = body.Slice(6);
-        }
-        else if (cmdId == CmdDrawTwo && body.Length == 6 + FigureBytes * 2)
-        {
-            body = body.Slice(6);
-        }
-        else if (cmdId == CmdDrawFive && body.Length == 6 + FigureBytes * 5)
-        {
-            body = body.Slice(6);
-        }
-        else if (cmdId == CmdDrawSeven && body.Length == 6 + FigureBytes * 7)
-        {
-            body = body.Slice(6);
-        }
-        else if (cmdId == CmdDrawChar && body.Length == 6 + FigureBytes + CharTextBytes)
-        {
-            body = body.Slice(6);
-        }
-
-        switch (cmdId)
-        {
-            case CmdDeleteLayer:
-                if (body.Length < 2)
-                {
-                    return false;
-                }
-                if (body[0] == 2)
-                {
-                    ClearAll();
-                    return true;
-                }
-                if (body[0] == 1)
-                {
-                    ClearLayer(body[1]);
-                    return true;
-                }
-                return false;
-
-            case CmdDrawOne:
-                return ApplyFigures(body, 1);
-
-            case CmdDrawTwo:
-                return ApplyFigures(body, 2);
-
-            case CmdDrawFive:
-                return ApplyFigures(body, 5);
-
-            case CmdDrawSeven:
-                return ApplyFigures(body, 7);
-
-            case CmdDrawChar:
-                return ApplyCharFigure(body);
-
-            default:
-                return false;
-        }
+        if (layer is { } index) ClearLayer(index);
+        else ClearAll();
     }
 
-    private bool ApplyFigures(ReadOnlySpan<byte> data, int count)
+    bool IGraphicCommandSink.ApplyFigure(ReadOnlySpan<byte> figure, ReadOnlySpan<byte> text)
     {
-        if (data.Length < count * FigureBytes)
-        {
-            return false;
-        }
-
-        var changed = false;
-        for (var i = 0; i < count; i++)
-        {
-            var primitive = ParseFigure(data.Slice(i * FigureBytes, FigureBytes), text: string.Empty);
-            changed |= ApplyPrimitive(primitive);
-        }
-
-        if (changed)
-        {
-            QueueRedraw();
-        }
-        return changed;
-    }
-
-    private bool ApplyCharFigure(ReadOnlySpan<byte> data)
-    {
-        if (data.Length < FigureBytes + CharTextBytes)
-        {
-            return false;
-        }
-
-        var textSlice = data.Slice(FigureBytes, CharTextBytes);
-        var zeroIdx = textSlice.IndexOf((byte)0);
-        if (zeroIdx >= 0)
-        {
-            textSlice = textSlice.Slice(0, zeroIdx);
-        }
-        var text = Encoding.UTF8.GetString(textSlice);
-        var primitive = ParseFigure(data.Slice(0, FigureBytes), text);
-        if (ApplyPrimitive(primitive))
-        {
-            QueueRedraw();
-            return true;
-        }
-        return false;
+        var end = text.IndexOf((byte)0);
+        return ApplyPrimitive(ParseFigure(figure, Encoding.UTF8.GetString(end < 0 ? text : text[..end])));
     }
 
     private bool ApplyPrimitive(GraphicPrimitive primitive)
@@ -517,9 +386,6 @@ public partial class CustomProtocolRenderer : Control
         BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(7, 4), word2);
         BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(11, 4), word3);
     }
-
-    private static bool IsSupportedDataCmd(ushort cmdId) =>
-        cmdId is CmdDeleteLayer or CmdDrawOne or CmdDrawTwo or CmdDrawFive or CmdDrawSeven or CmdDrawChar;
 
     private static Color ResolveColor(byte colorId) => colorId switch
     {

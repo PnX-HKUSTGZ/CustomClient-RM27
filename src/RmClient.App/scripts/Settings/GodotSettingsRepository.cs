@@ -29,8 +29,11 @@ public sealed class GodotSettingsRepository : ISettingsRepository
         _jsonPath = string.IsNullOrWhiteSpace(customPath) ? ResolveDefaultJsonPath() : customPath;
     }
 
-    public static string ResolveDefaultJsonPath()
+    public static string ResolveDefaultJsonPath(string? profileSuffix = null)
     {
+        var fileName = string.IsNullOrWhiteSpace(profileSuffix)
+            ? "client_settings.json"
+            : $"client_settings_{profileSuffix.Trim()}.json";
         var resRoot = ProjectSettings.GlobalizePath("res://");
         if (!string.IsNullOrWhiteSpace(resRoot) && Directory.Exists(resRoot))
         {
@@ -38,10 +41,10 @@ public sealed class GodotSettingsRepository : ISettingsRepository
             var parentRepo = Path.GetDirectoryName(repoConfigDir);
             if (parentRepo is not null && File.Exists(Path.Combine(parentRepo, "RmClient.sln")))
             {
-                return Path.Combine(repoConfigDir, "client_settings.json");
+                return Path.Combine(repoConfigDir, fileName);
             }
         }
-        return Path.Combine(ProjectSettings.GlobalizePath("user://"), "config", "client_settings.json");
+        return Path.Combine(ProjectSettings.GlobalizePath("user://"), "config", fileName);
     }
 
     public bool TryLoad(out Dictionary<string, object?> values, out int errorCode)
@@ -76,6 +79,7 @@ public sealed class GodotSettingsRepository : ISettingsRepository
 
     public int Save(IReadOnlyDictionary<string, object> values)
     {
+        var tempPath = $"{_jsonPath}.{System.Environment.ProcessId}.tmp";
         try
         {
             var dir = Path.GetDirectoryName(_jsonPath);
@@ -84,11 +88,22 @@ public sealed class GodotSettingsRepository : ISettingsRepository
                 Directory.CreateDirectory(dir);
             }
             var json = JsonSerializer.Serialize(values, JsonOptions);
-            File.WriteAllText(_jsonPath, json);
+            File.WriteAllText(tempPath, json, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tempPath, _jsonPath, overwrite: true);
             return 0;
         }
         catch (Exception ex)
         {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch
+            {
+            }
             GD.PushError($"Failed to save JSON settings to {_jsonPath}: {ex.Message}");
             return -1;
         }
@@ -128,7 +143,9 @@ public sealed class GodotSettingsRepository : ISettingsRepository
     {
         JsonValueKind.True => true,
         JsonValueKind.False => false,
-        JsonValueKind.Number => element.TryGetInt32(out var i) ? i : (float)element.GetDouble(),
+        JsonValueKind.Number when element.TryGetInt32(out var i) => i,
+        JsonValueKind.Number when element.TryGetInt64(out var l) => l,
+        JsonValueKind.Number => (float)element.GetDouble(),
         JsonValueKind.String => element.GetString(),
         _ => null,
     };

@@ -164,6 +164,8 @@ public static class AppSelfTest
             Check(mapPanel.ArenaMapView.MarkerCount == 1, "ArenaMap tracks marker count");
             Check(mapPanel.ArenaMapView.UndoLastMarker(), "ArenaMap undoes last marker");
             Check(mapPanel.ArenaMapView.MarkerCount == 0, "ArenaMap marker count returns to 0");
+
+            CheckMarkerEchoes(root, mapPanel.ArenaMapView, hud.Minimap, Check);
         }
 
         // 7. Stage panels (Rune / Deployment) exported ActionName check
@@ -600,10 +602,196 @@ public static class AppSelfTest
               && root.Store.State.TeamCoordination.ActiveFocus.IsHighSpeedSpin,
             "TeamCoordination.ActiveFocus updates EnemyId=4 and IsHighSpeedSpin=true");
 
+        // 20. RuntimeSessionHost lifecycle & demo telemetry transitions
+        var hostBus = new RmClient.Core.Events.EventBus();
+        var hostStore = new TerminalStore(hostBus, DemoScenario.CreateInitialState);
+        var hostCmds = new TerminalCommands(hostStore);
+        var hostDisp = new GodotMainThreadDispatcher();
+        using var host = new RuntimeSessionHost(hostStore, hostCmds, hostDisp, () => { }, _ => { }, _ => { });
+        var baseMqtt = new MqttConnectionConfig(false, "127.0.0.1", 3333, "3", "nested");
+        var baseMulti = new MultiClientConfig(ClientRole.Standalone, "127.0.0.1", 13333, TeamSyncMode.Off, "127.0.0.1", 13400, false);
+
+        host.Sync(baseMqtt, baseMulti, staticDemo: false);
+        var initialClock = hostStore.State.RemainingSeconds;
+        host.Tick(1.1);
+        Check(hostStore.State.RemainingSeconds < initialClock, "Normal demo mode advances RemainingSeconds on Tick(1.1)");
+
+        var prevTelemetry = host.Telemetry;
+        var coordMulti = baseMulti with { TeamSyncMode = TeamSyncMode.MapClickMacro };
+        host.Sync(baseMqtt, coordMulti, staticDemo: false);
+        Check(ReferenceEquals(host.Telemetry, prevTelemetry), "Changing TeamSyncMode does not recreate Telemetry instance");
+
+        var secondaryMulti = coordMulti with { Role = ClientRole.Secondary };
+        host.Sync(baseMqtt, secondaryMulti, staticDemo: false);
+        host.Sync(baseMqtt, baseMulti, staticDemo: false);
+        var resumedClock = hostStore.State.RemainingSeconds;
+        host.Tick(1.1);
+        Check(hostStore.State.RemainingSeconds < resumedClock, "Returning from Secondary to normal demo resumes RemainingSeconds");
+
+        var staticStore = new TerminalStore(new RmClient.Core.Events.EventBus(), DemoScenario.CreateInitialState);
+        using var staticHost = new RuntimeSessionHost(staticStore, new TerminalCommands(staticStore), hostDisp, () => { }, _ => { }, _ => { });
+        staticHost.Sync(baseMqtt, baseMulti, staticDemo: true);
+        var staticClock = staticStore.State.RemainingSeconds;
+        staticHost.Tick(1.1);
+        Check(staticStore.State.RemainingSeconds == staticClock, "Static demo mode keeps RemainingSeconds unchanged on Tick(1.1)");
+
+        CheckKeyboardRelease(Check);
+        CheckSettingsRoundTrip(Check);
         root.Store.ResetDemo();
 
         GD.Print($"Godot C# SelfTest summary: {checks - failures.Count}/{checks} passed, {failures.Count} failed.");
         root.GetTree().Quit(failures.Count == 0 ? 0 : 1);
+    }
+
+    private static void CheckKeyboardRelease(Action<bool, string> check)
+    {
+        var store = new TerminalStore();
+        var commands = new TerminalCommands(store);
+        var transport = new SelfTestCommandTransport();
+        commands.SetTransport(transport);
+        uint keys = 0;
+        using var bridge = new InputUplinkBridge(commands, new UserSettingsService(store.Bus), () => keys);
+        using var mouse = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true };
+        const double tick = 0.02;
+
+        bridge.Tick(tick, combatInputAllowed: true);
+        check(transport.KeyboardCalls.Count == 0, "Initially idle keyboard/mouse does not send frames");
+        keys = 1;
+        bridge.Tick(tick, combatInputAllowed: true);
+        keys = 0;
+        bridge.Tick(tick, combatInputAllowed: true);
+        bridge.Tick(tick, combatInputAllowed: true);
+        check(transport.KeyboardCalls.SequenceEqual(new[] { (0, 0, 0, false, false, 1u, false), default }),
+            "Releasing the last keyboard key sends exactly one neutral frame");
+
+        transport.KeyboardCalls.Clear();
+        bridge.OnInputEvent(mouse, combatInputAllowed: true);
+        bridge.Tick(tick, combatInputAllowed: true);
+        mouse.Pressed = false;
+        bridge.OnInputEvent(mouse, combatInputAllowed: true);
+        bridge.Tick(tick, combatInputAllowed: true);
+        check(transport.KeyboardCalls.SequenceEqual(new[] { (0, 0, 0, true, false, 0u, false), default }),
+            "Releasing the last mouse button sends exactly one neutral frame");
+
+        transport.KeyboardCalls.Clear();
+        keys = 2;
+        bridge.Tick(tick, combatInputAllowed: true);
+        transport.AcceptKeyboard = false;
+        bridge.Tick(tick, combatInputAllowed: false);
+        transport.AcceptKeyboard = true;
+        bridge.Tick(tick, combatInputAllowed: false);
+        bridge.Tick(tick, combatInputAllowed: false);
+        check(transport.KeyboardCalls.SequenceEqual(new[] { (0, 0, 0, false, false, 2u, false), default, default }),
+            "Suppression releases held input without resampling keys and retries a rejected release");
+        check(bridge.KeyboardFramesSent == 6, "Rejected release does not count as a sent frame");
+
+        transport.KeyboardCalls.Clear();
+        using var motion = new InputEventMouseMotion { Relative = new Vector2(3f, 0f) };
+        keys = 0;
+        bridge.OnInputEvent(motion, combatInputAllowed: true);
+        bridge.Tick(tick, combatInputAllowed: true);
+        bridge.Tick(tick, combatInputAllowed: true);
+        check(transport.KeyboardCalls.SequenceEqual(new[] { (3, 0, 0, false, false, 0u, false) }),
+            "Pure relative motion does not require an extra release frame");
+    }
+
+    private static void CheckSettingsRoundTrip(Action<bool, string> check)
+    {
+        var dir = System.IO.Directory.CreateTempSubdirectory("rmclient-settings-test-");
+        try
+        {
+            var path = System.IO.Path.Combine(dir.FullName, "settings.json");
+            var source = new UserSettingsService(new RmClient.Core.Events.EventBus(), new Settings.GodotSettingsRepository(path));
+            source.Current.MqttPort = 4333;
+            source.Current.VideoPort = 4334;
+            source.Current.RelayPort = 14333;
+            source.Current.FpsLimit = 144;
+            source.Current.InputUplinkHz = 50;
+            source.Current.Volume = 42.5f;
+            check(source.Save() == 0, "Non-default settings save to JSON");
+
+            var loaded = new UserSettingsService(new RmClient.Core.Events.EventBus(), new Settings.GodotSettingsRepository(path));
+            check(loaded.Load() == 0, "A new service reloads the saved JSON");
+            check(loaded.Current.MqttPort == 4333 && loaded.Current.VideoPort == 4334 && loaded.Current.RelayPort == 14333,
+                "MQTT, video and relay ports survive a JSON round trip");
+            check(loaded.Current.FpsLimit == 144 && loaded.Current.InputUplinkHz == 50,
+                "Frame and input uplink rates survive a JSON round trip");
+            check(loaded.Current.Volume == 42.5f, "Fractional settings still survive a JSON round trip");
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    private static void CheckMarkerEchoes(AppRoot root, ArenaMap map, ArenaMap minimap, Action<bool, string> check)
+    {
+        var position = new NormalizedPoint(0.4f, 0.5f);
+        var local = new MapMarkerSubmittedEvent(position, MapMarkerKind.Attack, TerminalCommands.TeamReceiver);
+        var remote = new RemoteMapMarkerReceivedEvent(new NormalizedPoint(0.401f, 0.5f), MapMarkerKind.Attack, 0, 1, 0, 0);
+        var other = new MapMarkerSubmittedEvent(position, MapMarkerKind.Defend, TerminalCommands.TeamReceiver);
+        void Publish(bool isLocal)
+        {
+            if (isLocal) root.Bus.Publish(local);
+            else root.Bus.Publish(remote);
+        }
+        void Expect(int count, string reason) => check(map.MarkerCount == count && minimap.MarkerCount == count,
+            $"{reason}: map={map.MarkerCount}, minimap={minimap.MarkerCount}, expected={count}");
+
+        var savedClock = map.MarkerClock;
+        ulong now = 0;
+        map.MarkerClock = () => now;
+        try
+        {
+            foreach (var localFirst in new[] { true, false })
+            {
+                var order = localFirst ? "local-first" : "remote-first";
+                map.ClearMarkers();
+                Publish(localFirst);
+                root.Bus.Publish(other);
+                Expect(2, $"{order} keeps an intervening mark of another kind");
+                now += ArenaMap.EchoWindowMs;
+                Publish(!localFirst);
+                Expect(2, $"{order} pairs at the deadline across an intervening kind");
+                Publish(!localFirst);
+                Expect(3, $"{order} cannot reuse a consumed echo");
+
+                minimap.ClearMarkers();
+                Publish(localFirst);
+                now++;
+                Publish(localFirst);
+                Expect(2, $"{order} retains repeated marks from one source");
+                Publish(!localFirst);
+                now += ArenaMap.EchoWindowMs;
+                Publish(!localFirst);
+                Expect(2, $"{order} pairs each repeat once, oldest pending first");
+
+                map.ClearMarkers();
+                Publish(localFirst);
+                now += ArenaMap.EchoWindowMs + 1;
+                Publish(!localFirst);
+                Expect(2, $"{order} does not merge an expired match");
+            }
+
+            map.ClearMarkers();
+            root.Bus.Publish(local);
+            root.Bus.Publish(other);
+            minimap.UndoLastMarker();
+            root.Bus.Publish(remote);
+            Expect(1, "Undo on the minimap preserves the remaining pending mark");
+            root.Bus.Publish(local);
+            map.UndoLastMarker();
+            root.Bus.Publish(remote);
+            Expect(2, "Undo removes only the deleted mark's pairing eligibility");
+            minimap.ClearMarkers();
+            root.Bus.Publish(local);
+            Expect(1, "Clear removes pending echoes in both views");
+        }
+        finally
+        {
+            map.ClearMarkers();
+            map.MarkerClock = savedClock;
+        }
     }
 
     private static Rect2? ComputeActualZoneVisualRect(BattleHud hud, string zoneId)
@@ -769,6 +957,8 @@ public static class AppSelfTest
     {
         public bool IsLive => true;
         public int PurchaseCalls { get; private set; }
+        public bool AcceptKeyboard { get; set; } = true;
+        public List<(int X, int Y, int Z, bool Left, bool Right, uint Keys, bool Middle)> KeyboardCalls { get; } = new();
 
         public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
         {
@@ -784,7 +974,11 @@ public static class AppSelfTest
         public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
         public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
         public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
-        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");
+        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown)
+        {
+            KeyboardCalls.Add((mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown));
+            return new(AcceptKeyboard, AcceptKeyboard ? "ok" : "test rejection");
+        }
         public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
     }
 }

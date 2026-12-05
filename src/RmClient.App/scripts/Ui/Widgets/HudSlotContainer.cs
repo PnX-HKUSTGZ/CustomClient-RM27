@@ -18,6 +18,7 @@ public partial class HudSlotContainer : Control
     private IHudWidget? _mountedWidget;
 
     public string? MountedWidgetId => _mountedWidgetId;
+    public IHudWidget? MountedWidget => _mountedWidget;
     public bool HasMountedWidget => _mountedWidget is not null;
 
     public override void _ExitTree()

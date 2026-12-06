@@ -333,10 +333,10 @@ install_apt_deps() {
     p="$(pick_first_pkg libicu74 libicu72 libicu70 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
     p="$(pick_first_pkg libssl3t64 libssl3 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
 
-    "${apt_prefix[@]}" DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
+    "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
 
     echo "=== Installing optional VA-API hardware decode drivers (best-effort) ==="
-    "${apt_prefix[@]}" DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
         intel-media-va-driver mesa-va-drivers vainfo || true
 }
 

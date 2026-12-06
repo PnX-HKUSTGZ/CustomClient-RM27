@@ -17,6 +17,7 @@ export_presets.cfg
 
 # Artifacts & logs
 artifacts/
+config/
 *.log
 *.tmp
 

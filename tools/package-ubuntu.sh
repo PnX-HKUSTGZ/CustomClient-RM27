@@ -125,17 +125,24 @@ fi
 echo "=== [2/6] Syncing repository to Linux build workspace ==="
 mkdir -p "$BUILD_REPO"
 rsync -a --delete \
-    --exclude ".git" \
-    --exclude "artifacts" \
-    --exclude "vendor" \
-    --exclude "references" \
-    --exclude "archive" \
-    --exclude "config" \
-    --exclude "TestResults" \
-    --exclude "bin" \
-    --exclude "obj" \
-    --exclude ".godot" \
+    --include 'src/RmClient.App/addons/rm_video/bin/' \
+    --include 'src/RmClient.App/addons/rm_video/bin/**' \
+    --exclude '/.git/' \
+    --exclude '/artifacts/' \
+    --exclude '/vendor/' \
+    --exclude '/references/' \
+    --exclude '/archive/' \
+    --exclude '/config/' \
+    --exclude '/TestResults/' \
+    --exclude '**/bin/' \
+    --exclude '**/obj/' \
+    --exclude '**/.godot/' \
     "$REPO_ROOT/" "$BUILD_REPO/"
+
+if ! grep -q '^project/solution_directory=' "$BUILD_REPO/src/RmClient.App/project.godot"; then
+    sed -i 's|^project/assembly_name="RmClient.App"|project/assembly_name="RmClient.App"\nproject/solution_directory="../.."|' \
+        "$BUILD_REPO/src/RmClient.App/project.godot"
+fi
 
 cat > "$BUILD_REPO/src/RmClient.App/export_presets.cfg" <<'EOF'
 [preset.0]
@@ -186,8 +193,8 @@ for required in \
     "$APP_STAGE/RmClient.x86_64" \
     "$APP_STAGE/RmClient.pck" \
     "$APP_STAGE/librm_video.so" \
-    "$APP_STAGE/data_RmClient_linuxbsd_x86_64/RmClient.App.dll" \
-    "$APP_STAGE/data_RmClient_linuxbsd_x86_64/libcoreclr.so"; do
+    "$APP_STAGE/data_RmClient.App_linuxbsd_x86_64/RmClient.App.dll" \
+    "$APP_STAGE/data_RmClient.App_linuxbsd_x86_64/libcoreclr.so"; do
     if [[ ! -e "$required" ]]; then
         echo "Error: Missing expected exported file: $required" >&2
         exit 1

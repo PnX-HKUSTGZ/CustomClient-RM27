@@ -102,4 +102,8 @@ Write-Host "=== 4. Godot --headless C# --self-test ==="
 & $resolvedGodot --headless --path $appPath -- --static-demo --self-test
 if ($LASTEXITCODE -ne 0) { throw "Godot self-test failed (exit $LASTEXITCODE)" }
 
+Write-Host "=== 5. Standalone Godot receiver ==="
+python "$PSScriptRoot/native/verify_receiver.py" $resolvedGodot
+if ($LASTEXITCODE -ne 0) { throw "Receiver verification failed (exit $LASTEXITCODE)" }
+
 Write-Host "All verification checks passed."

@@ -43,47 +43,54 @@ fi
 
 CACHE_ROOT="$HOME/.cache/rm27-release-build"
 APP_STAGE="$CACHE_ROOT/stage-v$VERSION/app"
-if [[ ! -x "$APP_STAGE/RmClient.x86_64" ]]; then
-    echo "=== [1/4] Exported app stage not found; running package-ubuntu.sh first ==="
-    bash "$SCRIPT_DIR/package-ubuntu.sh" --version "$VERSION" --output-dir "$OUTPUT_DIR"
-else
-    echo "=== [1/4] Reusing exported self-contained app stage from $APP_STAGE ==="
-fi
+echo "=== [1/4] Exporting the client from this checkout ==="
+bash "$SCRIPT_DIR/package-ubuntu.sh" --version "$VERSION" --output-dir "$OUTPUT_DIR"
 
 mkdir -p "$CACHE_ROOT" "$OUTPUT_DIR"
 
-UPSTREAM_DIR="$CACHE_ROOT/rm_udp_streamer"
-UPSTREAM_URL="https://github.com/PnX-HKUSTGZ/rm_udp_streamer.git"
-echo "=== [2/4] Fetching rm_video native source from $UPSTREAM_URL ==="
-if [[ -d "$UPSTREAM_DIR/.git" ]]; then
-    git -C "$UPSTREAM_DIR" fetch --depth 1 origin master
-    git -C "$UPSTREAM_DIR" checkout --force FETCH_HEAD
-else
-    rm -rf "$UPSTREAM_DIR"
-    git clone --depth 1 "$UPSTREAM_URL" "$UPSTREAM_DIR"
-fi
-
-if [[ ! -f "$UPSTREAM_DIR/native/CMakeLists.txt" ]]; then
-    echo "Error: Missing native/CMakeLists.txt in $UPSTREAM_DIR" >&2
-    exit 1
-fi
+NATIVE_DIR="$REPO_ROOT/src/RmClient.Native"
+git -C "$REPO_ROOT" submodule update --init -- src/RmClient.Native/third_party/godot-cpp
 
 KIT_NAME="CustomClient-RM27-v${VERSION}-ubuntu-build-kit"
 KIT_STAGE="$CACHE_ROOT/build-kit-stage-v${VERSION}/$KIT_NAME"
 rm -rf "$KIT_STAGE"
-mkdir -p "$KIT_STAGE/app" "$KIT_STAGE/assets" "$KIT_STAGE/rm_video_src/native"
+mkdir -p "$KIT_STAGE/app" "$KIT_STAGE/assets" "$KIT_STAGE/rm_video_src"
 
-echo "=== [3/4] Assembling build kit stage ==="
+echo "=== [2/4] Assembling build kit stage ==="
 cp -a "$APP_STAGE/." "$KIT_STAGE/app/"
 rm -f "$KIT_STAGE/app/librm_video.so"
+# Keep the original kit identified as the prebuilt reference, alongside its manifest.
+mkdir -p "$KIT_STAGE/assets/prebuilt"
+mv "$KIT_STAGE/app/prebuilt.json" "$KIT_STAGE/app/redistribution" "$KIT_STAGE/assets/prebuilt/"
 cp "$REPO_ROOT/src/RmClient.App/assets/icon.svg" "$KIT_STAGE/assets/customclient-rm27.svg"
 cp "$SCRIPT_DIR/ubuntu/install-common.sh" "$KIT_STAGE/assets/install-common.sh"
 
-rsync -a --delete \
-    --exclude ".git" \
-    --exclude "build" \
-    --exclude ".gdignore" \
-    "$UPSTREAM_DIR/native/" "$KIT_STAGE/rm_video_src/native/"
+cp "$REPO_ROOT/CMakeLists.txt" "$KIT_STAGE/rm_video_src/"
+mkdir -p "$KIT_STAGE/rm_video_src/src/RmClient.Native"
+NATIVE_STAGE="$KIT_STAGE/rm_video_src/src/RmClient.Native"
+cp -a "$NATIVE_DIR/CMakeLists.txt" "$NATIVE_DIR/rm_video" "$NATIVE_STAGE/"
+mkdir -p "$NATIVE_STAGE/third_party/godot-cpp"
+rsync -a --exclude='.git' --exclude='__pycache__' "$NATIVE_DIR/third_party/godot-cpp/" "$NATIVE_STAGE/third_party/godot-cpp/"
+cp "$REPO_ROOT/tools/native/dependencies.linux.lock.json" "$KIT_STAGE/assets/"
+echo "=== [3/4] Collecting pinned dependency sources ==="
+# The distribution kit contains the matching FFmpeg and nv-codec-headers source tarballs.
+ADDON="$REPO_ROOT/src/RmClient.App/addons/rm_video"
+python3 - "$ADDON" "$KIT_STAGE/assets" <<'PY'
+import hashlib, json, pathlib, shutil, sys, zipfile
+addon, assets = map(pathlib.Path, sys.argv[1:])
+entry = json.loads((addon / 'prebuilt.json').read_bytes())['artifacts']['ubuntu2404-intel-x86_64']
+kit = addon / entry['redistribution']
+lock_bytes = (assets / 'dependencies.linux.lock.json').read_bytes()
+if (hashlib.sha256(kit.read_bytes()).hexdigest() != entry['kit_archive_sha256'] or
+        hashlib.sha256(lock_bytes).hexdigest() != entry['dependency_lock_sha256']):
+    sys.exit('Ubuntu dependency lock or redistribution kit differs from prebuilt.json')
+lock = json.loads(lock_bytes)
+with zipfile.ZipFile(kit) as archive:
+    for name, dependency in [('ffmpeg', 'ffmpeg'), ('nv-codec-headers', 'nv_codec_headers')]:
+        member = f"relink/sources/{name}-{lock[dependency]['commit']}.tar.gz"
+        with archive.open(member) as source, (assets / (name + '.tar.gz')).open('wb') as output:
+            shutil.copyfileobj(source, output)
+PY
 
 cat > "$KIT_STAGE/build-and-install.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -96,13 +103,6 @@ BUILD_ONLY=0
 USER_MODE=0
 NO_APT=0
 JOBS="$(nproc 2>/dev/null || echo 4)"
-
-NVCODEC_URL="https://github.com/FFmpeg/nv-codec-headers.git"
-NVCODEC_COMMIT="f2053071ea93137255b6dcf42e9b4c9e0965a44e"
-FFMPEG_URL="https://github.com/FFmpeg/FFmpeg.git"
-FFMPEG_COMMIT="1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7"
-GODOT_CPP_URL="https://github.com/godotengine/godot-cpp.git"
-GODOT_CPP_COMMIT="e83fd0904c13356ed1d4c3d09f8bb9132bdc6b77"
 
 usage() {
     cat <<'USAGE'
@@ -160,12 +160,12 @@ fi
 
 if [[ $NO_APT -eq 0 ]]; then
     echo "=== [1/5] Installing build & runtime dependencies via apt ==="
-    install_apt_deps build-essential cmake pkg-config nasm yasm git python3 libva-dev libdrm-dev
+    install_apt_deps build-essential cmake pkg-config nasm yasm python3 libva-dev libdrm-dev
 else
     echo "=== [1/5] Skipping apt dependency installation (--no-apt) ==="
 fi
 
-for cmd in git cmake make gcc g++ pkg-config nasm; do
+for cmd in tar cmake make gcc g++ pkg-config nasm; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         echo "Error: Required build tool '$cmd' not found. Run without --no-apt or install it via apt." >&2
         exit 1
@@ -181,44 +181,12 @@ OUT_DIR="$HERE/out"
 
 mkdir -p "$SRC_DIR" "$BUILD_DIR" "$OUT_DIR"
 
-fetch_git_commit() {
-    local url="$1"
-    local commit="$2"
-    local dest="$3"
-    local name="$4"
-
-    if [[ -d "$dest/.git" ]]; then
-        local current
-        current="$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)"
-        if [[ "$current" == "$commit" ]]; then
-            echo "[ok] $name already checked out at $commit"
-            return 0
-        fi
-    fi
-
-    echo "Fetching $name ($commit)..."
-    rm -rf "$dest"
-    mkdir -p "$dest"
-    git -C "$dest" init -q
-    git -C "$dest" remote add origin "$url"
-    if ! git -C "$dest" fetch --depth 1 origin "$commit"; then
-        echo "[warn] Shallow fetch by commit failed for $name, falling back to full clone..."
-        rm -rf "$dest"
-        git clone "$url" "$dest"
-        git -C "$dest" checkout --force "$commit"
-        return 0
-    fi
-    git -C "$dest" checkout --force FETCH_HEAD
-}
-
-echo "=== [2/5] Fetching pinned open-source build dependencies ==="
+echo "=== [2/5] Preparing bundled FFmpeg and nv-codec-headers sources ==="
 NVCODEC_SRC="$SRC_DIR/nv-codec-headers"
 FFMPEG_SRC="$SRC_DIR/ffmpeg"
-GODOT_CPP_SRC="$SRC_DIR/godot-cpp"
-
-fetch_git_commit "$NVCODEC_URL" "$NVCODEC_COMMIT" "$NVCODEC_SRC" "nv-codec-headers"
-fetch_git_commit "$FFMPEG_URL" "$FFMPEG_COMMIT" "$FFMPEG_SRC" "FFmpeg"
-fetch_git_commit "$GODOT_CPP_URL" "$GODOT_CPP_COMMIT" "$GODOT_CPP_SRC" "godot-cpp"
+mkdir -p "$NVCODEC_SRC" "$FFMPEG_SRC"
+tar -xzf "$HERE/assets/nv-codec-headers.tar.gz" --strip-components=1 -C "$NVCODEC_SRC"
+tar -xzf "$HERE/assets/ffmpeg.tar.gz" --strip-components=1 -C "$FFMPEG_SRC"
 
 echo "=== [3/5] Building static LGPL FFmpeg (with VA-API / DRM / NVDEC) ==="
 if [[ ! -f "$FFMPEG_PREFIX/lib/libavcodec.a" || ! -f "$FFMPEG_PREFIX/lib/pkgconfig/libavutil.pc" ]]; then
@@ -269,13 +237,12 @@ fi
 
 echo "=== [4/5] Building native librm_video.so against local glibc ==="
 rm -rf "$BUILD_DIR/rm_video"
-cmake -S "$HERE/rm_video_src/native" -B "$BUILD_DIR/rm_video" \
+cmake -S "$HERE/rm_video_src" -B "$BUILD_DIR/rm_video" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DFFMPEG_ROOT="$FFMPEG_PREFIX" \
-    -DGODOT_CPP_DIR="$GODOT_CPP_SRC"
+    -DFFMPEG_ROOT="$FFMPEG_PREFIX"
 cmake --build "$BUILD_DIR/rm_video" -j"$JOBS"
 
-BUILT_SO="$HERE/rm_video_src/addons/rm_video/bin/librm_video.so"
+BUILT_SO="$BUILD_DIR/rm_video/bin/librm_video.so"
 if [[ ! -f "$BUILT_SO" ]]; then
     echo "Error: Expected compiled library not found at $BUILT_SO" >&2
     exit 1
@@ -355,7 +322,7 @@ tar -C "$(dirname "$KIT_STAGE")" -czf "$KIT_OUT" "$KIT_NAME"
 
 (
     cd "$OUTPUT_DIR"
-    sha256sum "${KIT_NAME}.tar.gz" > SHA256SUMS.txt
+    sha256sum "${KIT_NAME}.tar.gz" >> SHA256SUMS.txt
 )
 
 echo "=== Build kit packaging complete ==="

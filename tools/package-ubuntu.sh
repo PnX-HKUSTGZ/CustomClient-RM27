@@ -130,6 +130,8 @@ rsync -a --delete \
     --include 'src/RmClient.App/addons/rm_video/bin/**' \
     --exclude '/.git/' \
     --exclude '/artifacts/' \
+    --exclude '/build/' \
+    --exclude '/src/RmClient.Native/' \
     --exclude '/vendor/' \
     --exclude '/references/' \
     --exclude '/archive/' \
@@ -182,13 +184,16 @@ echo "=== [3/6] Restoring .NET packages, importing assets, and exporting Linux x
 rm -rf "$STAGE_ROOT"
 mkdir -p "$APP_STAGE"
 
-"$DOTNET_BIN" restore "$BUILD_REPO/RmClient.sln"
+"$DOTNET_BIN" build "$BUILD_REPO/RmClient.sln"
 "$GODOT_BIN" --headless --path "$BUILD_REPO/src/RmClient.App" --import
 "$GODOT_BIN" --headless --path "$BUILD_REPO/src/RmClient.App" --export-release "Linux" "$APP_STAGE/RmClient.x86_64"
 
 if [[ ! -f "$APP_STAGE/librm_video.so" ]]; then
     cp "$BUILD_REPO/src/RmClient.App/addons/rm_video/bin/librm_video.so" "$APP_STAGE/librm_video.so"
 fi
+
+# The exporter skips redistribution/.gdignore. Ship the matching kit outside the PCK.
+python3 "$BUILD_REPO/tools/native/stage_redistribution.py" linux "$APP_STAGE"
 
 for required in \
     "$APP_STAGE/RmClient.x86_64" \

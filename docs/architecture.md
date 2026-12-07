@@ -19,6 +19,7 @@ rm-custom-client/
 ├── src/
 │   ├── RmClient.Core/            # 领域状态、事件总线、命令校验、配置模型（纯 C#）
 │   ├── RmClient.Transport/       # 数据源、外设接入、协议与传输适配（纯 C#）
+│   ├── RmClient.Native/          # rm_video C++ 扩展、godot-cpp 和独立 Godot 接收器
 │   └── RmClient.App/             # Godot 前端工程（场景、HUD、面板、图传封装）
 └── tests/
     ├── RmClient.Core.Tests/      # Core 单元测试

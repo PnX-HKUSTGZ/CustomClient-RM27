@@ -1,6 +1,7 @@
 using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events.Match;
+using RmClient.Core.State;
 
 namespace RmClient.App.Ui.Panels;
 
@@ -54,16 +55,7 @@ public partial class StagePanel : TerminalPanel
 
         if (isLive)
         {
-            var stageLabel = state.CurrentStage switch
-            {
-                0 => "未开始",
-                1 => "准备阶段",
-                2 => "15s 自检",
-                3 => "5s 倒计时",
-                4 => "比赛进行中",
-                5 => "结算中",
-                _ => "状态未知",
-            };
+            var stageLabel = DomainLabels.MatchStageLabel(state.CurrentStage);
             _stage.Text = $"第 {state.RoundIndex} 局 · {stageLabel} · {FormatClock(state.RemainingSeconds)}";
 
             if (ActionName == "rune")

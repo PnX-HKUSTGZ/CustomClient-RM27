@@ -71,6 +71,17 @@ public static class DomainLabels
 
     public static string ToDisplayTitle(this TeamSide side) => side == TeamSide.Red ? "红方" : "蓝方";
 
+    public static string MatchStageLabel(int stage) => stage switch
+    {
+        0 => "未开始",
+        1 => "准备阶段",
+        2 => "15s 自检",
+        3 => "5s 倒计时",
+        4 => "比赛进行中",
+        5 => "结算中",
+        _ => "状态未知",
+    };
+
     public static bool TryParseTeamSide(string? value, out TeamSide side)
     {
         if (string.Equals(value, "red", StringComparison.Ordinal))

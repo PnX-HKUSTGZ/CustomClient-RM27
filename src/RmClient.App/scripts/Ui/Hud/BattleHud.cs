@@ -319,16 +319,7 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
-        var stageLabel = state.CurrentStage switch
-        {
-            0 => "未开始",
-            1 => "准备阶段",
-            2 => "15s 自检",
-            3 => "5s 倒计时",
-            4 => "比赛进行中",
-            5 => "结算中",
-            _ => "状态未知",
-        };
+        var stageLabel = DomainLabels.MatchStageLabel(state.CurrentStage);
         var pausedSuffix = state.MatchPaused ? " · 暂停" : string.Empty;
         _round.Text = $"第 {state.RoundIndex} 局 · {stageLabel}{pausedSuffix}";
     }

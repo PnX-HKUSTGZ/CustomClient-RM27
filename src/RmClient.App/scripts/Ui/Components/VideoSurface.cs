@@ -132,9 +132,6 @@ public partial class VideoSurface : Control
             {
                 DrawLine(new Vector2(0, y), new Vector2(Size.X, y), grid);
             }
-            const string caption = "";
-            var captionSize = UiKit.Font().GetStringSize(caption, HorizontalAlignment.Left, -1, 15);
-            DrawString(UiKit.Font(), new Vector2((Size.X - captionSize.X) * 0.5f, Size.Y - 14f), caption, HorizontalAlignment.Left, -1, 15, UiKit.Dim);
         }
 
         var shade = new Color(0, 0, 0, 0.45f);

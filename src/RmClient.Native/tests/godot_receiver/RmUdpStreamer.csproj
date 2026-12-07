@@ -1,0 +1,22 @@
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <RuntimeFrameworkVersion>8.0.34</RuntimeFrameworkVersion>
+    <TargetLatestRuntimePatch>false</TargetLatestRuntimePatch>
+    <DefaultItemExcludes>$(DefaultItemExcludes);out/**;dist/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RmVideoAddon>$(MSBuildThisFileDirectory)../../../RmClient.App/addons/rm_video</RmVideoAddon>
+  </PropertyGroup>
+  <Target Name="StageReceiverAddon" BeforeTargets="PrepareNativeExtensionDiscovery">
+    <ItemGroup>
+      <_AddonConfig Include="$(RmVideoAddon)/rm_video.gdextension;$(RmVideoAddon)/rm_video.gdextension.uid" />
+      <_AddonBinary Include="$(RmVideoAddon)/bin/rm_video.dll;$(RmVideoAddon)/bin/librm_video.so" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_AddonConfig)" DestinationFolder="addons/rm_video" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_AddonBinary)" DestinationFolder="addons/rm_video/bin" SkipUnchangedFiles="true" />
+  </Target>
+  <Import Project="../../../../tools/native/GodotExtensionDiscovery.targets" />
+</Project>

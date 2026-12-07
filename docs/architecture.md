@@ -19,6 +19,7 @@ rm-custom-client/
 ├── src/
 │   ├── RmClient.Core/            # 领域状态、事件总线、命令校验、配置模型（纯 C#）
 │   ├── RmClient.Transport/       # 数据源、外设接入、协议与传输适配（纯 C#）
+│   ├── RmClient.Native/          # rm_video C++ 扩展、godot-cpp 和独立 Godot 接收器
 │   └── RmClient.App/             # Godot 前端工程（场景、HUD、面板、图传封装）
 └── tests/
     ├── RmClient.Core.Tests/      # Core 单元测试
@@ -148,19 +149,6 @@ UDP 3334 (8 字节大端包头 + HEVC 码流)
 ```
 
 `AppRoot` 将 `VideoLink` 轮询得到的状态同步至 `TerminalStore`，HUD 与设置页仅读取格式化后的状态信息。在 `--headless` 无头模式下跳过挂载 `RmVideoSurface`，确保命令行自检与 CI 环境能够正常退出。
-
-## 扩展预留目录
-
-以下目录已按架构边界预留，供后续阶段逐步实现：
-
-| 目录路径 | 所属模块 | 计划职责 |
-|---|---|---|
-| `src/RmClient.Transport/Mqtt/` | `Transport` | 已实现：MQTT 3.1.1 客户端连接、断线重连与分主题超时判定 |
-| `src/RmClient.Transport/Protocol/Rm2027/` | `Transport` | 已实现：Protobuf 编解码、发送前约束校验及 32 条协议消息双向映射 |
-| `src/RmClient.Transport/MultiClient/` | `Transport` | 多客户端会话标识、消息去重与多端状态协同 |
-| `src/RmClient.Core/Profiles/` | `Core` | 各兵种配置定义及 HUD 预留槽位布局描述 |
-| `src/RmClient.App/scripts/Ui/Widgets/` | `App` | 按兵种动态挂载的专属 HUD 组件 |
-| `src/RmClient.App/scripts/Ui/CustomProtocol/` | `App` | 官方 `0x0310` / `0x0311` 自定义图形协议渲染 |
 
 ## 构建与验证
 

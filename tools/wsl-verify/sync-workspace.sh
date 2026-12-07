@@ -13,6 +13,9 @@ if command -v rsync >/dev/null 2>&1; then
     rsync -a --delete \
         --include 'src/RmClient.App/addons/rm_video/bin/' \
         --include 'src/RmClient.App/addons/rm_video/bin/**' \
+        --exclude '/src/RmClient.Native/' \
+        --exclude '/build/' \
+        --exclude '/artifacts/' \
         --exclude '/.git/' \
         --exclude '/.zcode/' \
         --exclude '/archive/' \
@@ -30,11 +33,13 @@ import os, shutil, sys
 src_root = os.path.abspath(sys.argv[1])
 dst_root = os.path.abspath(sys.argv[2])
 
-top_excludes = {".git", ".zcode", "archive", "references", "vendor", "TestResults"}
+top_excludes = {".git", "build", "artifacts", ".zcode", "archive", "references", "vendor", "TestResults"}
 dir_excludes = {"bin", "obj", ".godot"}
 
 def should_exclude_dir(rel_path: str, name: str) -> bool:
     parts = rel_path.replace("\\", "/").split("/") if rel_path != "." else []
+    if parts == ["src"] and name == "RmClient.Native":
+        return True
     if not parts and name in top_excludes:
         return True
     if parts == [] and name in top_excludes:

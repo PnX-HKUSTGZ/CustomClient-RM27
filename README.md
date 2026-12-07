@@ -16,12 +16,20 @@
 | 目标运行环境 | Windows 11 x64（Godot 4.7.2 .NET，`GL Compatibility` 渲染器） |
 | 核心框架 | .NET 8 SDK（已验证 `8.0.427`）+ Godot 4.7.2 .NET（`4.7.2.stable.mono`） |
 | 测试框架 | xUnit（纯 C# 单元测试）+ Godot C# SceneTree 无头自检（`--self-test`） |
-| 原生图传扩展 | `addons/rm_video`（来自 `PnX-HKUSTGZ/rm_udp_streamer`，UDP 3334 HEVC 硬解/软解） |
+| 原生图传扩展 | `src/RmClient.Native/rm_video`（UDP 3334 HEVC 硬解/软解），由 App 的 `addons/rm_video` 加载 |
+
+## 原生图传开发
+
+从仓库根目录运行 `.\tools\build.ps1` 或 `bash tools/build.sh`，可使用已提交的 DLL、SO 编译客户端和独立接收器。接收器使用 .NET SDK 8.0.428。首次构建后可用 Godot 4.7.2 .NET 打开 [接收器工程](src/RmClient.Native/tests/godot_receiver/project.godot)，独立调试解码和呈现。
+
+修改 C++ 时运行 `.\tools\build.ps1 -BuildNative` 或 `bash tools/build.sh --build-native`。脚本初始化固定提交的 godot-cpp，从仓库内重链接包恢复并校验 FFmpeg，将本机新库部署到 App 及测试工程。只编译可运行 `.\tools\build-native.ps1` 或 `bash tools/build-native.sh`，输出在 `build/native/<windows|linux>/bin/`。Windows 需要 x64 MinGW-w64 GCC、mingw32-make、Python 3 和 CMake 3.22+，Ubuntu 需要 g++、make、Python 3、CMake、pkg-config、libva-dev 和 libdrm-dev。
+
+正式更新预编译库时，同步更新该平台的 `prebuilt.json` 条目、依赖锁和 `redistribution/` 重链接包。Windows 预编译版导出后执行 `python tools/native/stage_redistribution.py windows <导出目录>` 将匹配的材料复制到发行包。Ubuntu 打包脚本自动完成这一步。
 
 ## 快速开始
 
 ```powershell
-# 一键全量验证（dotnet build → dotnet test → Godot 资产导入 → C# SceneTree 自检）
+# 一键全量验证（dotnet build → dotnet test → Godot 资产导入 → C# SceneTree 自检 → 独立接收器）
 .\tools\verify.ps1
 
 # 仅编译并运行纯 C# 单元测试（无需安装 Godot）
@@ -46,39 +54,14 @@ $godot = Join-Path (Split-Path $env:GODOT_PATH -Parent) "Godot_v4.7.2-stable_mon
 
 三层 `.NET` 程序集保持严格单向依赖：`RmClient.App` → `RmClient.Transport` → `RmClient.Core`。`Core` 与 `Transport` 零 `Godot` 依赖，UI 层严禁直接引用 MQTT/Protobuf 或原生图传类。
 
-```text
-CustomClient-RM27/
-├── RmClient.sln                      # .NET 8 解决方案入口
-├── Directory.Build.props             # 统一 C# 语言版本、Nullable 与编译选项
-├── .github/workflows/ci.yml          # GitHub Actions CI（复用 tools/verify.ps1）
-├── docs/
-│   └── architecture.md               # 完整架构设计、Mermaid 架构/时序图与事件清单
-├── proto/                            # RM2027 V1.0.0 .proto 协议定义（与后端同步）
-├── tools/
-│   ├── verify.ps1                    # 本地与 CI 共用的一键验证脚本
-│   └── send_hevc.py                  # 本机 HEVC UDP 图传回环测试发包脚本
-├── src/
-│   ├── RmClient.Core/                # 纯 C# 领域层：EventBus、单一职责事件、TerminalStore、TerminalCommands、UserSettings
-│   │   └── Profiles/                 # [预留] 车种配置与 HUD 槽位布局
-│   ├── RmClient.Transport/           # 纯 C# 传输层：DemoTelemetrySource、PeripheralHub、主线程派发抽象
-│   │   ├── Mqtt/                     # [预留] MQTTnet 客户端与重连管理
-│   │   ├── Protocol/Rm2027/          # [预留] RM2027 Protobuf 编解码与事件映射
-│   │   └── MultiClient/              # [预留] 多自定义客户端协同
-│   └── RmClient.App/                 # Godot 4.7.2 .NET 工程（场景、HUD、11 个面板、主题、图传桥接）
-│       ├── addons/rm_video/          # 原生图传 GDExtension（rm_video.dll / librm_video.so）
-│       ├── assets/                   # 图标、头像、参考贴图与主题资源
-│       ├── scenes/                   # main.tscn、hud/battle_hud.tscn、panels/*.tscn
-│       └── scripts/
-│           ├── Bootstrap/            # AppRoot、GodotMainThreadDispatcher、AppSelfTest
-│           ├── Video/                # VideoLink（封装 rm_video 与 HEVC 参数缓存）
-│           ├── Settings/             # GodotSettingsRepository（ConfigFile 持久化）
-│           ├── Theme/                # UiKit、UiMotion
-│           └── Ui/                   # BattleHud、8 个组件、PanelHost、11 个面板及 Widgets/CustomProtocol 预留
-└── tests/
-    ├── RmClient.Core.Tests/          # Core 单元测试（EventBus、Store、Commands、Settings）
-    ├── RmClient.Transport.Tests/     # Transport 单元测试（DemoTelemetrySource、PeripheralHub）
-    └── GodotIntegration/             # Godot C# SceneTree 集成自检说明
-```
+| 目录 | 内容 |
+| --- | --- |
+| `src/RmClient.Core/` | 领域模型、事件和用户配置 |
+| `src/RmClient.Transport/` | 数据源、协议和传输适配 |
+| `src/RmClient.App/` | Godot 工程、场景与界面资源 |
+| `proto/` | Protobuf 协议定义 |
+| `tests/` | 单元测试与 Godot 集成自检说明 |
+| `tools/` | 验证与打包脚本 |
 
 ## 操作快捷键
 

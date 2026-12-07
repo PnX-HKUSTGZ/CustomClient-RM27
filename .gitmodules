@@ -1,0 +1,3 @@
+[submodule "src/RmClient.Native/third_party/godot-cpp"]
+	path = src/RmClient.Native/third_party/godot-cpp
+	url = https://github.com/godotengine/godot-cpp.git

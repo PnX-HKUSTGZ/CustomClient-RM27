@@ -5,6 +5,7 @@ VERSION="0.1.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUTPUT_DIR=""
+source "$SCRIPT_DIR/ubuntu/install-common.sh"
 
 usage() {
     cat <<'EOF'
@@ -217,6 +218,7 @@ TAR_STAGE="$STAGE_ROOT/$TAR_DIR_NAME"
 mkdir -p "$TAR_STAGE/assets"
 cp -a "$APP_STAGE" "$TAR_STAGE/app"
 cp "$BUILD_REPO/src/RmClient.App/assets/icon.svg" "$TAR_STAGE/assets/customclient-rm27.svg"
+cp "$SCRIPT_DIR/ubuntu/install-common.sh" "$TAR_STAGE/assets/install-common.sh"
 
 cat > "$TAR_STAGE/run.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -231,6 +233,7 @@ cat > "$TAR_STAGE/install.sh" <<'EOF'
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/assets/install-common.sh"
 USER_MODE=0
 NO_APT=0
 
@@ -273,131 +276,20 @@ if [[ $USER_MODE -eq 0 && $EUID -ne 0 ]]; then
     exit 1
 fi
 
-install_apt_deps() {
-    local apt_prefix=()
-    if [[ $EUID -ne 0 ]]; then
-        if command -v sudo >/dev/null 2>&1; then
-            apt_prefix=(sudo)
-        else
-            echo "[warn] sudo not found; skipping apt dependency installation." >&2
-            return 0
-        fi
-    fi
-
-    if ! command -v apt-get >/dev/null 2>&1; then
-        echo "[warn] apt-get not found; skipping system dependency installation." >&2
-        return 0
-    fi
-
-    echo "=== [1/3] Installing Ubuntu runtime dependencies via apt ==="
-    "${apt_prefix[@]}" apt-get update
-
-    local pkgs=(
-        libva2
-        libva-drm2
-        libdrm2
-        libgl1
-        libegl1
-        libglu1-mesa
-        libx11-6
-        libxcursor1
-        libxinerama1
-        libxi6
-        libxrandr2
-        libxext6
-        libxrender1
-        libwayland-client0
-        libxkbcommon0
-        libpulse0
-        libfontconfig1
-        libdbus-1-3
-        desktop-file-utils
-        hicolor-icon-theme
-        libstdc++6
-        zlib1g
-        ca-certificates
-    )
-
-    pick_first_pkg() {
-        for cand in "$@"; do
-            if apt-cache show "$cand" >/dev/null 2>&1; then
-                echo "$cand"
-                return 0
-            fi
-        done
-        return 1
-    }
-
-    local p
-    p="$(pick_first_pkg libasound2t64 libasound2 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
-    p="$(pick_first_pkg libicu74 libicu72 libicu70 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
-    p="$(pick_first_pkg libssl3t64 libssl3 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
-
-    "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
-
-    echo "=== Installing optional VA-API hardware decode drivers (best-effort) ==="
-    "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        intel-media-va-driver mesa-va-drivers vainfo || true
-}
-
 if [[ $NO_APT -eq 0 ]]; then
+    echo "=== [1/3] Installing Ubuntu runtime dependencies via apt ==="
     install_apt_deps
 else
     echo "=== [1/3] Skipping apt dependency installation (--no-apt) ==="
 fi
 
-if [[ $USER_MODE -eq 1 ]]; then
-    INSTALL_APP_DIR="$HOME/.local/share/customclient-rm27"
-    BIN_DIR="$HOME/.local/bin"
-    DESKTOP_DIR="$HOME/.local/share/applications"
-    ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
-else
-    INSTALL_APP_DIR="/opt/customclient-rm27"
-    BIN_DIR="/usr/local/bin"
-    DESKTOP_DIR="/usr/share/applications"
-    ICON_DIR="/usr/share/icons/hicolor/scalable/apps"
-fi
+set_install_paths "$USER_MODE"
 
 echo "=== [2/3] Installing application files to $INSTALL_APP_DIR ==="
-rm -rf "$INSTALL_APP_DIR"
-mkdir -p "$INSTALL_APP_DIR" "$BIN_DIR" "$DESKTOP_DIR" "$ICON_DIR"
-cp -a "$HERE/app/." "$INSTALL_APP_DIR/"
-chmod +x "$INSTALL_APP_DIR/RmClient.x86_64"
-
-cat > "$BIN_DIR/rm-client" <<WRAPPER
-#!/usr/bin/env bash
-exec "$INSTALL_APP_DIR/RmClient.x86_64" "\$@"
-WRAPPER
-chmod +x "$BIN_DIR/rm-client"
-
-cp "$HERE/assets/customclient-rm27.svg" "$ICON_DIR/customclient-rm27.svg"
-
-cat > "$DESKTOP_DIR/customclient-rm27.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=RoboMaster Custom Client RM27
-Comment=RoboMaster RM27 Custom Client (Godot 4.7.2 .NET 8)
-Exec=$BIN_DIR/rm-client %U
-Icon=customclient-rm27
-Terminal=false
-Categories=Utility;Game;
-StartupNotify=true
-DESKTOP
-
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$(dirname "$(dirname "$ICON_DIR")")" >/dev/null 2>&1 || true
-fi
+install_client "$HERE"
 
 echo "=== [3/3] Verifying installed binary with headless self-test ==="
-if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    HOME="$SUDO_HOME" "$BIN_DIR/rm-client" --headless -- --static-demo --self-test
-else
-    "$BIN_DIR/rm-client" --headless -- --static-demo --self-test
-fi
+verify_install "$BIN_DIR/rm-client"
 
 echo ""
 echo "Installation complete!"
@@ -482,26 +374,13 @@ mkdir -p \
 cp -a "$APP_STAGE/." "$DEB_STAGE/opt/customclient-rm27/"
 chmod +x "$DEB_STAGE/opt/customclient-rm27/RmClient.x86_64"
 
-cat > "$DEB_STAGE/usr/bin/rm-client" <<'EOF'
-#!/usr/bin/env bash
-exec /opt/customclient-rm27/RmClient.x86_64 "$@"
-EOF
+write_launcher /opt/customclient-rm27/RmClient.x86_64 > "$DEB_STAGE/usr/bin/rm-client"
 chmod +x "$DEB_STAGE/usr/bin/rm-client"
 
 cp "$BUILD_REPO/src/RmClient.App/assets/icon.svg" \
     "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/customclient-rm27.svg"
 
-cat > "$DEB_STAGE/usr/share/applications/customclient-rm27.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=RoboMaster Custom Client RM27
-Comment=RoboMaster RM27 Custom Client (Godot 4.7.2 .NET 8)
-Exec=/usr/bin/rm-client %U
-Icon=customclient-rm27
-Terminal=false
-Categories=Utility;Game;
-StartupNotify=true
-EOF
+write_desktop_entry /usr/bin/rm-client > "$DEB_STAGE/usr/share/applications/customclient-rm27.desktop"
 
 INSTALLED_SIZE_KB="$(du -sk "$DEB_STAGE/opt" "$DEB_STAGE/usr" | awk '{s+=$1} END {print s}')"
 
@@ -514,8 +393,8 @@ Architecture: amd64
 Installed-Size: ${INSTALLED_SIZE_KB}
 Maintainer: PnX-HKUSTGZ <noreply@github.com>
 Homepage: https://github.com/PnX-HKUSTGZ/CustomClient-RM27
-Depends: libc6, libstdc++6, zlib1g, ca-certificates, libva2, libva-drm2, libdrm2, libgl1, libegl1, libglu1-mesa, libx11-6, libxcursor1, libxinerama1, libxi6, libxrandr2, libxext6, libxrender1, libwayland-client0, libxkbcommon0, libpulse0, libfontconfig1, libdbus-1-3, libasound2t64 | libasound2, libicu74 | libicu72 | libicu70, libssl3t64 | libssl3
-Recommends: intel-media-va-driver, mesa-va-drivers, vainfo
+Depends: $(deb_package_list libc6 "${runtime_packages[@]}" "${runtime_alternatives[@]}")
+Recommends: $(deb_package_list "${optional_video_packages[@]}")
 Description: RoboMaster RM27 Custom Client for Ubuntu 24.04 x86_64
  Self-contained Godot 4.7.2 .NET 8 RoboMaster RM27 custom client with native
  HEVC UDP video receiver (librm_video.so). No pre-installed Godot or .NET SDK required.
@@ -533,17 +412,7 @@ fi
 EOF
 chmod 0755 "$DEB_STAGE/DEBIAN/postinst"
 
-cat > "$DEB_STAGE/DEBIAN/postrm" <<'EOF'
-#!/usr/bin/env bash
-set -e
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
-fi
-EOF
-chmod 0755 "$DEB_STAGE/DEBIAN/postrm"
+cp -p "$DEB_STAGE/DEBIAN/postinst" "$DEB_STAGE/DEBIAN/postrm"
 
 DEB_OUT="$OUTPUT_DIR/$DEB_NAME"
 dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_OUT"

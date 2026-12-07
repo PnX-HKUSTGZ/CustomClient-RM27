@@ -42,11 +42,10 @@ if [[ -z "$OUTPUT_DIR" ]]; then
 fi
 
 CACHE_ROOT="$HOME/.cache/rm27-release-build"
-APP_STAGE="$CACHE_ROOT/stage-v0.1.0/app"
+APP_STAGE="$CACHE_ROOT/stage-v$VERSION/app"
 if [[ ! -x "$APP_STAGE/RmClient.x86_64" ]]; then
     echo "=== [1/4] Exported app stage not found; running package-ubuntu.sh first ==="
     bash "$SCRIPT_DIR/package-ubuntu.sh" --version "$VERSION" --output-dir "$OUTPUT_DIR"
-    APP_STAGE="$CACHE_ROOT/stage-v$VERSION/app"
 else
     echo "=== [1/4] Reusing exported self-contained app stage from $APP_STAGE ==="
 fi
@@ -78,6 +77,7 @@ echo "=== [3/4] Assembling build kit stage ==="
 cp -a "$APP_STAGE/." "$KIT_STAGE/app/"
 rm -f "$KIT_STAGE/app/librm_video.so"
 cp "$REPO_ROOT/src/RmClient.App/assets/icon.svg" "$KIT_STAGE/assets/customclient-rm27.svg"
+cp "$SCRIPT_DIR/ubuntu/install-common.sh" "$KIT_STAGE/assets/install-common.sh"
 
 rsync -a --delete \
     --exclude ".git" \
@@ -90,6 +90,7 @@ cat > "$KIT_STAGE/build-and-install.sh" <<'EOF'
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/assets/install-common.sh"
 ONLY_SO=0
 BUILD_ONLY=0
 USER_MODE=0
@@ -157,84 +158,9 @@ if [[ $BUILD_ONLY -eq 0 && $USER_MODE -eq 0 && $EUID -ne 0 ]]; then
     exit 1
 fi
 
-install_apt_deps() {
-    local apt_prefix=()
-    if [[ $EUID -ne 0 ]]; then
-        if command -v sudo >/dev/null 2>&1; then
-            apt_prefix=(sudo)
-        else
-            echo "[warn] sudo not found; skipping apt dependency installation." >&2
-            return 0
-        fi
-    fi
-
-    if ! command -v apt-get >/dev/null 2>&1; then
-        echo "[warn] apt-get not found; skipping system dependency installation." >&2
-        return 0
-    fi
-
-    echo "=== [1/5] Installing build & runtime dependencies via apt ==="
-    "${apt_prefix[@]}" apt-get update
-
-    local pkgs=(
-        build-essential
-        cmake
-        pkg-config
-        nasm
-        yasm
-        git
-        python3
-        libva-dev
-        libdrm-dev
-        libva2
-        libva-drm2
-        libdrm2
-        libgl1
-        libegl1
-        libglu1-mesa
-        libx11-6
-        libxcursor1
-        libxinerama1
-        libxi6
-        libxrandr2
-        libxext6
-        libxrender1
-        libwayland-client0
-        libxkbcommon0
-        libpulse0
-        libfontconfig1
-        libdbus-1-3
-        desktop-file-utils
-        hicolor-icon-theme
-        libstdc++6
-        zlib1g
-        ca-certificates
-    )
-
-    pick_first_pkg() {
-        for cand in "$@"; do
-            if apt-cache show "$cand" >/dev/null 2>&1; then
-                echo "$cand"
-                return 0
-            fi
-        done
-        return 1
-    }
-
-    local p
-    p="$(pick_first_pkg libasound2t64 libasound2 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
-    p="$(pick_first_pkg libicu74 libicu72 libicu70 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
-    p="$(pick_first_pkg libssl3t64 libssl3 || true)" && [[ -n "$p" ]] && pkgs+=("$p")
-
-    "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
-
-    echo "=== Installing optional VA-API hardware decode drivers (best-effort) ==="
-    "${apt_prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        mesa-va-drivers intel-media-va-driver vainfo || true
-}
-
 if [[ $NO_APT -eq 0 ]]; then
-    install_apt_deps
+    echo "=== [1/5] Installing build & runtime dependencies via apt ==="
+    install_apt_deps build-essential cmake pkg-config nasm yasm git python3 libva-dev libdrm-dev
 else
     echo "=== [1/5] Skipping apt dependency installation (--no-apt) ==="
 fi
@@ -369,17 +295,7 @@ if [[ $BUILD_ONLY -eq 1 ]]; then
     exit 0
 fi
 
-if [[ $USER_MODE -eq 1 ]]; then
-    INSTALL_APP_DIR="$HOME/.local/share/customclient-rm27"
-    BIN_DIR="$HOME/.local/bin"
-    DESKTOP_DIR="$HOME/.local/share/applications"
-    ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
-else
-    INSTALL_APP_DIR="/opt/customclient-rm27"
-    BIN_DIR="/usr/local/bin"
-    DESKTOP_DIR="/usr/share/applications"
-    ICON_DIR="/usr/share/icons/hicolor/scalable/apps"
-fi
+set_install_paths "$USER_MODE"
 
 echo "=== [5/5] Installing & verifying ==="
 if [[ $ONLY_SO -eq 1 ]]; then
@@ -391,47 +307,12 @@ if [[ $ONLY_SO -eq 1 ]]; then
     chmod 0644 "$INSTALL_APP_DIR/librm_video.so"
     TARGET_BIN="$(command -v rm-client || echo "$INSTALL_APP_DIR/RmClient.x86_64")"
 else
-    rm -rf "$INSTALL_APP_DIR"
-    mkdir -p "$INSTALL_APP_DIR" "$BIN_DIR" "$DESKTOP_DIR" "$ICON_DIR"
-    cp -a "$HERE/app/." "$INSTALL_APP_DIR/"
+    install_client "$HERE"
     cp "$OUT_DIR/librm_video.so" "$INSTALL_APP_DIR/librm_video.so"
-    chmod +x "$INSTALL_APP_DIR/RmClient.x86_64"
-
-    cat > "$BIN_DIR/rm-client" <<WRAPPER
-#!/usr/bin/env bash
-exec "$INSTALL_APP_DIR/RmClient.x86_64" "\$@"
-WRAPPER
-    chmod +x "$BIN_DIR/rm-client"
-
-    cp "$HERE/assets/customclient-rm27.svg" "$ICON_DIR/customclient-rm27.svg"
-
-    cat > "$DESKTOP_DIR/customclient-rm27.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=RoboMaster Custom Client RM27
-Comment=RoboMaster RM27 Custom Client (Godot 4.7.2 .NET 8)
-Exec=$BIN_DIR/rm-client %U
-Icon=customclient-rm27
-Terminal=false
-Categories=Utility;Game;
-StartupNotify=true
-DESKTOP
-
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
-    fi
-    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-        gtk-update-icon-cache -f -t "$(dirname "$(dirname "$ICON_DIR")")" >/dev/null 2>&1 || true
-    fi
     TARGET_BIN="$BIN_DIR/rm-client"
 fi
 
-if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    HOME="$SUDO_HOME" "$TARGET_BIN" --headless -- --static-demo --self-test
-else
-    "$TARGET_BIN" --headless -- --static-demo --self-test
-fi
+verify_install "$TARGET_BIN"
 
 echo ""
 echo "Success! Native librm_video.so compiled and verified for this Ubuntu system."

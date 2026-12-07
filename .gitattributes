@@ -1,0 +1,2 @@
+tools/package-ubuntu*.sh text eol=lf
+tools/ubuntu/*.sh text eol=lf

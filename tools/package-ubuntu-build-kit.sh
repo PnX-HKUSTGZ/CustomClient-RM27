@@ -78,7 +78,8 @@ ADDON="$REPO_ROOT/src/RmClient.App/addons/rm_video"
 python3 - "$ADDON" "$KIT_STAGE/assets" <<'PY'
 import hashlib, json, pathlib, shutil, sys, zipfile
 addon, assets = map(pathlib.Path, sys.argv[1:])
-entry = json.loads((addon / 'prebuilt.json').read_bytes())['artifacts']['ubuntu2404-intel-x86_64']
+artifacts = json.loads((addon / 'prebuilt.json').read_bytes())['artifacts']
+entry, = (item for item in artifacts.values() if item['platform'] == 'linux')
 kit = addon / entry['redistribution']
 lock_bytes = (assets / 'dependencies.linux.lock.json').read_bytes()
 if (hashlib.sha256(kit.read_bytes()).hexdigest() != entry['kit_archive_sha256'] or

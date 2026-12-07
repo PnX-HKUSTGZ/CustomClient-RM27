@@ -5,7 +5,7 @@ obj/
 !src/RmClient.App/addons/rm_video/bin/**
 src/RmClient.App/addons/rm_video/redistribution/*.zip
 !src/RmClient.App/addons/rm_video/redistribution/native-windows-x86_64.zip
-!src/RmClient.App/addons/rm_video/redistribution/native-ubuntu2404-intel-x86_64.zip
+!src/RmClient.App/addons/rm_video/redistribution/native-ubuntu2404-x86_64.zip
 *.user
 *.suo
 *.cache

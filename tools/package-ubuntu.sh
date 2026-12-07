@@ -359,7 +359,7 @@ sudo ./install.sh
 
 ## 硬件解码说明
 
-* 内置 \`librm_video.so\` 已在 **Intel N250 + Ubuntu 24.04 x86_64** 环境实测通过。
+* 内置 \`librm_video.so\` 的源码构建已在 Ubuntu 24.04 x86_64（WSL2）通过本机 HEVC 软件解码回放。
 * 若在 AMD 等其他 GPU 平台遇到硬解问题，可通过 \`--no-video\` 或设置面板切换解码策略。
 EOF
 

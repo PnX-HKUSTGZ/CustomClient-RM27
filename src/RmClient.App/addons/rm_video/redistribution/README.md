@@ -1,21 +1,17 @@
-# 工程内原生库的许可和重链接材料
+# rm_video 的许可证与重链接材料
 
-本目录与 `../bin/rm_video.dll`、`../bin/librm_video.so` 一起交付。对应摘要和构建身份见 `../prebuilt.json`。
+Windows DLL 对应 `native-windows-x86_64.zip`，Ubuntu 24.04 SO 对应 `native-ubuntu2404-x86_64.zip`。发行包应附带相应平台的材料。库、归档和依赖锁的 SHA-256 记录在 [prebuilt.json](../prebuilt.json)。
 
-- `native-windows-x86_64.zip`：Windows 已测 DLL 的材料。
-- `native-ubuntu2404-intel-x86_64.zip`：Ubuntu 24.04 Intel 已测 SO 的材料；它不是 AMD 独立包中的 SO。
+归档中的 `build-manifest.json` 记录编译器、CMake 和产物身份，`source-manifest.json` 记录仓库提交以及所附原生源码的摘要。`licenses/` 保留第三方许可和声明。`relink/` 包含这次构建生成的应用对象及静态库、FFmpeg 和 nv-codec-headers 的对应源码、FFmpeg 编译输入及重链接脚本。
 
-每个归档保留原发行包中的 `licenses/`、`relink/`、实际依赖锁和构建记录，包含 FFmpeg/nv-codec-headers 对应源码、原生适配源码、可重链接对象/库及操作脚本。`source-package-manifest.json` 用于追溯原完整发行包，不表示本材料归档包含那个发行包的全部运行文件。
+在对应平台解压归档，按照 `relink/README.txt` 准备编译器。在归档根目录运行以下命令，将输出写到新路径。可以通过 `--ffmpeg-root` 指定修改后的 FFmpeg 前缀。
 
-FFmpeg n8.1.3 使用 LGPL-2.1-or-later，构建未启用 GPL 或 nonfree 组件。完整许可证和第三方声明在归档的 `licenses/`；Godot/godot-cpp、.NET、nv-codec-headers 与编译器运行库的声明也随原材料保留。应用源码权利保持原样。此交付不限制为调试 LGPL 库修改而进行的修改或逆向工程。
-
-在目标系统将相应归档解压到独立目录，按照 `relink/README.txt` 重建或替换 FFmpeg，再运行：
-
-```text
-python relink/relink_native.py --output /new/path/rm_video.dll
-python3 relink/relink_native.py --output /new/path/librm_video.so
+```powershell
+python relink/relink_native.py --output rebuilt/rm_video.dll
 ```
 
-分别使用 Windows 或 Ubuntu 对应命令。输出必须为新路径；关闭接收器并保留旧库后，再替换工程中对应平台的文件。新库需要重新验证，不继承现有性能结论。系统 GPU 驱动和 Ubuntu 的 libva/libdrm 等运行依赖需由目标机器提供，未包含在归档内。
+```sh
+python3 relink/relink_native.py --output rebuilt/librm_video.so
+```
 
-此目录不参与 Godot 资源导入或视频运行；完整可运行发行包也各自包含许可及重链接材料。
+FFmpeg n8.1.3 使用 LGPL-2.1-or-later。此构建使用静态链接，保留为调试 LGPL 库修改而进行修改或逆向工程的权利。Ubuntu 使用系统的 libva、libva-drm、libdrm 和显卡驱动。

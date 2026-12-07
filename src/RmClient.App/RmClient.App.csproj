@@ -10,4 +10,5 @@
     <ProjectReference Include="..\RmClient.Core\RmClient.Core.csproj" />
     <ProjectReference Include="..\RmClient.Transport\RmClient.Transport.csproj" />
   </ItemGroup>
+  <Import Project="../../tools/native/GodotExtensionDiscovery.targets" />
 </Project>

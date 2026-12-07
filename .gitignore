@@ -4,6 +4,8 @@ obj/
 !src/RmClient.App/addons/rm_video/bin/
 !src/RmClient.App/addons/rm_video/bin/**
 src/RmClient.App/addons/rm_video/redistribution/*.zip
+!src/RmClient.App/addons/rm_video/redistribution/native-windows-x86_64.zip
+!src/RmClient.App/addons/rm_video/redistribution/native-ubuntu2404-intel-x86_64.zip
 *.user
 *.suo
 *.cache
@@ -14,6 +16,10 @@ TestResults/
 .godot/
 *.translation
 export_presets.cfg
+!src/RmClient.Native/tests/godot_receiver/export_presets.cfg
+/src/RmClient.Native/tests/godot_receiver/addons/rm_video/
+/build/
+/tools/native/__pycache__/
 
 # Artifacts & logs
 artifacts/

@@ -1,2 +1,4 @@
 tools/package-ubuntu*.sh text eol=lf
 tools/ubuntu/*.sh text eol=lf
+tools/build*.sh text eol=lf
+tools/native/*.lock.json -text whitespace=cr-at-eol

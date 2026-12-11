@@ -67,6 +67,62 @@ std::shared_ptr<PreparedFrame> MediaSession::take_frame() {
     if (result) prepare_ready_.notify_one();
     return result;
 }
+void MediaSession::request_gray_sample() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!quit_.load() && !done_.load() && sample_state_ == SampleState::Idle)
+        sample_state_ = SampleState::Requested;
+}
+void MediaSession::clear_sample() {
+    ++sample_epoch_;
+    sample_state_ = SampleState::Idle;
+    sample_source_ = {};
+    sample_result_.reset();
+}
+void MediaSession::cancel_gray_sample() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    clear_sample();
+}
+std::optional<GraySample> MediaSession::take_gray_sample() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (sample_state_ != SampleState::Ready) return {};
+    sample_state_ = SampleState::Idle;
+    return std::exchange(sample_result_, {});
+}
+void MediaSession::sample_gray(MediaConfig config) {
+    config.transfer = "yuv";
+    for (;;) {
+        FrameLease source;
+        uint64_t epoch;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            sample_ready_.wait(lock, [&] { return quit_.load() || sample_source_.frame; });
+            if (quit_.load()) return;
+            source = std::exchange(sample_source_, {});
+            epoch = sample_epoch_;
+        }
+        GraySample sample;
+        try {
+            // Reuse the presenter's hardware download and visible-crop handling.
+            CpuPreparer preparer(config);
+            auto frame = preparer.prepare(std::move(source));
+            sample.info = frame->info;
+            auto &plane = frame->planes.front();
+            if (plane.channels == 1) sample.pixels = std::move(plane.pixels);
+            else {
+                sample.pixels.resize(size_t(plane.width) * plane.height);
+                for (size_t i = 0; i < sample.pixels.size(); ++i) {
+                    const auto *rgb = plane.pixels.data() + 4 * i;
+                    sample.pixels[i] = uint8_t((77 * rgb[0] + 150 * rgb[1] + 29 * rgb[2]) >> 8);
+                }
+            }
+        } catch (const std::exception &error) { sample.error = error.what(); }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (epoch == sample_epoch_ && !quit_.load()) {
+            sample_result_ = std::move(sample);
+            sample_state_ = SampleState::Ready;
+        }
+    }
+}
 MediaSnapshot MediaSession::snapshot() const {
     MediaSnapshot snapshot;
     { std::lock_guard<std::mutex> lock(mutex_);
@@ -157,6 +213,10 @@ void MediaSession::discard_pending(Discard reason) {
         else if (reason == Discard::Generation) ++state_.prepared_discarded_generation;
         else ++state_.prepared_discarded_failure;
     }
+    const bool retry_sample = reason == Discard::Generation && sample_state_ != SampleState::Idle;
+    clear_sample();
+    if (retry_sample) sample_state_ = SampleState::Requested;
+    sample_ready_.notify_one();
     decoded_latest_ = {}; latest_.reset(); ++preparation_epoch_; preparation_error_ = {};
     state_.accepted_stream = state_.accepted_resource = 0;
     prepare_ready_.notify_all();
@@ -225,6 +285,12 @@ void MediaSession::run(MediaConfig config) noexcept {
                     discard_pending(Discard::Generation);
                     state_.accepted_stream = frame.info.stream_generation; state_.accepted_resource = frame.info.resource_generation;
                     state_.accepted_presentation = frame.info.presentation_generation;
+                }
+                if (sample_state_ == SampleState::Requested) {
+                    if (!sampler_.joinable()) sampler_ = std::thread([this, config] { sample_gray(config); });
+                    sample_source_ = frame;
+                    sample_state_ = SampleState::Converting;
+                    sample_ready_.notify_one();
                 }
                 epoch = preparation_epoch_;
                 gpu = config.transfer == "gpu" || (config.transfer == "auto" && !state_.gpu_disabled);
@@ -326,6 +392,8 @@ void MediaSession::run(MediaConfig config) noexcept {
         discard_pending(Discard::Failure);
     }
     quit_.store(true); prepare_ready_.notify_all();
+    sample_ready_.notify_one();
+    if (sampler_.joinable()) sampler_.join();
     if (preparer_.joinable()) preparer_.join();
     receiver_.stop();
     {

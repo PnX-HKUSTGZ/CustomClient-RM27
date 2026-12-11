@@ -29,6 +29,9 @@ bool boolean(const Dictionary &values, const char *key, bool fallback) {
 }
 void RmVideoSession::_bind_methods() {
     ClassDB::bind_method(D_METHOD("start", "config"), &RmVideoSession::start);
+    ClassDB::bind_method(D_METHOD("request_gray_sample"), &RmVideoSession::request_gray_sample);
+    ClassDB::bind_method(D_METHOD("cancel_gray_sample"), &RmVideoSession::cancel_gray_sample);
+    ClassDB::bind_method(D_METHOD("take_gray_sample"), &RmVideoSession::take_gray_sample);
     ClassDB::bind_method(D_METHOD("stop"), &RmVideoSession::stop);
     ClassDB::bind_method(D_METHOD("request_stop"), &RmVideoSession::request_stop);
     ClassDB::bind_method(D_METHOD("poll_stop"), &RmVideoSession::poll_stop);
@@ -52,6 +55,26 @@ Dictionary RmVideoSession::hevc_parameters() const {
     auto address = source.text(); address.resize(address.find(':'));
     result["source_address"] = String(address.c_str());
     result["parameters"] = bytes; result["revision"] = int64_t(state.revision);
+    return result;
+}
+Dictionary RmVideoSession::take_gray_sample() {
+    Dictionary result;
+    auto sample = receiver_.take_gray_sample();
+    if (!sample) return result;
+    if (!sample->error.empty()) {
+        result["error"] = String(sample->error.c_str());
+        return result;
+    }
+    PackedByteArray pixels;
+    pixels.resize(sample->pixels.size());
+    std::copy(sample->pixels.begin(), sample->pixels.end(), pixels.ptrw());
+    result["pixels"] = pixels;
+    result["width"] = sample->info.width;
+    result["height"] = sample->info.height;
+    result["stride"] = sample->info.width;
+    result["sequence"] = int64_t(sample->info.output_sequence);
+    result["stream_generation"] = int64_t(sample->info.stream_generation);
+    result["resource_generation"] = int64_t(sample->info.resource_generation);
     return result;
 }
 Dictionary RmVideoSession::capabilities() const {

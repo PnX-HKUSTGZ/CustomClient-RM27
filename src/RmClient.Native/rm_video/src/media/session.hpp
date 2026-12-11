@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace rm {
@@ -49,6 +50,11 @@ struct LearnedParameters {
     Endpoint source;
     uint64_t revision = 0;
 };
+struct GraySample {
+    FrameInfo info;
+    std::vector<uint8_t> pixels;
+    std::string error;
+};
 class MediaSession {
 public:
     MediaSession() = default;
@@ -58,6 +64,9 @@ public:
     void poll_stop();
     void stop();
     std::shared_ptr<PreparedFrame> take_frame();
+    void request_gray_sample();
+    void cancel_gray_sample();
+    std::optional<GraySample> take_gray_sample();
     bool accepts(const FrameInfo &) const;
     bool presented(FrameInfo &, const std::string &path, Micros upload_cpu_us = 0);
     void shown(const FrameInfo &);
@@ -70,7 +79,15 @@ public:
 private:
     UdpReceiver receiver_;
     mutable std::mutex mutex_;
-    std::thread worker_, preparer_;
+    std::thread worker_, preparer_, sampler_;
+    std::condition_variable sample_ready_;
+    enum class SampleState { Idle, Requested, Converting, Ready };
+    SampleState sample_state_ = SampleState::Idle;
+    uint64_t sample_epoch_ = 0;
+    FrameLease sample_source_;
+    std::optional<GraySample> sample_result_;
+    void clear_sample(); // mutex_ held
+    void sample_gray(MediaConfig config);
     std::condition_variable prepare_ready_;
     std::atomic<bool> quit_{false}, done_{true};
     MediaSnapshot state_;

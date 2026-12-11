@@ -15,6 +15,9 @@ class RmVideoSession : public godot::RefCounted {
 protected:
     static void _bind_methods();
 public:
+    void request_gray_sample() { receiver_.request_gray_sample(); }
+    void cancel_gray_sample() { receiver_.cancel_gray_sample(); }
+    godot::Dictionary take_gray_sample();
     bool start(const godot::Dictionary &values);
     void stop();
     void request_stop();

@@ -17,8 +17,7 @@ public partial class RobotCard : Button
 
     private static readonly Dictionary<int, string> RedPortraitPaths = new()
     {
-        [1] = "res://assets/reference/robot_hero.png",
-        [2] = "res://assets/reference/robot_engineer.png",
+        [1] = "res://assets/reference/robot_heavy.png",
         [3] = "res://assets/reference/robot_infantry.png",
         [4] = "res://assets/reference/robot_infantry.png",
         [6] = "res://assets/reference/robot_aerial.png",
@@ -27,8 +26,7 @@ public partial class RobotCard : Button
 
     private static readonly Dictionary<int, string> BluePortraitPaths = new()
     {
-        [1] = "res://assets/reference/robot_hero_blue.png",
-        [2] = "res://assets/reference/robot_engineer_blue.png",
+        [1] = "res://assets/reference/robot_heavy_blue.png",
         [3] = "res://assets/reference/robot_infantry_blue.png",
         [4] = "res://assets/reference/robot_infantry_blue.png",
         [6] = "res://assets/reference/robot_aerial_blue.png",

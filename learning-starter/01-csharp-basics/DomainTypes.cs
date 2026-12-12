@@ -19,8 +19,6 @@ public enum RemoteExchangeKind
 {
     Ammo,
     Health,
-    AirSupport,
-    Energy,
 }
 
 /// <summary>
@@ -118,8 +116,6 @@ public static class DomainLabels
     {
         RemoteExchangeKind.Ammo => "ammo",
         RemoteExchangeKind.Health => "health",
-        RemoteExchangeKind.AirSupport => "air_support",
-        RemoteExchangeKind.Energy => "energy",
         _ => "ammo",
     };
 
@@ -132,12 +128,6 @@ public static class DomainLabels
                 return true;
             case "health":
                 kind = RemoteExchangeKind.Health;
-                return true;
-            case "air_support":
-                kind = RemoteExchangeKind.AirSupport;
-                return true;
-            case "energy":
-                kind = RemoteExchangeKind.Energy;
                 return true;
             default:
                 kind = default;

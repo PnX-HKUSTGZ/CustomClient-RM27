@@ -6,8 +6,7 @@ namespace RmClient.Core.Profiles;
 public enum VehicleKind
 {
     Unknown = 0,
-    Hero = 1,
-    Engineer = 2,
+    Heavy = 1,
     Infantry = 3,
     Aerial = 4,
     Sentry = 5,
@@ -34,7 +33,7 @@ public static class VehicleProfileRegistry
     public const string WidgetChassisTelemetry = "vehicle.chassis_telemetry";
     public const string WidgetCombatTelemetry = "vehicle.combat_telemetry";
     public const string WidgetSuperCapCompass = "vehicle.supercap_compass";
-    public const string WidgetHeroLob = "vehicle.hero_lob";
+    public const string WidgetHeavyLob = "vehicle.heavy_lob";
     public const string WidgetInfantrySpinRune = "vehicle.infantry_spin_rune";
     public const string WidgetSentryNav = "vehicle.sentry_nav";
     public const string OverlayAimBox = "overlay.aim_box";
@@ -44,8 +43,7 @@ public static class VehicleProfileRegistry
 
     private static readonly Dictionary<VehicleKind, VehicleHudProfile> Defaults = new()
     {
-        [VehicleKind.Hero] = new(VehicleKind.Hero, WidgetSuperCapCompass, WidgetHeroLob, AimOverlayList),
-        [VehicleKind.Engineer] = new(VehicleKind.Engineer, WidgetChassisTelemetry, WidgetCombatTelemetry, EmptyOverlays),
+        [VehicleKind.Heavy] = new(VehicleKind.Heavy, WidgetSuperCapCompass, WidgetHeavyLob, AimOverlayList),
         [VehicleKind.Infantry] = new(VehicleKind.Infantry, WidgetSuperCapCompass, WidgetInfantrySpinRune, AimOverlayList),
         [VehicleKind.Aerial] = new(VehicleKind.Aerial, WidgetCombatTelemetry, null, AimOverlayList),
         [VehicleKind.Sentry] = new(VehicleKind.Sentry, WidgetSuperCapCompass, WidgetSentryNav, AimOverlayList),
@@ -55,8 +53,7 @@ public static class VehicleProfileRegistry
 
     public static VehicleKind ResolveVehicleKind(int robotId) => robotId switch
     {
-        1 => VehicleKind.Hero,
-        2 => VehicleKind.Engineer,
+        1 => VehicleKind.Heavy,
         3 or 4 or 5 => VehicleKind.Infantry,
         6 => VehicleKind.Aerial,
         7 => VehicleKind.Sentry,

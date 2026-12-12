@@ -8,8 +8,8 @@ using RmClient.Core.State;
 namespace RmClient.Core.Commands;
 
 /// <summary>
-/// Local demo command validator and executor.
-/// Validates all preconditions atomically before mutating state and emits CommandFeedbackEvent.
+/// Command validator and router across Demo, Live MQTT, and Multi-Client Replica modes.
+/// Validates all preconditions before mutating state and emits CommandFeedbackEvent.
 /// </summary>
 public sealed class TerminalCommands
 {
@@ -19,21 +19,18 @@ public sealed class TerminalCommands
     public const int MaxAmmo = 1000;
     public const int RemoteAmmoAmount = 50;
     public const int RemoteHealthAmount = 100;
-    public const float RemoteEnergyAmount = 25f;
-    public const float MaxChassisEnergy = 100f;
     public const int TeamReceiver = -1;
+    public const int MaxCustomControlBytes = 60;
 
     private static readonly Dictionary<RemoteExchangeKind, int> RemoteCosts = new()
     {
         [RemoteExchangeKind.Ammo] = 100,
         [RemoteExchangeKind.Health] = 200,
-        [RemoteExchangeKind.AirSupport] = 300,
-        [RemoteExchangeKind.Energy] = 100,
     };
 
     private readonly TerminalStore _store;
     private readonly IEventBus _bus;
-    private ICommandTransport? _transport;
+    private volatile ICommandTransport? _transport;
 
     public bool IsLiveTransport => _transport is { IsLive: true };
 
@@ -68,11 +65,6 @@ public sealed class TerminalCommands
         return RemoteCosts.TryGetValue(kind, out var cost) ? cost : -1;
     }
 
-    public static int GetRemoteCost(string? kindCode)
-    {
-        return DomainLabels.TryParseExchangeKind(kindCode, out var kind) ? GetRemoteCost(kind) : -1;
-    }
-
     public bool PurchaseAmmo(int amount, int caliber)
     {
         var cost = GetPurchaseCost(amount, caliber);
@@ -80,13 +72,14 @@ public sealed class TerminalCommands
         {
             return Reject($"弹量须在 1..{MaxPurchaseAmount}，口径仅支持 17 或 42");
         }
-        if (IsLiveTransport)
+        var transport = _transport;
+        if (transport is { IsLive: true })
         {
             if (caliber == 17 && amount % 10 != 0)
             {
                 return Reject("RM2027 17 mm 补弹数量必须为 10 的倍数");
             }
-            return DispatchLive(_transport!.PurchaseAmmo(amount, caliber));
+            return DispatchLive(transport.PurchaseAmmo(amount, caliber));
         }
         var robot = _store.State.GetActiveRobot();
         if (robot is null)
@@ -95,7 +88,7 @@ public sealed class TerminalCommands
         }
         if (robot.Ammo < 0 || robot.Ammo > MaxAmmo - amount)
         {
-            return Reject($"补弹将超过演示携弹上限 {MaxAmmo}");
+            return Reject($"补弹将超过携弹上限 {MaxAmmo}");
         }
         if (_store.State.Credits < cost)
         {
@@ -105,7 +98,7 @@ public sealed class TerminalCommands
         // Validate everything before mutating credits or ammo.
         _store.UpdateCredits(_store.State.Credits - cost);
         _store.UpdateRobotAmmo(_store.State.ActiveTeam, robot.Id, robot.Ammo + amount);
-        _store.SetRobotMessage($"演示补弹 +{amount}");
+        _store.SetRobotMessage($"补弹 +{amount}");
         return Accept($"购买 {amount} 发 {caliber} mm 弹药，花费 {cost} 金币");
     }
 
@@ -125,9 +118,10 @@ public sealed class TerminalCommands
         {
             return Reject("不支持的远程兑换类型");
         }
-        if (IsLiveTransport)
+        var transport = _transport;
+        if (transport is { IsLive: true })
         {
-            return DispatchLive(_transport!.RemoteExchange(kind));
+            return DispatchLive(transport.RemoteExchange(kind));
         }
         var robot = _store.State.GetActiveRobot();
         if (robot is null)
@@ -140,25 +134,17 @@ public sealed class TerminalCommands
             case RemoteExchangeKind.Ammo:
                 if (robot.Ammo < 0 || robot.Ammo > MaxAmmo - RemoteAmmoAmount)
                 {
-                    return Reject("演示弹药空间不足，不能兑换");
+                    return Reject("弹药空间不足，不能兑换");
                 }
                 break;
             case RemoteExchangeKind.Health:
+                if (robot.Health <= 0 || _store.State.IsPendingRespawn)
+                {
+                    return Reject("当前机器人已阵亡或待复活，无法远程回血");
+                }
                 if (robot.MaxHealth <= 0 || robot.Health >= robot.MaxHealth)
                 {
-                    return Reject("演示血量已满，不能兑换");
-                }
-                break;
-            case RemoteExchangeKind.Energy:
-                if (!float.IsFinite(robot.ChassisEnergy) || robot.ChassisEnergy >= MaxChassisEnergy)
-                {
-                    return Reject("演示底盘能量已满或无效，不能兑换");
-                }
-                break;
-            case RemoteExchangeKind.AirSupport:
-                if (_store.State.Modules.TryGetValue("air_support", out var active) && active)
-                {
-                    return Reject("演示空中支援已经启用");
+                    return Reject("血量已满，不能兑换");
                 }
                 break;
         }
@@ -178,30 +164,15 @@ public sealed class TerminalCommands
                 var nextHealth = Math.Min(robot.MaxHealth, robot.Health + RemoteHealthAmount);
                 _store.UpdateRobotHealth(_store.State.ActiveTeam, robot.Id, nextHealth);
                 break;
-            case RemoteExchangeKind.Energy:
-                var nextEnergy = Math.Min(MaxChassisEnergy, robot.ChassisEnergy + RemoteEnergyAmount);
-                _store.UpdateRobotEnergy(_store.State.ActiveTeam, robot.Id, nextEnergy);
-                break;
-            case RemoteExchangeKind.AirSupport:
-                _store.SetModuleStatus("air_support", true);
-                break;
         }
 
         var kindCode = kind.ToCode();
-        _store.SetRobotMessage($"演示远程兑换：{kindCode}");
+        _store.SetRobotMessage($"远程兑换：{kindCode}");
         return Accept($"远程兑换 {kindCode}，花费 {cost} 金币");
     }
 
     public bool SubmitMapMarker(NormalizedPoint position, string? kindCode, int receiverId)
     {
-        if (!position.IsFinite)
-        {
-            return Reject("地图坐标必须是有限数");
-        }
-        if (!position.IsInBounds)
-        {
-            return Reject("地图坐标必须在 0..1 内");
-        }
         if (!DomainLabels.TryParseMarkerKind(kindCode, out var kind))
         {
             return Reject("标记类型仅支持 attack、defend、alert");
@@ -214,6 +185,10 @@ public sealed class TerminalCommands
 
     public bool SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, int enemyId, int ascii)
     {
+        if (!Enum.IsDefined(typeof(MapMarkerKind), kind))
+        {
+            return Reject("无效的地图标记类型");
+        }
         if (!position.IsFinite)
         {
             return Reject("地图坐标必须是有限数");
@@ -226,22 +201,26 @@ public sealed class TerminalCommands
         var team = _store.State.GetTeam(_store.State.ActiveTeam);
         if (receiverId != TeamReceiver && team.FindRobot(receiverId) is null)
         {
-            return Reject("接收者必须是当前队机器人 ID 或 -1（演示全队）");
+            return Reject("接收者必须是当前队机器人 ID 或 -1（全队）");
         }
 
-        if (IsLiveTransport)
+        var safeEnemyId = Math.Clamp(enemyId, 0, 255);
+        var safeAscii = Math.Clamp(ascii, 0, 255);
+
+        var transport = _transport;
+        if (transport is { IsLive: true })
         {
-            var result = DispatchLiveMapMarker(position, kind, receiverId, enemyId, ascii);
+            var result = DispatchLiveMapMarker(transport, position, kind, receiverId, safeEnemyId, safeAscii);
             if (!result.Accepted)
             {
-                return Reject(result.Message);
+                return RejectLive(result.Message);
             }
             return AcceptLive(result.Message);
         }
 
         var receiverLabel = receiverId == TeamReceiver ? "全队" : $"{receiverId} 号机器人";
         var kindCode = kind.ToCode();
-        _store.SetRobotMessage($"演示地图标记：{kindCode}");
+        _store.SetRobotMessage($"地图标记：{kindCode}");
         _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
         return Accept($"地图标记 {kindCode}，位置 ({position.X:F2}, {position.Y:F2})，接收者 {receiverLabel}");
     }
@@ -253,7 +232,7 @@ public sealed class TerminalCommands
         int receiverId = TeamReceiver,
         bool isHighSpeedSpin = false)
     {
-        if (macro == TacticalMacroKind.None)
+        if (macro == TacticalMacroKind.None || !Enum.IsDefined(typeof(TacticalMacroKind), macro))
         {
             return Reject("无效战术宏类型");
         }
@@ -276,49 +255,69 @@ public sealed class TerminalCommands
             _ => MapMarkerKind.Alert,
         };
 
-        var now = _store.NowUnixSeconds();
-        var nextClock = _store.State.TeamCoordination.LogicalClock + 1;
+        var clampedEnemyId = Math.Clamp(enemyId, 0, 255);
         var senderId = _store.State.ActiveRobotId;
         var label = TacticalMacroKinds.ToDisplayLabel(macro);
         var spinTag = isHighSpeedSpin ? " [陀螺]" : string.Empty;
-        var note = enemyId > 0 ? $"{label} #{enemyId}{spinTag}" : $"{label}{spinTag}";
-        var signal = new TacticalMacroSignal(
-            Kind: macro,
-            SenderRobotId: senderId,
-            EnemyId: Math.Max(0, enemyId),
-            Position: position,
-            LogicalClock: nextClock,
-            ExpiresAtUnixSeconds: now + 10.0,
-            Note: note,
-            IsHighSpeedSpin: isHighSpeedSpin);
+        var note = clampedEnemyId > 0 ? $"{label} #{clampedEnemyId}{spinTag}" : $"{label}{spinTag}";
 
-        _store.ApplyTacticalMacro(signal, now);
-        _bus.Publish(new TacticalMacroReceivedEvent(signal));
-
-        if (IsLiveTransport)
+        void ApplyAcceptedMacro()
         {
-            var result = DispatchLiveMapMarker(position, markerKind, receiverId, Math.Max(0, enemyId), (int)macro);
-            if (!result.Accepted)
-            {
-                return Reject(result.Message);
-            }
-            return AcceptLive($"战术宏 {note}");
+            var now = _store.NowUnixSeconds();
+            var signal = new TacticalMacroSignal(
+                Kind: macro,
+                SenderRobotId: senderId,
+                EnemyId: clampedEnemyId,
+                Position: position,
+                LogicalClock: _store.State.TeamCoordination.LogicalClock + 1,
+                ExpiresAtUnixSeconds: now + 10.0,
+                Note: note,
+                IsHighSpeedSpin: isHighSpeedSpin);
+            _store.ApplyTacticalMacro(signal, now);
+            _bus.Publish(new TacticalMacroReceivedEvent(signal));
         }
 
-        _store.SetRobotMessage($"演示战术宏：{note}");
+        var transport = _transport;
+        if (transport is { IsLive: true })
+        {
+            var result = DispatchLiveMapMarker(
+                transport,
+                position,
+                markerKind,
+                receiverId,
+                clampedEnemyId,
+                (int)macro,
+                extraOnAccepted: ApplyAcceptedMacro);
+            if (!result.Accepted)
+            {
+                return RejectLive(result.Message);
+            }
+            return AcceptLive(string.IsNullOrWhiteSpace(result.Message) ? $"战术宏 {note}" : result.Message);
+        }
+
+        ApplyAcceptedMacro();
+        _bus.Publish(new MapMarkerSubmittedEvent(position, markerKind, receiverId));
+        _store.SetRobotMessage($"战术宏：{note}");
         return Accept($"战术宏 {note} ({position.X:F2}, {position.Y:F2})");
     }
 
     private CommandDispatchResult DispatchLiveMapMarker(
-        NormalizedPoint position, MapMarkerKind kind, int receiverId, int enemyId, int ascii)
+        ICommandTransport transport,
+        NormalizedPoint position,
+        MapMarkerKind kind,
+        int receiverId,
+        int enemyId,
+        int ascii,
+        Action? extraOnAccepted = null)
     {
-        var transport = _transport!;
+        var expectedState = _store.State;
         return transport.SubmitMapMarker(
             position, kind, receiverId, _store.State.ActiveTeam, enemyId, ascii,
             () =>
             {
-                if (ReferenceEquals(_transport, transport))
+                if (ReferenceEquals(_transport, transport) && ReferenceEquals(_store.State, expectedState))
                 {
+                    extraOnAccepted?.Invoke();
                     _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
                 }
             });
@@ -348,75 +347,160 @@ public sealed class TerminalCommands
             return Reject("无效队伍或机器人 ID");
         }
         _store.SelectRobot(robotId, side);
-        _store.SetRobotMessage($"演示选择：{team.Title} {robotId} 号");
-        return Accept($"选择 {team.Title} {robotId} 号机器人（并非真实登录）");
-    }
-
-    public bool TriggerDeployment()
-    {
-        if (IsLiveTransport)
-        {
-            return Reject("RM2027 协议已移除部署模式指令");
-        }
-        _store.SetModuleStatus("deployment", true);
-        _store.SetRobotMessage("演示部署已记录");
-        return Accept("部署请求已记录到本地");
+        _store.SetRobotMessage($"已切换至 {team.Title} {robotId} 号");
+        return Accept($"已选择 {team.Title} {robotId} 号机器人");
     }
 
     public bool TriggerRune()
     {
-        if (IsLiveTransport)
+        var transport = _transport;
+        if (transport is { IsLive: true })
         {
-            return DispatchLive(_transport!.TriggerRune());
+            return DispatchLive(transport.TriggerRune());
         }
         _store.SetModuleStatus("rune", true);
-        _store.SetRobotMessage("演示能量机关已激活");
-        return Accept("模拟激活能量机关");
+        _store.SetRobotMessage("能量机关已激活");
+        return Accept("已激活能量机关");
     }
 
     public bool RequestRespawn(bool paid)
     {
-        if (!IsLiveTransport)
+        var transport = _transport;
+        if (transport is { IsLive: true })
         {
-            return Reject("本地演示模式不支持真实复活指令");
+            return DispatchLive(transport.RequestRespawn(paid));
         }
-        return DispatchLive(_transport!.RequestRespawn(paid));
+        var robot = _store.State.GetActiveRobot();
+        if (robot is null)
+        {
+            return Reject("尚未选择有效机器人");
+        }
+        if (robot.MaxHealth <= 0)
+        {
+            return Reject("机器人最大血量无效，无法复活");
+        }
+        if (robot.Health > 0 && !_store.State.IsPendingRespawn)
+        {
+            return Reject("当前机器人存活，无需复活");
+        }
+        if (_store.State.IsPendingRespawn)
+        {
+            if (paid && !_store.State.CanPayRespawn)
+            {
+                return Reject("当前不可金币复活");
+            }
+            if (!paid && !_store.State.CanFreeRespawn)
+            {
+                return Reject("当前不可免费复活");
+            }
+        }
+        var cost = paid ? Math.Max(0, _store.State.RespawnGoldCost) : 0;
+        if (paid && _store.State.Credits < cost)
+        {
+            return Reject($"金币不足，需要 {cost}");
+        }
+        if (paid && cost > 0)
+        {
+            _store.UpdateCredits(_store.State.Credits - cost);
+        }
+        _store.UpdateRobotHealth(_store.State.ActiveTeam, robot.Id, robot.MaxHealth, robot.MaxHealth, online: true);
+        _store.UpdateRobotInvincibility(_store.State.ActiveTeam, robot.Id, isInvincible: true, aliveState: 1);
+        _store.UpdateRobotRespawnStatus(false, 0, 0, false, 0, false);
+        _store.SetRobotMessage(paid ? $"金币复活（-{cost} 金币）" : "免费复活");
+        return Accept(paid ? $"金币立即复活（消耗 {cost} 金币）" : "免费复活");
     }
 
     public bool SendAssembly(int operation, int difficulty)
     {
-        if (!IsLiveTransport)
+        if (operation < 0 || operation > 2)
         {
-            return Reject("本地演示模式不支持装配指令");
+            return Reject("装配操作码必须在 0..2");
         }
-        return DispatchLive(_transport!.SendAssembly(operation, difficulty));
+        if (difficulty < 1 || difficulty > 4)
+        {
+            return Reject("装配难度必须在 1..4");
+        }
+        var transport = _transport;
+        if (transport is { IsLive: true })
+        {
+            return DispatchLive(transport.SendAssembly(operation, difficulty));
+        }
+        var basicState = operation == 1 ? 2 : 1;
+        var putIn = operation == 1 ? 1 : 0;
+        var move = operation == 1 && difficulty >= 2 ? 1 : 0;
+        var rotate = operation == 1 && difficulty >= 3 ? 1 : 0;
+        var isLevel4Confirm = operation == 1 && difficulty == 4;
+        _store.UpdateTechCoreMotion(4, basicState, putIn, move, rotate, 0, isLevel4Confirm ? 45 : 0, isLevel4Confirm ? 5 : 0);
+        _store.SetRobotMessage($"装配指令：操作 {operation} · 难度 {difficulty}");
+        return Accept($"重装装配操作 {operation}（难度 {difficulty} 级）");
     }
 
     public bool SendPerformanceSelection(int shooter, int chassis, int sentryControl)
     {
-        if (!IsLiveTransport)
+        var activeId = _store.State.ActiveRobotId;
+        if (activeId is not (3 or 4 or 5 or 103 or 104 or 105))
         {
-            return Reject("本地演示模式不支持性能体系选择指令");
+            return Reject("仅步兵机器人（3/4/5）支持性能体系选择");
         }
-        return DispatchLive(_transport!.SendPerformanceSelection(shooter, chassis, sentryControl));
+        if (shooter is not (1 or 2) || chassis is not (1 or 2) || sentryControl is < 0 or > 1)
+        {
+            return Reject("性能体系参数超出有效范围（发射/底盘须为 1..2，哨兵为 0..1）");
+        }
+        var transport = _transport;
+        if (transport is { IsLive: true })
+        {
+            return DispatchLive(transport.SendPerformanceSelection(shooter, chassis, sentryControl));
+        }
+        _store.UpdatePerformanceSelection(shooter, chassis, sentryControl);
+        _store.SetRobotMessage($"性能体系：发射 {shooter} / 底盘 {chassis} / 哨兵 {sentryControl}");
+        return Accept($"应用性能体系（发射 {shooter} / 底盘 {chassis} / 哨兵 {sentryControl}）");
     }
 
     public bool SendSentryControl(int commandId)
     {
-        if (!IsLiveTransport)
+        if (commandId != 1 && (commandId < 3 || commandId > 12))
         {
-            return Reject("本地演示模式不支持哨兵控制指令");
+            return Reject("哨兵控制指令 ID 须为 1 或 3..12");
         }
-        return DispatchLive(_transport!.SendSentryControl(commandId));
+        var transport = _transport;
+        if (transport is { IsLive: true })
+        {
+            return DispatchLive(transport.SendSentryControl(commandId));
+        }
+        var posture = commandId switch
+        {
+            7 or 10 => 1,
+            8 or 11 => 2,
+            9 or 12 => 3,
+            _ => _store.State.Sentry.PostureId,
+        };
+        var isPowered = commandId switch
+        {
+            >= 10 and <= 12 => true,
+            >= 7 and <= 9 => false,
+            _ => _store.State.Sentry.IsPowered,
+        };
+        _store.UpdateSentryStatus(posture, _store.State.Sentry.IsWeakened, isPowered);
+        _store.UpdateSentryControlResult(commandId, 0);
+        _store.SetRobotMessage($"哨兵控制指令 #{commandId}");
+        return Accept($"哨兵控制指令 #{commandId}");
     }
 
     public bool SendDartCommand(int targetId, bool open, bool launchConfirm)
     {
-        if (!IsLiveTransport)
+        if (targetId < 1 || targetId > 5)
         {
-            return Reject("本地演示模式不支持飞镖指令");
+            return Reject("飞镖目标 ID 必须在 1..5");
         }
-        return DispatchLive(_transport!.SendDartCommand(targetId, open, launchConfirm));
+        var transport = _transport;
+        if (transport is { IsLive: true })
+        {
+            return DispatchLive(transport.SendDartCommand(targetId, open, launchConfirm));
+        }
+        _store.UpdateDartStatus(targetId, open);
+        var action = launchConfirm ? "确认发射" : (open ? "开启闸门" : "关闭闸门/切换目标");
+        _store.SetRobotMessage($"飞镖：{action} · 目标 {targetId}");
+        return Accept($"飞镖指令：{action}（目标 {targetId}）");
     }
 
     /// <summary>
@@ -426,11 +510,12 @@ public sealed class TerminalCommands
         int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown,
         bool reportFeedback = true)
     {
-        if (!IsLiveTransport)
+        var transport = _transport;
+        if (transport is not { IsLive: true })
         {
-            return reportFeedback ? Reject("本地演示模式不发送键鼠控制流") : false;
+            return reportFeedback ? Reject("未连接服务器，键鼠控制流未发送") : false;
         }
-        var result = _transport!.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
+        var result = transport.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
         if (!result.Accepted && reportFeedback)
         {
             return RejectLive(result.Message);
@@ -447,11 +532,16 @@ public sealed class TerminalCommands
         {
             return reportFeedback ? Reject("自定义控制数据不能为空") : false;
         }
-        if (!IsLiveTransport)
+        if (data.Length == 0 || data.Length > MaxCustomControlBytes)
         {
-            return reportFeedback ? Reject("本地演示模式不发送自定义控制数据") : false;
+            return reportFeedback ? Reject($"自定义控制数据长度须在 1..{MaxCustomControlBytes} 字节") : false;
         }
-        var result = _transport!.SendCustomControl(data);
+        var transport = _transport;
+        if (transport is not { IsLive: true })
+        {
+            return reportFeedback ? Reject("未连接服务器，自定义控制数据未发送") : false;
+        }
+        var result = transport.SendCustomControl(data);
         return reportFeedback ? DispatchLive(result) : result.Accepted;
     }
 
@@ -459,10 +549,10 @@ public sealed class TerminalCommands
     {
         if (IsLiveTransport)
         {
-            return Reject("MQTT 实时模式下不可重置本地演示");
+            return Reject("在线模式下不可重置状态");
         }
         _store.ResetDemo();
-        return Accept("已重置演示数据");
+        return Accept("已重置状态");
     }
 
     private bool DispatchLive(CommandDispatchResult result)
@@ -486,7 +576,7 @@ public sealed class TerminalCommands
 
     private bool Accept(string message)
     {
-        var formatted = $"演示：{message}（未发送到网络）";
+        var formatted = message;
         _store.AppendSystemEvent(formatted);
         _bus.Publish(new CommandFeedbackEvent(formatted, true));
         return true;
@@ -494,7 +584,7 @@ public sealed class TerminalCommands
 
     private bool Reject(string message)
     {
-        var prefix = IsLiveTransport ? "指令未发送" : "演示操作未执行";
+        var prefix = IsLiveTransport ? "指令未发送" : "操作未执行";
         // Failure emits feedback only: no charges, partial state changes, or event log churn.
         _bus.Publish(new CommandFeedbackEvent($"{prefix}：{message}", false));
         return false;

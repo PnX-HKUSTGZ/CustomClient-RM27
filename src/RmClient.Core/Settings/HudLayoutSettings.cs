@@ -18,6 +18,8 @@ public static class HudElementIds
     public const string Minimap = "minimap";
     public const string ModuleStatus = "module_status";
     public const string MuzzleInfo = "muzzle_info";
+    public const string ConnectionStatus = "connection_status";
+    public const string InputStatus = "input_status";
 
     public const string PanelScoreboard = "panel.scoreboard";
     public const string PanelModules = "panel.modules";
@@ -28,7 +30,6 @@ public static class HudElementIds
     public const string PanelHelp = "panel.help";
     public const string PanelExchange = "panel.exchange";
     public const string PanelRune = "panel.rune";
-    public const string PanelDeployment = "panel.deployment";
     public const string PanelSettlement = "panel.settlement";
 
     public static readonly (string Id, string Label)[] HudZones =
@@ -43,20 +44,21 @@ public static class HudElementIds
         (Minimap, "战术小地图"),
         (ModuleStatus, "模块状态指示"),
         (MuzzleInfo, "弹速指示"),
+        (ConnectionStatus, "右上连接状态"),
+        (InputStatus, "键鼠输入状态"),
     };
 
     public static readonly (string LayoutId, string PanelId, string Hotkey, string ShortLabel, string Label)[] PanelZones =
     {
         (PanelScoreboard, "scoreboard", "Tab", "总览", "面板 · 状态总览 (Tab)"),
-        (PanelModules, "modules", "~", "模块", "面板 · 模块伤害 (~)"),
+        (PanelModules, "modules", "Quoteleft", "模块", "面板 · 模块伤害 (~)"),
         (PanelSettings, "settings", "P", "设置", "面板 · 系统设置 (P)"),
         (PanelSupply17, "supply17", "O", "17mm", "面板 · 17mm 补给 (O)"),
         (PanelSupply42, "supply42", "I", "42mm", "面板 · 42mm 补给 (I)"),
         (PanelMap, "map", "M", "地图", "面板 · 战术地图 (M)"),
         (PanelHelp, "help", "F12", "帮助", "面板 · 快捷键帮助 (F12)"),
         (PanelExchange, "exchange", "H", "兑换", "面板 · 远程兑换 (H)"),
-        (PanelRune, "rune", "F", "机关", "面板 · 能量机关 (F)"),
-        (PanelDeployment, "deployment", "K", "部署", "面板 · 部署系统 (K)"),
+        (PanelRune, "rune", "U", "机关", "面板 · 能量机关 (U)"),
         (PanelSettlement, "settlement", "F8", "结算", "面板 · 比赛结算 (F8)"),
     };
 
@@ -122,9 +124,9 @@ public sealed class HudElementLayout
 
     public void Clamp()
     {
-        OffsetX = Math.Clamp(OffsetX, MinOffset, MaxOffset);
-        OffsetY = Math.Clamp(OffsetY, MinOffset, MaxOffset);
-        Scale = Math.Clamp(Scale, MinScale, MaxScale);
-        Opacity = Math.Clamp(Opacity, MinOpacity, MaxOpacity);
+        OffsetX = float.IsFinite(OffsetX) ? Math.Clamp(OffsetX, MinOffset, MaxOffset) : 0f;
+        OffsetY = float.IsFinite(OffsetY) ? Math.Clamp(OffsetY, MinOffset, MaxOffset) : 0f;
+        Scale = float.IsFinite(Scale) ? Math.Clamp(Scale, MinScale, MaxScale) : 1.0f;
+        Opacity = float.IsFinite(Opacity) ? Math.Clamp(Opacity, MinOpacity, MaxOpacity) : 1.0f;
     }
 }

@@ -14,12 +14,14 @@ namespace RmClient.Core.State;
 public sealed partial class TerminalStore
 {
     public const int MaxEvents = 50;
+    public const int MaxFloatingEvents = 12;
     public const double DefaultInvincibleWindowSeconds = 5.0;
     private const float FloatTolerance = 0.0001f;
 
     private readonly Func<MatchState> _initialStateFactory;
     private readonly Func<double> _clockSeconds;
     private readonly RespawnInvincibilityTracker _invincibilityTracker = new();
+    private string _lastVideoError = string.Empty;
 
     public IEventBus Bus { get; }
     public MatchState State { get; private set; }
@@ -45,15 +47,76 @@ public sealed partial class TerminalStore
         var team = State.GetTeam(side);
         if (team.FindRobot(robotId) is null)
         {
-            return false;
+            if (State.IsLiveMode && LiveScenario.IsSupportedLiveRobotId(robotId))
+            {
+                if (State.Red.FindRobot(robotId) is null)
+                {
+                    State.Red.Robots.Add(LiveScenario.CreateOfflineRobot(robotId));
+                }
+                if (State.Blue.FindRobot(robotId) is null)
+                {
+                    State.Blue.Robots.Add(LiveScenario.CreateOfflineRobot(robotId));
+                }
+            }
+            else
+            {
+                return false;
+            }
         }
         if (State.ActiveRobotId == robotId && State.ActiveTeam == side)
         {
             return true;
         }
 
+        var teamChanged = State.ActiveTeam != side;
+        var previousRobot = State.GetActiveRobot();
+        if (previousRobot is not null)
+        {
+            previousRobot.IsPenalized = false;
+        }
+
+        if (teamChanged)
+        {
+            foreach (var r in State.GetTeam(side).Robots)
+            {
+                if (r.IsInvincible)
+                {
+                    r.IsInvincible = false;
+                    Bus.Publish(new RobotInvincibilityUpdatedEvent(side, r.Id, false, r.AliveState));
+                }
+            }
+            _invincibilityTracker.Clear();
+            if (!State.TeamCoordination.IsEmptyState)
+            {
+                State.TeamCoordination = TeamCoordinationState.Empty;
+                Bus.Publish(new TeamCoordinationUpdatedEvent(TeamCoordinationState.Empty));
+            }
+        }
+
         State.ActiveRobotId = robotId;
         State.ActiveTeam = side;
+
+        var wasPendingRespawn = State.IsPendingRespawn;
+        State.IsPendingRespawn = false;
+        State.RespawnProgress = 0;
+        State.RespawnTotal = 0;
+        State.CanFreeRespawn = false;
+        State.RespawnGoldCost = 0;
+        State.CanPayRespawn = false;
+        State.HasPenalty = false;
+        State.LastPenalty = PenaltyState.Empty;
+        State.HasInjuryStat = false;
+        State.InjuryStat = RobotInjurySummary.Empty;
+        State.IsOutOfCombat = !State.IsLiveMode;
+        State.OutOfCombatCountdown = 0;
+        State.CanRemoteHeal = false;
+        State.CanRemoteAmmo = false;
+
+        if (wasPendingRespawn)
+        {
+            Bus.Publish(new RobotRespawnStatusUpdatedEvent(false, 0, 0, false, 0, false));
+        }
+
         Bus.Publish(new ActiveRobotChangedEvent(side, robotId));
         return true;
     }
@@ -84,6 +147,19 @@ public sealed partial class TerminalStore
         }
         State.Credits = credits;
         Bus.Publish(new CreditsUpdatedEvent(credits));
+    }
+
+    public void UpdateEnemyCredits(int? enemyCredits, string source = "")
+    {
+        var normalizedSource = source?.Trim() ?? string.Empty;
+        if (State.EnemyCredits == enemyCredits
+            && string.Equals(State.EnemyCreditsSource, normalizedSource, StringComparison.Ordinal))
+        {
+            return;
+        }
+        State.EnemyCredits = enemyCredits;
+        State.EnemyCreditsSource = normalizedSource;
+        Bus.Publish(new EnemyCreditsUpdatedEvent(enemyCredits, normalizedSource));
     }
 
     public void UpdateBaseHealth(TeamSide side, int baseHealth, int baseMaxHealth, int outpostHealth)
@@ -128,14 +204,17 @@ public sealed partial class TerminalStore
 
     public void SetVideoStatus(string label, bool live, string error = "")
     {
+        var normalizedLabel = label ?? string.Empty;
+        var normalizedError = error ?? string.Empty;
         var currentLive = State.Modules.TryGetValue("video", out var existing) && existing;
-        if (State.VideoLabel == label && currentLive == live && string.IsNullOrEmpty(error))
+        if (State.VideoLabel == normalizedLabel && currentLive == live && string.Equals(_lastVideoError, normalizedError, StringComparison.Ordinal))
         {
             return;
         }
-        State.VideoLabel = label;
+        _lastVideoError = normalizedError;
+        State.VideoLabel = normalizedLabel;
         State.Modules["video"] = live;
-        Bus.Publish(new VideoStatusUpdatedEvent(label, live, error));
+        Bus.Publish(new VideoStatusUpdatedEvent(normalizedLabel, live, normalizedError));
         if (currentLive != live)
         {
             Bus.Publish(new ModuleStatusUpdatedEvent("video", live));
@@ -144,23 +223,25 @@ public sealed partial class TerminalStore
 
     public void SetConnectionStatus(string label, bool connected)
     {
-        if (State.ConnectionLabel == label && State.IsConnected == connected)
+        var normalizedLabel = label ?? string.Empty;
+        if (State.ConnectionLabel == normalizedLabel && State.IsConnected == connected)
         {
             return;
         }
-        State.ConnectionLabel = label;
+        State.ConnectionLabel = normalizedLabel;
         State.IsConnected = connected;
-        Bus.Publish(new ConnectionStatusChangedEvent(label, connected));
+        Bus.Publish(new ConnectionStatusChangedEvent(normalizedLabel, connected));
     }
 
     public void SetRobotMessage(string message)
     {
-        if (State.RobotMessage == message)
+        var normalizedMessage = message ?? string.Empty;
+        if (State.RobotMessage == normalizedMessage)
         {
             return;
         }
-        State.RobotMessage = message;
-        Bus.Publish(new RobotMessageUpdatedEvent(message));
+        State.RobotMessage = normalizedMessage;
+        Bus.Publish(new RobotMessageUpdatedEvent(normalizedMessage));
     }
 
     public void AppendSystemEvent(string message)
@@ -192,10 +273,70 @@ public sealed partial class TerminalStore
     public void LoadSnapshot(MatchState snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        var previousCoordination = State.TeamCoordination;
         _invincibilityTracker.Clear();
+        _lastVideoError = string.Empty;
         snapshot.TeamCoordination = TeamCoordinationState.Empty;
         State = snapshot;
         Bus.Publish(new DemoStateResetEvent());
+        if (!previousCoordination.IsEmptyState)
+        {
+            Bus.Publish(new TeamCoordinationUpdatedEvent(TeamCoordinationState.Empty));
+        }
+    }
+
+    public void UpdateGameStatus(
+        int currentRound,
+        int totalRounds,
+        int currentStage,
+        int remainingSeconds,
+        int stageElapsedSeconds,
+        bool isPaused,
+        int gameResult,
+        int endReason)
+    {
+        // RM2027 §2.2.3 only defines the result and reason during settlement.
+        if (currentStage != 5 || gameResult is < 0 or > 2) gameResult = 255;
+        if (currentStage != 5 || endReason is < 1 or > 7) endReason = 255;
+        var clampedSeconds = Math.Max(remainingSeconds, 0);
+        var clockChanged = State.RemainingSeconds != clampedSeconds || State.RoundIndex != currentRound;
+        var stageChanged = State.RoundIndex != currentRound
+            || State.TotalRounds != totalRounds
+            || State.CurrentStage != currentStage
+            || State.StageElapsedSeconds != stageElapsedSeconds
+            || State.MatchPaused != isPaused
+            || State.GameResult != gameResult
+            || State.EndReason != endReason;
+
+        if (!clockChanged && !stageChanged)
+        {
+            return;
+        }
+
+        State.RemainingSeconds = clampedSeconds;
+        State.RoundIndex = currentRound;
+        State.TotalRounds = totalRounds;
+        State.CurrentStage = currentStage;
+        State.StageElapsedSeconds = stageElapsedSeconds;
+        State.MatchPaused = isPaused;
+        State.GameResult = gameResult;
+        State.EndReason = endReason;
+
+        if (clockChanged)
+        {
+            Bus.Publish(new MatchClockUpdatedEvent(currentRound, clampedSeconds));
+        }
+        if (stageChanged)
+        {
+            Bus.Publish(new MatchStageUpdatedEvent(
+                currentRound,
+                totalRounds,
+                currentStage,
+                stageElapsedSeconds,
+                isPaused,
+                gameResult,
+                endReason));
+        }
     }
 
     public void UpdateMatchStage(
@@ -207,32 +348,8 @@ public sealed partial class TerminalStore
         int gameResult,
         int endReason)
     {
-        if (State.RoundIndex == currentRound
-            && State.TotalRounds == totalRounds
-            && State.CurrentStage == currentStage
-            && State.StageElapsedSeconds == stageElapsedSeconds
-            && State.MatchPaused == isPaused
-            && State.GameResult == gameResult
-            && State.EndReason == endReason)
-        {
-            return;
-        }
-
-        State.RoundIndex = currentRound;
-        State.TotalRounds = totalRounds;
-        State.CurrentStage = currentStage;
-        State.StageElapsedSeconds = stageElapsedSeconds;
-        State.MatchPaused = isPaused;
-        State.GameResult = gameResult;
-        State.EndReason = endReason;
-        Bus.Publish(new MatchStageUpdatedEvent(
-            currentRound,
-            totalRounds,
-            currentStage,
-            stageElapsedSeconds,
-            isPaused,
-            gameResult,
-            endReason));
+        UpdateGameStatus(currentRound, totalRounds, currentStage, State.RemainingSeconds,
+            stageElapsedSeconds, isPaused, gameResult, endReason);
     }
 
     public void UpdateLogistics(int remainingEconomy, ulong totalEconomyObtained, int techLevel, int encryptionLevel)
@@ -305,5 +422,129 @@ public sealed partial class TerminalStore
 
         State.StaleTopics[topic] = isStale;
         Bus.Publish(new TelemetryTopicStalenessChangedEvent(topic, isStale));
+    }
+
+    public void UpdateSpecialMechanisms(int[] ids, int[] timeSeconds)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        ArgumentNullException.ThrowIfNull(timeSeconds);
+        var count = Math.Min(ids.Length, timeSeconds.Length);
+        var unchanged = State.SpecialMechanisms.Count == count;
+        if (unchanged)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (State.SpecialMechanisms[i].MechanismId != ids[i]
+                    || State.SpecialMechanisms[i].TimeSeconds != timeSeconds[i])
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
+        if (unchanged)
+        {
+            return;
+        }
+
+        State.SpecialMechanisms.Clear();
+        var publishedIds = new int[count];
+        var publishedTimes = new int[count];
+        for (var i = 0; i < count; i++)
+        {
+            State.SpecialMechanisms.Add(new SpecialMechanismEntry(ids[i], timeSeconds[i]));
+            publishedIds[i] = ids[i];
+            publishedTimes[i] = timeSeconds[i];
+        }
+        Bus.Publish(new SpecialMechanismUpdatedEvent(publishedIds, publishedTimes));
+    }
+
+    public void UpdatePenalty(int penaltyType, int effectSeconds, int totalPenaltyCount)
+    {
+        var next = new PenaltyState(penaltyType, Math.Max(0, effectSeconds), Math.Max(0, totalPenaltyCount));
+        if (State.HasPenalty && State.LastPenalty == next)
+        {
+            return;
+        }
+        State.LastPenalty = next;
+        State.HasPenalty = true;
+        var activeRobot = State.GetActiveRobot();
+        if (activeRobot is not null)
+        {
+            activeRobot.IsPenalized = penaltyType > 0 && (effectSeconds > 0 || penaltyType == 3);
+        }
+        Bus.Publish(new PenaltyReceivedEvent(next.PenaltyType, next.EffectSeconds, next.TotalPenaltyCount));
+    }
+
+    public void UpdateRuneStatus(int runeStatus, int activatedArms, float averageRings)
+    {
+        if (!float.IsFinite(averageRings))
+        {
+            return;
+        }
+        var next = new RuneState(runeStatus, activatedArms, averageRings);
+        var active = runeStatus == 2 || runeStatus == 3;
+        var runeChanged = State.Rune.RuneStatus != next.RuneStatus
+            || State.Rune.ActivatedArms != next.ActivatedArms
+            || Math.Abs(State.Rune.AverageRings - next.AverageRings) >= FloatTolerance;
+        if (runeChanged)
+        {
+            State.Rune = next;
+        }
+        SetModuleStatus("rune", active);
+        if (!runeChanged)
+        {
+            return;
+        }
+        Bus.Publish(new RuneStatusUpdatedEvent(runeStatus, activatedArms, averageRings));
+    }
+
+    public void UpdateRobotPathPlan(
+        int intention,
+        int startX,
+        int startY,
+        int[] offsetX,
+        int[] offsetY,
+        int senderId)
+    {
+        ArgumentNullException.ThrowIfNull(offsetX);
+        ArgumentNullException.ThrowIfNull(offsetY);
+        var count = Math.Min(offsetX.Length, offsetY.Length);
+        var cur = State.SentryPathPlan;
+        if (cur.Intention == intention
+            && cur.StartX == startX
+            && cur.StartY == startY
+            && cur.SenderId == senderId
+            && cur.OffsetX.AsSpan().SequenceEqual(offsetX.AsSpan(0, count))
+            && cur.OffsetY.AsSpan().SequenceEqual(offsetY.AsSpan(0, count)))
+        {
+            return;
+        }
+        var copiedX = offsetX.AsSpan(0, count).ToArray();
+        var copiedY = offsetY.AsSpan(0, count).ToArray();
+        State.SentryPathPlan = new RobotPathPlanState(intention, startX, startY, copiedX, copiedY, senderId);
+        Bus.Publish(new RobotPathPlanReceivedEvent(
+            intention,
+            startX,
+            startY,
+            copiedX.AsSpan().ToArray(),
+            copiedY.AsSpan().ToArray(),
+            senderId));
+    }
+
+    public void PushFloatingEvent(int eventId, string text, FloatingEventTone tone)
+    {
+        var clean = text?.Trim() ?? string.Empty;
+        if (clean.Length == 0)
+        {
+            return;
+        }
+        var entry = new FloatingEventEntry(eventId, clean, tone, NowUnixSeconds());
+        State.FloatingEvents.Add(entry);
+        while (State.FloatingEvents.Count > MaxFloatingEvents)
+        {
+            State.FloatingEvents.RemoveAt(0);
+        }
+        Bus.Publish(new FloatingEventReceivedEvent(entry));
     }
 }

@@ -9,8 +9,11 @@ namespace RmClient.Core.State;
 public sealed class RobotState
 {
     public int Id { get; set; }
+    public bool HasExperience => Id != 1;
     public string Title { get; set; } = string.Empty;
     public int Health { get; set; } = 225;
+    public bool HasHealthSample { get; set; } = true;
+    public bool IsDead => HasHealthSample && Health <= 0;
     public int MaxHealth { get; set; } = 225;
     public int Ammo { get; set; } = 150;
     public int Level { get; set; } = 1;
@@ -31,6 +34,10 @@ public sealed class RobotState
     public int ExperienceForUpgrade { get; set; }
     public int TotalProjectilesFired { get; set; }
     public bool Online { get; set; } = true;
+    public int AliveState { get; set; }
+    public bool IsInvincible { get; set; }
+    public bool IsPenalized { get; set; }
+    public List<RobotBuffEntry> Buffs { get; } = new();
 }
 
 public sealed class TeamState
@@ -95,9 +102,11 @@ public sealed class MatchState
     public int StageElapsedSeconds { get; set; }
     public bool MatchPaused { get; set; }
     public int GameResult { get; set; } = 255;
-    public int EndReason { get; set; }
+    public int EndReason { get; set; } = 255;
     public int Credits { get; set; } = 650;
     public ulong TotalEconomyObtained { get; set; }
+    public int? EnemyCredits { get; set; }
+    public string EnemyCreditsSource { get; set; } = string.Empty;
     public int TechLevel { get; set; }
     public int EncryptionLevel { get; set; }
     public bool IsOutOfCombat { get; set; } = true;
@@ -119,13 +128,23 @@ public sealed class MatchState
     public Dictionary<string, bool> Modules { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, bool> StaleTopics { get; } = new(StringComparer.Ordinal);
     public List<string> Events { get; } = new();
-    public string RobotMessage { get; set; } = "等待本地演示指令";
-    public string ConnectionLabel { get; set; } = "演示数据 · 未连接";
+    public string RobotMessage { get; set; } = "就绪";
+    public string ConnectionLabel { get; set; } = "未连接";
     public bool IsConnected { get; set; }
     public bool IsLiveMode { get; set; }
     public string VideoLabel { get; set; } = "图传 · 未启用";
     public VehicleCustomState VehicleCustom { get; set; } = VehicleCustomState.Empty;
     public TeamCoordinationState TeamCoordination { get; set; } = TeamCoordinationState.Empty;
+    public List<SpecialMechanismEntry> SpecialMechanisms { get; } = new();
+    public PenaltyState LastPenalty { get; set; } = PenaltyState.Empty;
+    public bool HasPenalty { get; set; }
+    public TechCoreMotionState TechCoreMotion { get; set; } = TechCoreMotionState.Empty;
+    public PerformanceSelectionState PerformanceSelection { get; set; } = PerformanceSelectionState.Empty;
+    public RuneState Rune { get; set; } = RuneState.Empty;
+    public SentryState Sentry { get; set; } = SentryState.Empty;
+    public RobotPathPlanState SentryPathPlan { get; set; } = RobotPathPlanState.Empty;
+    public DartState Dart { get; set; } = DartState.Empty;
+    public List<FloatingEventEntry> FloatingEvents { get; } = new();
 
     public TeamState GetTeam(TeamSide side) => side == TeamSide.Red ? Red : Blue;
 
@@ -137,5 +156,18 @@ public sealed class MatchState
     public RobotState? GetActiveRobot()
     {
         return GetTeam(ActiveTeam).FindRobot(ActiveRobotId);
+    }
+
+    public int CountStaleTopics()
+    {
+        var count = 0;
+        foreach (var pair in StaleTopics)
+        {
+            if (pair.Value)
+            {
+                count++;
+            }
+        }
+        return count;
     }
 }

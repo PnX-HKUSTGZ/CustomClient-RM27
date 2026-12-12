@@ -1,12 +1,18 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
 namespace RmClient.Core.State;
 
 /// <summary>
-/// Clean baseline MatchState factory for live MQTT telemetry without synthetic demo numbers.
-/// Keeps the HUD robot card slots {1, 2, 3, 4, 6, 7} initialized to offline zeroed state.
+/// Clean baseline MatchState factory for live RM2027 MQTT telemetry without synthetic demo numbers
+/// (RM2027 robot IDs: 1=Heavy, 2=Reserved, 3/4/5=Infantry, 6=Aerial, 7=Sentry).
+/// Keeps the HUD robot card slots {1, 3, 4, 6, 7} initialized to offline zeroed state.
 /// </summary>
 public static class LiveScenario
 {
-    public static readonly int[] CardRobotIds = { 1, 2, 3, 4, 6, 7 };
+    public static readonly int[] CardRobotIds = { 1, 3, 4, 6, 7 };
 
     public static MatchState CreateInitialState(TeamSide activeTeam = TeamSide.Red, int activeRobotId = 3)
     {
@@ -18,8 +24,6 @@ public static class LiveScenario
             CurrentStage = 0,
             StageElapsedSeconds = 0,
             MatchPaused = false,
-            GameResult = 255,
-            EndReason = 0,
             Credits = 0,
             IsOutOfCombat = false,
             ActiveTeam = activeTeam,
@@ -34,7 +38,15 @@ public static class LiveScenario
 
         if (state.GetTeam(activeTeam).FindRobot(activeRobotId) is null)
         {
-            state.ActiveRobotId = 3;
+            if (IsSupportedLiveRobotId(activeRobotId))
+            {
+                state.Red.Robots.Add(CreateOfflineRobot(activeRobotId));
+                state.Blue.Robots.Add(CreateOfflineRobot(activeRobotId));
+            }
+            else
+            {
+                state.ActiveRobotId = 3;
+            }
         }
 
         state.Modules["chassis"] = false;
@@ -61,37 +73,71 @@ public static class LiveScenario
 
         foreach (var id in CardRobotIds)
         {
-            var title = id switch
-            {
-                1 => "重装",
-                2 => "保留",
-                3 or 4 => "步兵",
-                6 => "空中",
-                7 => "哨兵",
-                _ => "机器人",
-            };
-
-            team.Robots.Add(new RobotState
-            {
-                Id = id,
-                Title = title,
-                Health = 0,
-                MaxHealth = 0,
-                Ammo = 0,
-                Level = 1,
-                Heat = 0f,
-                HeatLimit = 0f,
-                MuzzleSpeed = 0f,
-                Power = 0f,
-                PowerLimit = 0f,
-                BufferEnergy = 0f,
-                ChassisEnergy = 0f,
-                ExpRatio = 0f,
-                MapPosition = NormalizedPoint.Zero,
-                Online = false,
-            });
+            team.Robots.Add(CreateOfflineRobot(id));
         }
 
         return team;
     }
+
+    // Login choices and the five fixed HUD cards have different membership.
+    public static IReadOnlyList<int> SupportedRobotIds { get; } =
+        Array.AsReadOnly(new[] { 1, 3, 4, 5, 6, 7, 8, 9 });
+
+    public static bool IsSupportedLiveRobotId(int id) => SupportedRobotIds.Contains(id);
+
+    public static bool TryParseClientId(string? value, out TeamSide side, out int localId)
+    {
+        var text = value?.Trim();
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            && text == id.ToString(CultureInfo.InvariantCulture))
+        {
+            var local = id >= 100 ? id - 100 : id;
+            if (IsSupportedLiveRobotId(local))
+            {
+                side = id >= 100 ? TeamSide.Blue : TeamSide.Red;
+                localId = local;
+                return true;
+            }
+        }
+        side = default;
+        localId = 0;
+        return false;
+    }
+
+    public static RobotState CreateOfflineRobot(int id)
+    {
+        return new RobotState
+        {
+            Id = id,
+            Title = RobotTitle(id),
+            Health = 0,
+            HasHealthSample = false,
+            MaxHealth = 0,
+            Ammo = 0,
+            Level = 1,
+            Heat = 0f,
+            HeatLimit = 0f,
+            MuzzleSpeed = 0f,
+            Power = 0f,
+            PowerLimit = 0f,
+            BufferEnergy = 0f,
+            ChassisEnergy = 0f,
+            BufferEnergyLimit = 0f,
+            ChassisEnergyLimit = 0f,
+            ExpRatio = 0f,
+            MapPosition = NormalizedPoint.Zero,
+            Online = false,
+        };
+    }
+
+    public static string RobotTitle(int id) => id switch
+    {
+        1 => "重装",
+        3 or 4 or 5 => "步兵",
+        6 => "空中系统",
+        7 => "哨兵",
+        8 => "飞镖",
+        9 => "雷达",
+        _ => "机器人",
+    };
 }

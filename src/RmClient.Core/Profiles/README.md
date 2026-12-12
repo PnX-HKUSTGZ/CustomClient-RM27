@@ -1,9 +1,10 @@
-# Vehicle Profiles (Reserved)
+# Vehicle Profiles
 
-Reserved for vehicle-specific HUD slot layouts and operator preference profiles
-(Hero, Infantry, Engineer, Sentry, Aerial, Dart).
+Defines vehicle-specific HUD slot layouts and widget bindings (`VehicleHudProfiles.cs`)
+for Heavy (ID 1), Infantry (ID 3/4/5), Aerial (ID 6), Sentry (ID 7), and Dart (ID 8).
+ID 2/102 is reserved in RM2027 and resolves to `VehicleKind.Unknown`.
 
-Planned responsibilities:
-- Define `VehicleKind` and slot identifiers (e.g., `TopLeft`, `TopRight`).
-- Bind default widget sets per vehicle type with per-operator overrides.
+Responsibilities:
+- Define `VehicleKind` and HUD slot identifiers (`UpperLeft`, `UpperRight`).
+- Map robot IDs to default widget sets with per-operator `UserSettingsData.VehicleSlotOverrides`.
 - Stay independent from Godot scene types.

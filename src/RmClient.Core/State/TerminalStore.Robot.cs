@@ -1,11 +1,13 @@
 using System;
 using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Tactical;
 
 namespace RmClient.Core.State;
 
 public sealed partial class TerminalStore
 {
-    public void UpdateRobotHealth(TeamSide side, int robotId, int health, int? maxHealth = null, bool? online = null)
+    public void UpdateRobotHealth(TeamSide side, int robotId, int health, int? maxHealth = null,
+        bool? online = null, bool hasHealthSample = true)
     {
         var robot = State.GetTeam(side).FindRobot(robotId);
         if (robot is null)
@@ -14,21 +16,31 @@ public sealed partial class TerminalStore
         }
         var nextMax = maxHealth ?? robot.MaxHealth;
         var nextOnline = online ?? robot.Online;
-        if (robot.Health == health && robot.MaxHealth == nextMax && robot.Online == nextOnline)
+        if (robot.Health == health && robot.MaxHealth == nextMax && robot.Online == nextOnline
+            && robot.HasHealthSample == hasHealthSample)
         {
             return;
         }
-        var prevHealth = robot.Health;
+        var wasDead = robot.IsDead;
+        robot.HasHealthSample = hasHealthSample;
+        var prevOnline = robot.Online;
         robot.Health = health;
         robot.MaxHealth = nextMax;
         robot.Online = nextOnline;
         Bus.Publish(new RobotHealthUpdatedEvent(side, robotId, robot.Health, robot.MaxHealth, robot.Online));
 
-        if (side != State.ActiveTeam && prevHealth <= 0 && health > 0 && robotId is >= 1 and <= 15)
+        if (side != State.ActiveTeam && robotId is >= 1 and <= 15)
         {
-            var now = NowUnixSeconds();
-            _invincibilityTracker.TrackRespawn(robotId, now);
-            RefreshEnemyInvincibleMask(now);
+            if (prevOnline && nextOnline && wasDead && health > 0)
+            {
+                var now = NowUnixSeconds();
+                _invincibilityTracker.TrackRespawn(robotId, now);
+                RefreshEnemyInvincibleMask(now);
+            }
+            else if ((health <= 0 || !nextOnline) && _invincibilityTracker.Untrack(robotId))
+            {
+                RefreshEnemyInvincibleMask(NowUnixSeconds());
+            }
         }
     }
 
@@ -40,6 +52,10 @@ public sealed partial class TerminalStore
             return;
         }
         var nextSpeed = muzzleSpeed ?? robot.MuzzleSpeed;
+        if (!float.IsFinite(nextSpeed))
+        {
+            return;
+        }
         if (robot.Ammo == ammo && Math.Abs(robot.MuzzleSpeed - nextSpeed) < FloatTolerance)
         {
             return;
@@ -82,6 +98,10 @@ public sealed partial class TerminalStore
             return;
         }
         var nextBuffer = bufferEnergy ?? robot.BufferEnergy;
+        if (!float.IsFinite(chassisEnergy) || !float.IsFinite(nextBuffer))
+        {
+            return;
+        }
         if (Math.Abs(robot.ChassisEnergy - chassisEnergy) < FloatTolerance
             && Math.Abs(robot.BufferEnergy - nextBuffer) < FloatTolerance)
         {
@@ -119,11 +139,17 @@ public sealed partial class TerminalStore
         float chassisEnergyLimit)
     {
         var robot = State.GetTeam(side).FindRobot(robotId);
-        if (robot is null)
+        if (robot is null
+            || !float.IsFinite(heatLimit)
+            || !float.IsFinite(heatCooldownRate)
+            || !float.IsFinite(powerLimit)
+            || !float.IsFinite(bufferEnergyLimit)
+            || !float.IsFinite(chassisEnergyLimit))
         {
             return;
         }
 
+        if (!robot.HasExperience) level = robot.Level;
         if (robot.Level == level
             && robot.MaxHealth == maxHealth
             && Math.Abs(robot.HeatLimit - heatLimit) < FloatTolerance
@@ -174,11 +200,12 @@ public sealed partial class TerminalStore
             return;
         }
 
-        var safeCurrent = Math.Max(0, currentExperience);
-        var safeUpgrade = Math.Max(0, experienceForUpgrade);
+        var safeCurrent = robot.HasExperience ? Math.Max(0, currentExperience) : 0;
+        var safeUpgrade = robot.HasExperience ? Math.Max(0, experienceForUpgrade) : 0;
         var safeFired = Math.Max(0, totalProjectilesFired);
-        var ratio = safeUpgrade > 0
-            ? Math.Clamp((float)safeCurrent / safeUpgrade, 0f, 1f)
+        var totalForLevel = (long)safeCurrent + safeUpgrade;
+        var ratio = totalForLevel > 0
+            ? Math.Clamp((float)((double)safeCurrent / totalForLevel), 0f, 1f)
             : 0f;
 
         if (robot.CurrentExperience == safeCurrent
@@ -295,5 +322,164 @@ public sealed partial class TerminalStore
 
         State.VehicleCustom = nextState;
         Bus.Publish(new VehicleCustomStateUpdatedEvent(nextState));
+    }
+
+    public void UpdateRobotInvincibility(TeamSide side, int robotId, bool isInvincible, int aliveState)
+    {
+        var robot = State.GetTeam(side).FindRobot(robotId);
+        if (robot is null)
+        {
+            return;
+        }
+        if (robot.IsInvincible == isInvincible && robot.AliveState == aliveState)
+        {
+            return;
+        }
+        robot.IsInvincible = isInvincible;
+        robot.AliveState = aliveState;
+        Bus.Publish(new RobotInvincibilityUpdatedEvent(side, robotId, isInvincible, aliveState));
+
+        if (side != State.ActiveTeam && robotId is >= 1 and <= 15)
+        {
+            var now = NowUnixSeconds();
+            if (isInvincible)
+            {
+                _invincibilityTracker.TrackRespawn(robotId, now);
+            }
+            else
+            {
+                _invincibilityTracker.Untrack(robotId);
+            }
+            RefreshEnemyInvincibleMask(now);
+        }
+    }
+
+    public void UpdateRobotBuff(
+        TeamSide side,
+        int robotId,
+        int buffType,
+        int buffLevel,
+        int maxTimeSeconds,
+        int leftTimeSeconds)
+    {
+        var robot = State.GetTeam(side).FindRobot(robotId);
+        if (robot is null)
+        {
+            return;
+        }
+        var existingIndex = robot.Buffs.FindIndex(b => b.BuffType == buffType);
+        if (leftTimeSeconds <= 0)
+        {
+            if (existingIndex < 0)
+            {
+                return;
+            }
+            robot.Buffs.RemoveAt(existingIndex);
+        }
+        else
+        {
+            var entry = new RobotBuffEntry(buffType, buffLevel, maxTimeSeconds, leftTimeSeconds);
+            if (existingIndex >= 0)
+            {
+                if (robot.Buffs[existingIndex] == entry)
+                {
+                    return;
+                }
+                robot.Buffs[existingIndex] = entry;
+            }
+            else
+            {
+                robot.Buffs.Add(entry);
+            }
+        }
+        Bus.Publish(new RobotBuffUpdatedEvent(side, robotId, buffType, buffLevel, maxTimeSeconds, leftTimeSeconds));
+    }
+
+    public void UpdateTechCoreMotion(
+        int maxDifficultyLevel,
+        int basicState,
+        int putInState,
+        int moveState,
+        int rotateState,
+        int enemyCoreStatus,
+        int remainTimeAllSeconds,
+        int remainTimeStepSeconds)
+    {
+        var next = new TechCoreMotionState(
+            maxDifficultyLevel,
+            basicState,
+            putInState,
+            moveState,
+            rotateState,
+            enemyCoreStatus,
+            remainTimeAllSeconds,
+            remainTimeStepSeconds);
+        if (State.TechCoreMotion == next)
+        {
+            return;
+        }
+        State.TechCoreMotion = next;
+        Bus.Publish(new TechCoreMotionUpdatedEvent(
+            maxDifficultyLevel,
+            basicState,
+            putInState,
+            moveState,
+            rotateState,
+            enemyCoreStatus,
+            remainTimeAllSeconds,
+            remainTimeStepSeconds));
+    }
+
+    public void UpdatePerformanceSelection(int shooter, int chassis, int sentryControl)
+    {
+        var next = new PerformanceSelectionState(shooter, chassis, sentryControl);
+        if (State.PerformanceSelection == next)
+        {
+            return;
+        }
+        State.PerformanceSelection = next;
+        Bus.Publish(new PerformanceSelectionUpdatedEvent(shooter, chassis, sentryControl));
+    }
+
+    public void UpdateSentryStatus(int postureId, bool isWeakened, bool isPowered)
+    {
+        var next = State.Sentry with
+        {
+            PostureId = postureId,
+            IsWeakened = isWeakened,
+            IsPowered = isPowered,
+        };
+        if (State.Sentry == next)
+        {
+            return;
+        }
+        State.Sentry = next;
+        Bus.Publish(new SentryStatusUpdatedEvent(postureId, isWeakened, isPowered));
+    }
+
+    public void UpdateSentryControlResult(int commandId, int resultCode)
+    {
+        var next = State.Sentry with
+        {
+            LastCommandId = commandId,
+            LastResultCode = resultCode,
+        };
+        State.Sentry = next;
+        Bus.Publish(new SentryControlResultEvent(commandId, resultCode));
+    }
+
+    public void UpdateDartStatus(int targetId, bool isOpen) =>
+        UpdateDartStatus(targetId, isOpen ? 2 : 0);
+
+    public void UpdateDartStatus(int targetId, int gateState)
+    {
+        var clampedGate = Math.Clamp(gateState, 0, 2);
+        var next = new DartState(targetId, clampedGate);
+        if (State.Dart == next)
+        {
+            return;
+        }
+        State.Dart = next;
+        Bus.Publish(new DartStatusUpdatedEvent(targetId, next.IsOpen, clampedGate));
     }
 }

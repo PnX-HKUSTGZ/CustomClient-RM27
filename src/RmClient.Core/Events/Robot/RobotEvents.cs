@@ -101,9 +101,16 @@ public sealed record TechCoreMotionUpdatedEvent(
 
 public sealed record DartStatusUpdatedEvent(
     int TargetId,
-    bool IsOpen) : IDomainEvent;
+    bool IsOpen,
+    int GateState = 0) : IDomainEvent;
 
 public sealed record RobotYawUpdatedEvent(
     TeamSide Team,
     int RobotId,
     float YawDegrees) : IDomainEvent;
+
+public sealed record RobotInvincibilityUpdatedEvent(
+    TeamSide Team,
+    int RobotId,
+    bool IsInvincible,
+    int AliveState) : IDomainEvent;

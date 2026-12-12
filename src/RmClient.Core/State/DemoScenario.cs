@@ -2,18 +2,17 @@ namespace RmClient.Core.State;
 
 /// <summary>
 /// Deterministic local demo baseline constants and initial MatchState factory.
-/// Kept separate from TerminalStore so live transports can supply their own initial state.
+/// Aligned with RM2027 robot IDs (1=Heavy, 2=Reserved, 3/4=Infantry, 6=Aerial, 7=Sentry).
 /// </summary>
 public static class DemoScenario
 {
     public const int DurationSeconds = 116;
 
-    public static readonly int[] RobotIds = { 1, 2, 3, 4, 6, 7 };
+    public static readonly int[] RobotIds = { 1, 3, 4, 6, 7 };
 
     public static readonly NormalizedPoint[] RedPositions =
     {
         new(0.18f, 0.76f),
-        new(0.23f, 0.63f),
         new(0.37f, 0.65f),
         new(0.47f, 0.78f),
         new(0.30f, 0.50f),
@@ -37,10 +36,7 @@ public static class DemoScenario
         state.Modules["video"] = false;
         state.Modules["custom_terminal"] = false;
 
-        state.Events.Add("演示：快照已加载，未连接赛事引擎或通信后端。");
-        state.Events.Add("演示：红方 3 号步兵等级 1，升级进度 65%。");
-        state.Events.Add("演示：当前金币 650，非真实比赛结算。");
-        state.Events.Add("演示：购买、兑换和战术指令只修改本地数据。");
+        state.Events.Add("系统已就绪，红方 3 号步兵已上线。");
         return state;
     }
 
@@ -55,14 +51,12 @@ public static class DemoScenario
         for (var i = 0; i < RobotIds.Length; i++)
         {
             var id = RobotIds[i];
-            var (title, maxHealth) = id switch
+            var maxHealth = id switch
             {
-                1 => ("英雄", 350),
-                2 => ("重装", 300),
-                3 or 4 => ("步兵", 225),
-                6 => ("空中", 200),
-                7 => ("哨兵", 400),
-                _ => ("机器人", 225),
+                1 => 350,
+                6 => 200,
+                7 => 400,
+                _ => 225,
             };
 
             var position = side == TeamSide.Blue
@@ -72,7 +66,8 @@ public static class DemoScenario
             team.Robots.Add(new RobotState
             {
                 Id = id,
-                Title = title,
+                Title = LiveScenario.RobotTitle(id),
+                ExpRatio = id == 1 ? 0f : 0.65f,
                 MaxHealth = maxHealth,
                 Health = maxHealth,
                 MapPosition = position,

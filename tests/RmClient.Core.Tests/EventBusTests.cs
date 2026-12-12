@@ -83,4 +83,28 @@ public sealed class EventBusTests
         Assert.Equal(typeof(CreditsUpdatedEvent), capturedType);
         Assert.IsType<InvalidOperationException>(capturedException);
     }
+
+    [Fact]
+    public void SubscriptionBagClearHandlesReentrantAddDuringDispose()
+    {
+        var bus = new EventBus();
+        var bag = new SubscriptionBag();
+        var secondDisposed = false;
+
+        bag.Add(new CallbackDisposable(() =>
+        {
+            bag.Add(new CallbackDisposable(() => secondDisposed = true));
+        }));
+        bag.Subscribe<CreditsUpdatedEvent>(bus, _ => { });
+
+        bag.Clear();
+        Assert.False(secondDisposed);
+        bag.Dispose();
+        Assert.True(secondDisposed);
+    }
+
+    private sealed class CallbackDisposable(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
 }

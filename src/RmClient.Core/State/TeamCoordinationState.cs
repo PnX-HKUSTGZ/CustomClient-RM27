@@ -8,7 +8,7 @@ public enum TacticalMacroKind : byte
     None = 0,
     FocusTarget = (byte)'F',
     NeedEconomy = (byte)'E',
-    EnemyLowOrEmpty = (byte)'B',
+    EnemyLowOrEmpty = (byte)'L',
     NeedSupport = (byte)'H',
 }
 
@@ -85,7 +85,15 @@ public sealed record TeamCoordinationState(
         ActiveFocus: null,
         EnemyInvincibleMask: 0,
         RecentMacros: Array.Empty<TacticalMacroSignal>(),
-        PeerAims: new Dictionary<int, PeerAimSummary>());
+        PeerAims: new System.Collections.ObjectModel.ReadOnlyDictionary<int, PeerAimSummary>(
+            new Dictionary<int, PeerAimSummary>()));
+
+    public bool IsEmptyState =>
+        LogicalClock == 0
+        && ActiveFocus is null
+        && EnemyInvincibleMask == 0
+        && RecentMacros.Count == 0
+        && PeerAims.Count == 0;
 
     public static ushort RobotIdToMaskBit(int robotId) =>
         robotId is >= 1 and <= 15 ? (ushort)(1 << robotId) : (ushort)0;
@@ -104,11 +112,11 @@ public sealed record TeamCoordinationState(
         {
             if (incoming.LogicalClock < ActiveFocus.LogicalClock)
             {
-                return nextClock == LogicalClock ? this : this with { LogicalClock = nextClock };
+                return this;
             }
             if (incoming.LogicalClock == ActiveFocus.LogicalClock && incoming.SenderRobotId < ActiveFocus.SenderRobotId)
             {
-                return nextClock == LogicalClock ? this : this with { LogicalClock = nextClock };
+                return this;
             }
         }
         return this with
@@ -120,9 +128,14 @@ public sealed record TeamCoordinationState(
 
     public TeamCoordinationState PruneExpired(double nowUnixSeconds)
     {
+        if (!double.IsFinite(nowUnixSeconds))
+        {
+            return this;
+        }
+
         var nextFocus = ActiveFocus;
         var changed = false;
-        if (nextFocus is not null && nextFocus.ExpiresAtUnixSeconds <= nowUnixSeconds)
+        if (nextFocus is not null && (!double.IsFinite(nextFocus.ExpiresAtUnixSeconds) || nextFocus.ExpiresAtUnixSeconds <= nowUnixSeconds))
         {
             nextFocus = null;
             changed = true;
@@ -134,7 +147,8 @@ public sealed record TeamCoordinationState(
             var expiredFound = false;
             for (var i = 0; i < RecentMacros.Count; i++)
             {
-                if (RecentMacros[i].ExpiresAtUnixSeconds <= nowUnixSeconds)
+                var exp = RecentMacros[i].ExpiresAtUnixSeconds;
+                if (!double.IsFinite(exp) || exp <= nowUnixSeconds)
                 {
                     expiredFound = true;
                     break;
@@ -145,7 +159,8 @@ public sealed record TeamCoordinationState(
                 var filtered = new List<TacticalMacroSignal>(RecentMacros.Count);
                 for (var i = 0; i < RecentMacros.Count; i++)
                 {
-                    if (RecentMacros[i].ExpiresAtUnixSeconds > nowUnixSeconds)
+                    var exp = RecentMacros[i].ExpiresAtUnixSeconds;
+                    if (double.IsFinite(exp) && exp > nowUnixSeconds)
                     {
                         filtered.Add(RecentMacros[i]);
                     }
@@ -161,7 +176,8 @@ public sealed record TeamCoordinationState(
             var peerExpired = false;
             foreach (var pair in PeerAims)
             {
-                if (pair.Value.UpdatedUnixSeconds > 0.0 && (nowUnixSeconds - pair.Value.UpdatedUnixSeconds) > PeerAimTtlSeconds)
+                var updated = pair.Value.UpdatedUnixSeconds;
+                if (!double.IsFinite(updated) || updated <= 0.0 || (nowUnixSeconds - updated) > PeerAimTtlSeconds)
                 {
                     peerExpired = true;
                     break;
@@ -172,7 +188,8 @@ public sealed record TeamCoordinationState(
                 var filteredPeers = new Dictionary<int, PeerAimSummary>();
                 foreach (var pair in PeerAims)
                 {
-                    if (pair.Value.UpdatedUnixSeconds <= 0.0 || (nowUnixSeconds - pair.Value.UpdatedUnixSeconds) <= PeerAimTtlSeconds)
+                    var updated = pair.Value.UpdatedUnixSeconds;
+                    if (double.IsFinite(updated) && updated > 0.0 && (nowUnixSeconds - updated) <= PeerAimTtlSeconds)
                     {
                         filteredPeers[pair.Key] = pair.Value;
                     }
@@ -213,6 +230,10 @@ public sealed record TeamCoordinationState(
     public TeamCoordinationState WithPeerAim(PeerAimSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
+        if (PeerAims.TryGetValue(summary.RobotId, out var existing) && existing == summary)
+        {
+            return this;
+        }
         var copy = new Dictionary<int, PeerAimSummary>(PeerAims.Count + 1);
         foreach (var pair in PeerAims)
         {

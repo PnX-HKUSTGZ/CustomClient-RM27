@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.1.1"
+RM_UDP_STREAMER_COMMIT="1bbcfaa9e503d32b7279c2d7a409e987eda12236"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUTPUT_DIR=""
+SKIP_NATIVE=0
+JOBS="$(nproc 2>/dev/null || echo 4)"
 
 usage() {
     cat <<'EOF'
-Usage: package-ubuntu.sh [--version <ver>] [--output-dir <dir>]
+Usage: package-ubuntu.sh [--version <ver>] [--output-dir <dir>] [--skip-native] [--jobs <N>]
 
-Builds self-contained native Ubuntu 24.04 x86_64 installers (.deb and .tar.gz)
-for RoboMaster Custom Client RM27.
+Two-stage native Ubuntu 24.04 x86_64 packager for RoboMaster Custom Client RM27:
+  Stage 1: Build rm_video native library (librm_video.so) from native/rm_video
+           (if present) or auto-fetched rm_udp_streamer source.
+  Stage 2: Integrate librm_video.so into the staged Godot project, export
+           self-contained Linux x86_64 binaries, run headless self-test, and
+           package .tar.gz and .deb installers.
+
+Options:
+  --version <ver>     Release version string (default: 0.1.1)
+  --output-dir <dir>  Output directory (default: artifacts/release-v<ver>)
+  --skip-native       Skip Stage 1 and reuse existing addons/rm_video/bin/librm_video.so
+  --jobs <N>          Parallel compile jobs for Stage 1 (default: nproc)
 EOF
 }
 
@@ -23,6 +36,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --output-dir)
             OUTPUT_DIR="${2:?Missing value for --output-dir}"
+            shift 2
+            ;;
+        --skip-native)
+            SKIP_NATIVE=1
+            shift
+            ;;
+        --jobs)
+            JOBS="${2:?Missing value for --jobs}"
             shift 2
             ;;
         -h|--help)
@@ -98,6 +119,204 @@ TPZ_URL="https://github.com/godotengine/godot/releases/download/4.7.2-stable/God
 
 mkdir -p "$CACHE_ROOT" "$TEMPLATES_DIR" "$OUTPUT_DIR"
 
+# ---------------------------------------------------------------------------
+# Stage 1: Native rm_video (librm_video.so)
+# ---------------------------------------------------------------------------
+PREBUILT_SO="$REPO_ROOT/src/RmClient.App/addons/rm_video/bin/librm_video.so"
+NATIVE_SO_PATH=""
+
+fetch_git_commit() {
+    local url="$1"
+    local commit="$2"
+    local dest="$3"
+    local name="$4"
+
+    if [[ -d "$dest/.git" ]]; then
+        local current
+        current="$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)"
+        if [[ "$current" == "$commit" ]]; then
+            echo "[ok] $name already checked out at $commit"
+            return 0
+        fi
+    fi
+
+    echo "Fetching $name ($commit)..."
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    git -C "$dest" init -q
+    git -C "$dest" remote add origin "$url"
+    if ! git -C "$dest" fetch --depth 1 origin "$commit"; then
+        echo "[warn] Shallow fetch by commit failed for $name, falling back to full clone..."
+        rm -rf "$dest"
+        git clone "$url" "$dest"
+        git -C "$dest" checkout --force "$commit"
+        return 0
+    fi
+    git -C "$dest" checkout --force FETCH_HEAD
+}
+
+resolve_native_source() {
+    if [[ -f "$REPO_ROOT/native/rm_video/CMakeLists.txt" ]]; then
+        echo "$REPO_ROOT/native/rm_video"
+        return 0
+    fi
+    if [[ -f "$REPO_ROOT/native/rm_video/native/CMakeLists.txt" ]]; then
+        echo "$REPO_ROOT/native/rm_video/native"
+        return 0
+    fi
+
+    local upstream_dir="$CACHE_ROOT/rm_udp_streamer"
+    local upstream_url="https://github.com/PnX-HKUSTGZ/rm_udp_streamer.git"
+    echo "Local native/rm_video not found; fetching rm_udp_streamer from $upstream_url..." >&2
+    if [[ -d "$upstream_dir/.git" ]]; then
+        git -C "$upstream_dir" fetch --depth 1 origin "$RM_UDP_STREAMER_COMMIT" >&2 || git -C "$upstream_dir" fetch origin >&2
+        git -C "$upstream_dir" checkout --force "$RM_UDP_STREAMER_COMMIT" >&2
+    else
+        rm -rf "$upstream_dir"
+        git clone "$upstream_url" "$upstream_dir" >&2
+        git -C "$upstream_dir" checkout --force "$RM_UDP_STREAMER_COMMIT" >&2
+    fi
+
+    if [[ ! -f "$upstream_dir/native/CMakeLists.txt" ]]; then
+        echo "Error: Missing native/CMakeLists.txt in $upstream_dir" >&2
+        return 1
+    fi
+    echo "$upstream_dir/native"
+}
+
+build_native_rm_video() {
+    for cmd in git cmake make gcc g++ pkg-config nasm; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            echo "Error: Stage 1 build tool '$cmd' is missing. Install build dependencies or pass --skip-native." >&2
+            exit 1
+        fi
+    done
+
+    local native_src_dir
+    native_src_dir="$(resolve_native_source)"
+    echo "Using native rm_video source: $native_src_dir"
+
+    local native_cache="$CACHE_ROOT/native-build"
+    local deps_src="$native_cache/src"
+    local deps_build="$native_cache/build"
+    local nvcodec_prefix="$native_cache/nvcodec-install"
+    local ffmpeg_prefix="$native_cache/ffmpeg-install"
+    local rm_video_stage="$native_cache/rm_video_src"
+    local out_dir="$native_cache/out"
+
+    mkdir -p "$deps_src" "$deps_build" "$rm_video_stage/native" "$out_dir"
+
+    local nvcodec_url="https://github.com/FFmpeg/nv-codec-headers.git"
+    local nvcodec_commit="f2053071ea93137255b6dcf42e9b4c9e0965a44e"
+    local ffmpeg_url="https://github.com/FFmpeg/FFmpeg.git"
+    local ffmpeg_commit="1041abdc962f4cc4f394aa8de9dc5236c0c3b9e7"
+    local godot_cpp_url="https://github.com/godotengine/godot-cpp.git"
+    local godot_cpp_commit="e83fd0904c13356ed1d4c3d09f8bb9132bdc6b77"
+
+    local nvcodec_src="$deps_src/nv-codec-headers"
+    local ffmpeg_src="$deps_src/ffmpeg"
+    local godot_cpp_src="$deps_src/godot-cpp"
+
+    fetch_git_commit "$nvcodec_url" "$nvcodec_commit" "$nvcodec_src" "nv-codec-headers"
+    fetch_git_commit "$ffmpeg_url" "$ffmpeg_commit" "$ffmpeg_src" "FFmpeg"
+    fetch_git_commit "$godot_cpp_url" "$godot_cpp_commit" "$godot_cpp_src" "godot-cpp"
+
+    if [[ ! -f "$ffmpeg_prefix/lib/libavcodec.a" || ! -f "$ffmpeg_prefix/lib/pkgconfig/libavutil.pc" ]]; then
+        echo "Building static LGPL FFmpeg (with VA-API / DRM / NVDEC)..."
+        make -C "$nvcodec_src" install PREFIX="$nvcodec_prefix"
+
+        rm -rf "$deps_build/ffmpeg"
+        mkdir -p "$deps_build/ffmpeg"
+        (
+            cd "$deps_build/ffmpeg"
+            export PKG_CONFIG_PATH="$nvcodec_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            "$ffmpeg_src/configure" \
+                --prefix="$ffmpeg_prefix" \
+                --disable-autodetect \
+                --disable-shared \
+                --enable-static \
+                --enable-pic \
+                --disable-programs \
+                --disable-doc \
+                --disable-debug \
+                --disable-everything \
+                --disable-avformat \
+                --disable-avdevice \
+                --disable-avfilter \
+                --disable-swresample \
+                --enable-avcodec \
+                --enable-avutil \
+                --enable-swscale \
+                --enable-decoder=hevc \
+                --enable-parser=hevc \
+                --enable-ffnvcodec \
+                --enable-cuda \
+                --enable-nvdec \
+                --disable-vulkan \
+                --disable-gpl \
+                --disable-nonfree \
+                --enable-optimizations \
+                --enable-pthreads \
+                --enable-vaapi \
+                --enable-libdrm \
+                --disable-xlib \
+                --enable-hwaccel=hevc_nvdec,hevc_vaapi
+            make -j"$JOBS"
+            make install
+        )
+    else
+        echo "[ok] Reusing existing static FFmpeg build in $ffmpeg_prefix"
+    fi
+
+    rsync -a --delete \
+        --exclude ".git" \
+        --exclude "build" \
+        --exclude ".gdignore" \
+        "$native_src_dir/" "$rm_video_stage/native/"
+
+    rm -rf "$deps_build/rm_video" "$rm_video_stage/addons"
+    cmake -S "$rm_video_stage/native" -B "$deps_build/rm_video" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DFFMPEG_ROOT="$ffmpeg_prefix" \
+        -DGODOT_CPP_DIR="$godot_cpp_src"
+    cmake --build "$deps_build/rm_video" -j"$JOBS"
+
+    local built_so="$rm_video_stage/addons/rm_video/bin/librm_video.so"
+    if [[ ! -f "$built_so" ]]; then
+        built_so="$(find "$rm_video_stage" "$deps_build/rm_video" -name "librm_video.so" -type f | head -n 1 || true)"
+    fi
+    if [[ -z "$built_so" || ! -f "$built_so" ]]; then
+        echo "Error: Compiled librm_video.so not found after Stage 1 build." >&2
+        exit 1
+    fi
+
+    cp -f "$built_so" "$out_dir/librm_video.so"
+    chmod 0644 "$out_dir/librm_video.so"
+    echo "Stage 1 built $out_dir/librm_video.so:"
+    ldd "$out_dir/librm_video.so"
+    if ldd "$out_dir/librm_video.so" 2>&1 | grep -q "not found"; then
+        echo "Error: Unresolved shared library dependencies in $out_dir/librm_video.so" >&2
+        exit 1
+    fi
+
+    NATIVE_SO_PATH="$out_dir/librm_video.so"
+}
+
+if [[ $SKIP_NATIVE -eq 1 ]]; then
+    echo "=== Stage 1: Skipping native librm_video.so build (--skip-native) ==="
+    if [[ ! -f "$PREBUILT_SO" ]]; then
+        echo "Error: --skip-native specified, but $PREBUILT_SO was not found." >&2
+        exit 1
+    fi
+    NATIVE_SO_PATH="$PREBUILT_SO"
+    echo "Reusing existing native library: $NATIVE_SO_PATH"
+else
+    echo "=== Stage 1: Building native rm_video (librm_video.so) ==="
+    build_native_rm_video
+fi
+
+echo "=== Stage 2: Integrating librm_video.so and exporting Linux x86_64 packages ==="
+
 if [[ ! -x "$TEMPLATES_DIR/linux_release.x86_64" ]]; then
     echo "=== [1/6] Preparing Godot 4.7.2 Mono Linux export templates ==="
     if [[ ! -s "$TPZ_PATH" ]]; then
@@ -138,6 +357,10 @@ rsync -a --delete \
     --exclude '**/obj/' \
     --exclude '**/.godot/' \
     "$REPO_ROOT/" "$BUILD_REPO/"
+
+mkdir -p "$BUILD_REPO/src/RmClient.App/addons/rm_video/bin"
+cp -f "$NATIVE_SO_PATH" "$BUILD_REPO/src/RmClient.App/addons/rm_video/bin/librm_video.so"
+chmod 0644 "$BUILD_REPO/src/RmClient.App/addons/rm_video/bin/librm_video.so"
 
 if ! grep -q '^project/solution_directory=' "$BUILD_REPO/src/RmClient.App/project.godot"; then
     sed -i 's|^project/assembly_name="RmClient.App"|project/assembly_name="RmClient.App"\nproject/solution_directory="../.."|' \
@@ -181,12 +404,17 @@ echo "=== [3/6] Restoring .NET packages, importing assets, and exporting Linux x
 rm -rf "$STAGE_ROOT"
 mkdir -p "$APP_STAGE"
 
-"$DOTNET_BIN" restore "$BUILD_REPO/RmClient.sln"
+"$DOTNET_BIN" build "$BUILD_REPO/src/RmClient.App/RmClient.App.csproj" --verbosity minimal
 "$GODOT_BIN" --headless --path "$BUILD_REPO/src/RmClient.App" --import
 "$GODOT_BIN" --headless --path "$BUILD_REPO/src/RmClient.App" --export-release "Linux" "$APP_STAGE/RmClient.x86_64"
 
-if [[ ! -f "$APP_STAGE/librm_video.so" ]]; then
-    cp "$BUILD_REPO/src/RmClient.App/addons/rm_video/bin/librm_video.so" "$APP_STAGE/librm_video.so"
+cp -f "$BUILD_REPO/src/RmClient.App/addons/rm_video/bin/librm_video.so" "$APP_STAGE/librm_video.so"
+if [[ -d "$BUILD_REPO/src/RmClient.App/addons/rm_video/redistribution" ]]; then
+    mkdir -p "$APP_STAGE/redistribution"
+    cp -a "$BUILD_REPO/src/RmClient.App/addons/rm_video/redistribution/." "$APP_STAGE/redistribution/"
+    if [[ ! -f "$APP_STAGE/redistribution/native-ubuntu2404-intel-x86_64.zip" ]]; then
+        echo "Warning: Native redistribution archive 'native-ubuntu2404-intel-x86_64.zip' is missing from addons/rm_video/redistribution/." >&2
+    fi
 fi
 
 for required in \
@@ -203,13 +431,36 @@ done
 
 chmod +x "$APP_STAGE/RmClient.x86_64"
 
+# shellcheck source=ubuntu-build-fingerprint.sh
+source "$SCRIPT_DIR/ubuntu-build-fingerprint.sh"
+
 echo "=== [4/6] Running isolated self-contained headless self-test ==="
 TMP_HOME="$(mktemp -d)"
 trap 'rm -rf "$TMP_HOME"' EXIT
-env -i \
-    HOME="$TMP_HOME" \
-    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    "$APP_STAGE/RmClient.x86_64" --headless -- --static-demo --self-test
+run_stage_selftest() {
+    env -i \
+        HOME="$TMP_HOME" \
+        PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        "$APP_STAGE/RmClient.x86_64" --headless -- --static-demo --self-test
+}
+if command -v timeout >/dev/null 2>&1; then
+    if timeout --kill-after=10s 60s bash -c '
+        env -i HOME="$1" PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            "$2" --headless -- --static-demo --self-test
+    ' _ "$TMP_HOME" "$APP_STAGE/RmClient.x86_64"; then
+        :
+    else
+        rc=$?
+        if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+            echo "Error: Headless self-test timed out after 60s." >&2
+        fi
+        exit "$rc"
+    fi
+else
+    run_stage_selftest
+fi
+
+compute_build_fingerprint > "$APP_STAGE/.build-fingerprint"
 
 echo "=== [5/6] Building native Ubuntu .tar.gz one-click bundle ==="
 TAR_DIR_NAME="CustomClient-RM27-v${VERSION}-ubuntu24.04-x86_64"
@@ -392,12 +643,22 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 echo "=== [3/3] Verifying installed binary with headless self-test ==="
-if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    HOME="$SUDO_HOME" "$BIN_DIR/rm-client" --headless -- --static-demo --self-test
+SELFTEST_HOME="$(mktemp -d)"
+if command -v timeout >/dev/null 2>&1; then
+    if HOME="$SELFTEST_HOME" timeout --kill-after=10s 60s "$BIN_DIR/rm-client" --headless -- --static-demo --self-test; then
+        :
+    else
+        rc=$?
+        rm -rf "$SELFTEST_HOME"
+        if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+            echo "Error: Installed self-test timed out after 60s." >&2
+        fi
+        exit "$rc"
+    fi
 else
-    "$BIN_DIR/rm-client" --headless -- --static-demo --self-test
+    HOME="$SELFTEST_HOME" "$BIN_DIR/rm-client" --headless -- --static-demo --self-test
 fi
+rm -rf "$SELFTEST_HOME"
 
 echo ""
 echo "Installation complete!"

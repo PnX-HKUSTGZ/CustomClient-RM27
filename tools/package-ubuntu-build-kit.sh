@@ -5,10 +5,11 @@ VERSION="0.1.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUTPUT_DIR=""
+FORCE_EXPORT=0
 
 usage() {
     cat <<'EOF'
-Usage: package-ubuntu-build-kit.sh [--version <ver>] [--output-dir <dir>]
+Usage: package-ubuntu-build-kit.sh [--version <ver>] [--output-dir <dir>] [--force-export]
 
 Builds a native Ubuntu 22.04 / 24.04 x86_64 one-click compile & install bundle
 containing the self-contained client app and rm_video native C++ source code.
@@ -24,6 +25,10 @@ while [[ $# -gt 0 ]]; do
         --output-dir)
             OUTPUT_DIR="${2:?Missing value for --output-dir}"
             shift 2
+            ;;
+        --force-export)
+            FORCE_EXPORT=1
+            shift
             ;;
         -h|--help)
             usage
@@ -41,32 +46,56 @@ if [[ -z "$OUTPUT_DIR" ]]; then
     OUTPUT_DIR="$REPO_ROOT/artifacts/release-v$VERSION"
 fi
 
+# shellcheck source=ubuntu-build-fingerprint.sh
+source "$SCRIPT_DIR/ubuntu-build-fingerprint.sh"
+
 CACHE_ROOT="$HOME/.cache/rm27-release-build"
-APP_STAGE="$CACHE_ROOT/stage-v0.1.0/app"
-if [[ ! -x "$APP_STAGE/RmClient.x86_64" ]]; then
-    echo "=== [1/4] Exported app stage not found; running package-ubuntu.sh first ==="
-    bash "$SCRIPT_DIR/package-ubuntu.sh" --version "$VERSION" --output-dir "$OUTPUT_DIR"
-    APP_STAGE="$CACHE_ROOT/stage-v$VERSION/app"
+APP_STAGE="$CACHE_ROOT/stage-v${VERSION}/app"
+EXPECTED_FP="$(compute_build_fingerprint)"
+CACHED_FP=""
+if [[ -f "$APP_STAGE/.build-fingerprint" ]]; then
+    CACHED_FP="$(cat "$APP_STAGE/.build-fingerprint")"
+fi
+
+if [[ $FORCE_EXPORT -eq 1 || ! -x "$APP_STAGE/RmClient.x86_64" || "$CACHED_FP" != "$EXPECTED_FP" ]]; then
+    echo "=== [1/4] Exported app stage missing, stale, or forced; running package-ubuntu.sh ==="
+    if [[ -f "$REPO_ROOT/src/RmClient.App/addons/rm_video/bin/librm_video.so" ]]; then
+        bash "$SCRIPT_DIR/package-ubuntu.sh" --version "$VERSION" --output-dir "$OUTPUT_DIR" --skip-native
+    else
+        bash "$SCRIPT_DIR/package-ubuntu.sh" --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    fi
 else
-    echo "=== [1/4] Reusing exported self-contained app stage from $APP_STAGE ==="
+    echo "=== [1/4] Reusing verified self-contained app stage from $APP_STAGE ==="
 fi
 
 mkdir -p "$CACHE_ROOT" "$OUTPUT_DIR"
 
-UPSTREAM_DIR="$CACHE_ROOT/rm_udp_streamer"
-UPSTREAM_URL="https://github.com/PnX-HKUSTGZ/rm_udp_streamer.git"
-echo "=== [2/4] Fetching rm_video native source from $UPSTREAM_URL ==="
-if [[ -d "$UPSTREAM_DIR/.git" ]]; then
-    git -C "$UPSTREAM_DIR" fetch --depth 1 origin master
-    git -C "$UPSTREAM_DIR" checkout --force FETCH_HEAD
+NATIVE_SRC_DIR=""
+if [[ -f "$REPO_ROOT/native/rm_video/CMakeLists.txt" ]]; then
+    NATIVE_SRC_DIR="$REPO_ROOT/native/rm_video"
+    echo "=== [2/4] Using local rm_video native source from $NATIVE_SRC_DIR ==="
+elif [[ -f "$REPO_ROOT/native/rm_video/native/CMakeLists.txt" ]]; then
+    NATIVE_SRC_DIR="$REPO_ROOT/native/rm_video/native"
+    echo "=== [2/4] Using local rm_video native source from $NATIVE_SRC_DIR ==="
 else
-    rm -rf "$UPSTREAM_DIR"
-    git clone --depth 1 "$UPSTREAM_URL" "$UPSTREAM_DIR"
-fi
+    UPSTREAM_DIR="$CACHE_ROOT/rm_udp_streamer"
+    UPSTREAM_URL="https://github.com/PnX-HKUSTGZ/rm_udp_streamer.git"
+    RM_UDP_STREAMER_COMMIT="1bbcfaa9e503d32b7279c2d7a409e987eda12236"
+    echo "=== [2/4] Fetching rm_video native source from $UPSTREAM_URL ==="
+    if [[ -d "$UPSTREAM_DIR/.git" ]]; then
+        git -C "$UPSTREAM_DIR" fetch --depth 1 origin "$RM_UDP_STREAMER_COMMIT" || git -C "$UPSTREAM_DIR" fetch origin
+        git -C "$UPSTREAM_DIR" checkout --force "$RM_UDP_STREAMER_COMMIT"
+    else
+        rm -rf "$UPSTREAM_DIR"
+        git clone "$UPSTREAM_URL" "$UPSTREAM_DIR"
+        git -C "$UPSTREAM_DIR" checkout --force "$RM_UDP_STREAMER_COMMIT"
+    fi
 
-if [[ ! -f "$UPSTREAM_DIR/native/CMakeLists.txt" ]]; then
-    echo "Error: Missing native/CMakeLists.txt in $UPSTREAM_DIR" >&2
-    exit 1
+    if [[ ! -f "$UPSTREAM_DIR/native/CMakeLists.txt" ]]; then
+        echo "Error: Missing native/CMakeLists.txt in $UPSTREAM_DIR" >&2
+        exit 1
+    fi
+    NATIVE_SRC_DIR="$UPSTREAM_DIR/native"
 fi
 
 KIT_NAME="CustomClient-RM27-v${VERSION}-ubuntu-build-kit"
@@ -83,7 +112,7 @@ rsync -a --delete \
     --exclude ".git" \
     --exclude "build" \
     --exclude ".gdignore" \
-    "$UPSTREAM_DIR/native/" "$KIT_STAGE/rm_video_src/native/"
+    "$NATIVE_SRC_DIR/" "$KIT_STAGE/rm_video_src/native/"
 
 cat > "$KIT_STAGE/build-and-install.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -111,7 +140,7 @@ Usage:
   sudo ./build-and-install.sh              Build native librm_video.so + install full client (/opt/customclient-rm27)
   sudo ./build-and-install.sh --only-so    Build native librm_video.so + replace existing /opt/customclient-rm27/librm_video.so
   ./build-and-install.sh --build-only      Build ./out/librm_video.so only (no system install)
-  ./build-and-install.sh --user            Install to ~/.local instead of /opt (combine with sudo or --no-apt)
+  ./build-and-install.sh --user            Install to ~/.local instead of /opt (do not run with sudo; use --no-apt if skipping apt)
   ./build-and-install.sh --no-apt          Skip apt-get dependency installation
   ./build-and-install.sh --jobs <N>        Parallel compile jobs (default: nproc)
 USAGE
@@ -426,12 +455,22 @@ DESKTOP
     TARGET_BIN="$BIN_DIR/rm-client"
 fi
 
-if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-    SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    HOME="$SUDO_HOME" "$TARGET_BIN" --headless -- --static-demo --self-test
+SELFTEST_HOME="$(mktemp -d)"
+if command -v timeout >/dev/null 2>&1; then
+    if HOME="$SELFTEST_HOME" timeout --kill-after=10s 60s "$TARGET_BIN" --headless -- --static-demo --self-test; then
+        :
+    else
+        rc=$?
+        rm -rf "$SELFTEST_HOME"
+        if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+            echo "Error: Installed self-test timed out after 60s." >&2
+        fi
+        exit "$rc"
+    fi
 else
-    "$TARGET_BIN" --headless -- --static-demo --self-test
+    HOME="$SELFTEST_HOME" "$TARGET_BIN" --headless -- --static-demo --self-test
 fi
+rm -rf "$SELFTEST_HOME"
 
 echo ""
 echo "Success! Native librm_video.so compiled and verified for this Ubuntu system."
@@ -444,7 +483,9 @@ cat > "$KIT_STAGE/README-BUILD.md" <<EOF
 
 本压缩包用于在 **Ubuntu 22.04（glibc 2.35）** 或 **Ubuntu 24.04（glibc 2.39）** 上本机原生编译图传库 \`librm_video.so\`（匹配本机 glibc 与 AMD/Intel/NVIDIA GPU 驱动），同时内置自包含的 Godot 4.7.2 + .NET 8 客户端本体。
 
-## 场景一：如果你已经安装过 v0.1.0 的 .deb，只需重编替换图传库
+> 说明：若无需在目标机重编 \`librm_video.so\`，可直接使用 \`tools/package-ubuntu.sh\` 进行两阶段构建（Stage 1 编译 \`librm_video.so\` + Stage 2 导出打包），生成即装即用的 \`.deb\` 与 \`.tar.gz\`。
+
+## 场景一：如果你已经安装过之前的 .deb（如 v${VERSION}），只需重编替换图传库
 
 \`\`\`bash
 tar -xzf ${KIT_NAME}.tar.gz
@@ -474,7 +515,11 @@ tar -C "$(dirname "$KIT_STAGE")" -czf "$KIT_OUT" "$KIT_NAME"
 
 (
     cd "$OUTPUT_DIR"
-    sha256sum "${KIT_NAME}.tar.gz" > SHA256SUMS.txt
+    shopt -s nullglob
+    artifacts=( *.deb *.tar.gz )
+    if [[ ${#artifacts[@]} -gt 0 ]]; then
+        sha256sum "${artifacts[@]}" > SHA256SUMS.txt
+    fi
 )
 
 echo "=== Build kit packaging complete ==="

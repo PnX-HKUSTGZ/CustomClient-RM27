@@ -43,8 +43,8 @@ if [[ $SKIP_SETUP -eq 0 ]]; then
     fi
 fi
 
-require_toolchain
-require_backend_binaries
+require_toolchain || exit 1
+require_backend_binaries || exit 1
 
 declare -a STAGE_NAMES=()
 declare -a STAGE_RESULTS=()
@@ -147,11 +147,15 @@ else
         > "$VIDEO_TX_LOG" 2>&1 &
     VTX_PID=$!
 
+    LIVE_CONFIG="$OUT_DIR/live_verify_settings.json"
+    printf '{}\n' > "$LIVE_CONFIG"
+
     cleanup_live() {
         kill "$MOCK_PID" "$VTX_PID" 2>/dev/null || true
         wait "$MOCK_PID" "$VTX_PID" 2>/dev/null || true
+        rm -f "$LIVE_CONFIG"
     }
-    trap cleanup_live EXIT
+    trap cleanup_live EXIT INT TERM
 
     sleep 1.0
     LIVE_RC=0
@@ -167,19 +171,18 @@ else
     fi
 
     if [[ $LIVE_RC -eq 0 ]]; then
-        set +e
         timeout 45 "$GODOT_LINUX_BIN" --path "$APP_DIR" -- \
+            --config="$LIVE_CONFIG" --role=standalone \
             --mqtt --mqtt-host=127.0.0.1 --mqtt-port="$MQTT_PORT" --mqtt-client-id=3 \
             --video-port="$VIDEO_PORT" --video-decoder="$VIDEO_DECODER" \
             --live-verify=18 \
             > "$GODOT_LOG" 2>&1
         LIVE_RC=$?
-        set -e
         cat "$GODOT_LOG"
     fi
 
     cleanup_live
-    trap - EXIT
+    trap - EXIT INT TERM
 
     if [[ $LIVE_RC -eq 0 ]] && grep -q "\[LiveVerify\] PASS" "$GODOT_LOG" && grep -q "MapClickCmd" "$UPLINK_LOG" 2>/dev/null; then
         echo "[ok] Verified Godot live MQTT + live HEVC video decode + server uplink log ($UPLINK_LOG)."

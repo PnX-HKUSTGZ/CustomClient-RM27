@@ -22,7 +22,7 @@ namespace RmClient.WslVerify.E2eHarness;
 
 /// <summary>
 /// Live C# &lt;-&gt; C++ RM2027 protocol end-to-end verification suite.
-/// Runs 5 tests against the real rm2027-comm-backend rm_server &amp; mock_match_server.py over localhost TCP/MQTT.
+/// Runs 6 tests against the real rm2027-comm-backend rm_server &amp; mock_match_server.py over localhost TCP/MQTT.
 /// </summary>
 public static class Program
 {
@@ -102,8 +102,8 @@ public static class Program
                 if (!_process.HasExited)
                 {
                     _process.Kill(entireProcessTree: true);
-                    _process.WaitForExit(3000);
                 }
+                _process.WaitForExit();
             }
             catch
             {
@@ -550,32 +550,11 @@ public static class Program
     private static int CountServerTopic(string serverOutPath, string expectedClientId, string targetTopic)
     {
         var count = 0;
-        if (!File.Exists(serverOutPath))
+        foreach (var topic in EnumerateServerUpTopics(serverOutPath, expectedClientId))
         {
-            return count;
-        }
-        foreach (var rawLine in File.ReadLines(serverOutPath))
-        {
-            var line = rawLine.Trim();
-            if (!line.StartsWith('{'))
+            if (topic == targetTopic)
             {
-                continue;
-            }
-            try
-            {
-                using var doc = JsonDocument.Parse(line);
-                var root = doc.RootElement;
-                var dir = root.TryGetProperty("dir", out var dirProp) ? dirProp.GetString() : null;
-                var topic = root.TryGetProperty("topic", out var topicProp) ? topicProp.GetString() : null;
-                var cid = root.TryGetProperty("client_id", out var cidProp) ? cidProp.GetString()
-                    : root.TryGetProperty("clientId", out var cidProp2) ? cidProp2.GetString() : null;
-                if (dir == "up" && topic == targetTopic && (string.IsNullOrEmpty(expectedClientId) || cid == expectedClientId))
-                {
-                    count++;
-                }
-            }
-            catch (JsonException)
-            {
+                count++;
             }
         }
         return count;
@@ -584,9 +563,18 @@ public static class Program
     private static HashSet<string> ParseServerTopics(string serverOutPath, string expectedClientId)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var topic in EnumerateServerUpTopics(serverOutPath, expectedClientId))
+        {
+            result.Add(topic);
+        }
+        return result;
+    }
+
+    private static IEnumerable<string> EnumerateServerUpTopics(string serverOutPath, string expectedClientId)
+    {
         if (!File.Exists(serverOutPath))
         {
-            return result;
+            yield break;
         }
         foreach (var rawLine in File.ReadLines(serverOutPath))
         {
@@ -595,24 +583,28 @@ public static class Program
             {
                 continue;
             }
+            string? topic = null;
             try
             {
                 using var doc = JsonDocument.Parse(line);
                 var root = doc.RootElement;
                 var dir = root.TryGetProperty("dir", out var dirProp) ? dirProp.GetString() : null;
-                var topic = root.TryGetProperty("topic", out var topicProp) ? topicProp.GetString() : null;
+                var parsedTopic = root.TryGetProperty("topic", out var topicProp) ? topicProp.GetString() : null;
                 var cid = root.TryGetProperty("client_id", out var cidProp) ? cidProp.GetString()
                     : root.TryGetProperty("clientId", out var cidProp2) ? cidProp2.GetString() : null;
-                if (dir == "up" && !string.IsNullOrEmpty(topic) && (string.IsNullOrEmpty(expectedClientId) || cid == expectedClientId))
+                if (dir == "up" && !string.IsNullOrEmpty(parsedTopic) && (string.IsNullOrEmpty(expectedClientId) || cid == expectedClientId))
                 {
-                    result.Add(topic);
+                    topic = parsedTopic;
                 }
             }
             catch (JsonException)
             {
             }
+            if (topic is not null)
+            {
+                yield return topic;
+            }
         }
-        return result;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, Func<string> diag)

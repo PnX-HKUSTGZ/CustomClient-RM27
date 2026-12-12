@@ -27,4 +27,8 @@ Thumbs.db
 .idea/
 .vscode/*.log
 
+# Python
+__pycache__/
+*.pyc
+
 GEMINI_TASK.md

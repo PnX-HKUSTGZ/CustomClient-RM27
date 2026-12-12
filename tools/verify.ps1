@@ -238,4 +238,8 @@ Invoke-GodotHeadless "Godot import" @("--headless", "--path", $appPath, "--impor
 Write-Host "=== 4. Godot --headless C# --self-test ==="
 Invoke-GodotHeadless "Godot self-test" @("--headless", "--path", $appPath, "--", "--static-demo", "--self-test") 120 '(?m)Godot C# SelfTest summary:.*,\s*0 failed\.\r?$'
 
+Write-Host "=== 5. Standalone Godot receiver ==="
+python "$PSScriptRoot/native/verify_receiver.py" $resolvedGodot
+if ($LASTEXITCODE -ne 0) { throw "Receiver verification failed (exit $LASTEXITCODE)" }
+
 Write-Host "All verification checks passed."

@@ -178,6 +178,17 @@ public static class DomainLabels
         _ => $"增益#{buffType}",
     };
 
+    public static string MatchStageLabel(int stage) => stage switch
+    {
+        0 => "未开始",
+        1 => "准备阶段",
+        2 => "15s 自检",
+        3 => "5s 倒计时",
+        4 => "比赛进行中",
+        5 => "结算中",
+        _ => "状态未知",
+    };
+
     public static bool TryParseTeamSide(string? value, out TeamSide side)
     {
         var trimmed = value?.Trim();

@@ -1,0 +1,19 @@
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <NativePlatform Condition="$([MSBuild]::IsOSPlatform('Windows'))">windows</NativePlatform>
+    <NativePlatform Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</NativePlatform>
+    <NativeLibrary Condition="'$(NativePlatform)' == 'windows'">rm_video.dll</NativeLibrary>
+    <NativeLibrary Condition="'$(NativePlatform)' == 'linux'">librm_video.so</NativeLibrary>
+    <RepoRoot>$(MSBuildThisFileDirectory)../../../..</RepoRoot>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Video/CameraCalibration.Video.csproj" /></ItemGroup>
+  <Target Name="StageCalibrationAddon" BeforeTargets="PrepareNativeExtensionDiscovery">
+    <PropertyGroup><NativeBuild>$(RepoRoot)/build/native/$(NativePlatform)/bin/$(NativeLibrary)</NativeBuild></PropertyGroup>
+    <Error Condition="!Exists('$(NativeBuild)')" Text="Build rm_video first with tools/build-native.ps1 or tools/build-native.sh." />
+    <Copy SourceFiles="$(RepoRoot)/src/RmClient.App/addons/rm_video/rm_video.gdextension" DestinationFolder="addons/rm_video" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(NativeBuild)" DestinationFolder="addons/rm_video/bin" SkipUnchangedFiles="true" />
+  </Target>
+  <Import Project="../../../../tools/native/GodotExtensionDiscovery.targets" />
+</Project>

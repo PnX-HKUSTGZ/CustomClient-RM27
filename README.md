@@ -16,12 +16,20 @@
 | 目标运行环境 | Windows 11 x64（Godot 4.7.2 .NET，`GL Compatibility` 渲染器） |
 | 核心框架 | .NET 8 SDK（已验证 `8.0.427`）+ Godot 4.7.2 .NET（`4.7.2.stable.mono`） |
 | 测试框架 | xUnit（纯 C# 单元测试）+ Godot C# SceneTree 无头自检（`--self-test`） |
-| 原生图传扩展 | `addons/rm_video`（来自 `PnX-HKUSTGZ/rm_udp_streamer`，UDP 3334 HEVC 硬解/软解） |
+| 原生图传扩展 | `src/RmClient.Native/rm_video`（UDP 3334 HEVC 硬解/软解），由 App 的 `addons/rm_video` 加载 |
+
+## 原生图传开发
+
+从仓库根目录运行 `.\tools\build.ps1` 或 `bash tools/build.sh`，可使用已提交的 DLL、SO 编译客户端和独立接收器。接收器使用 .NET SDK 8.0.428。首次构建后可用 Godot 4.7.2 .NET 打开 [接收器工程](src/RmClient.Native/tests/godot_receiver/project.godot)，独立调试解码和呈现。
+
+修改 C++ 时运行 `.\tools\build.ps1 -BuildNative` 或 `bash tools/build.sh --build-native`。脚本初始化固定提交的 godot-cpp，从仓库内重链接包恢复并校验 FFmpeg，将本机新库部署到 App 及测试工程。只编译可运行 `.\tools\build-native.ps1` 或 `bash tools/build-native.sh`，输出在 `build/native/<windows|linux>/bin/`。Windows 需要 x64 MinGW-w64 GCC、mingw32-make、Python 3 和 CMake 3.22+，Ubuntu 需要 g++、make、Python 3、CMake、pkg-config、libva-dev 和 libdrm-dev。
+
+正式更新预编译库时，同步更新该平台的 `prebuilt.json` 条目、依赖锁和 `redistribution/` 重链接包。Windows 预编译版导出后执行 `python tools/native/stage_redistribution.py windows <导出目录>` 将匹配的材料复制到发行包。Ubuntu 打包脚本自动完成这一步。
 
 ## 快速开始
 
 ```powershell
-# 一键全量验证（dotnet build → dotnet test → Godot 资产导入 → C# SceneTree 自检）
+# 一键全量验证（dotnet build → dotnet test → Godot 资产导入 → C# SceneTree 自检 → 独立接收器）
 .\tools\verify.ps1
 
 # 仅运行纯 C# 单元测试，避免解析 Godot 工程的 SDK
@@ -68,6 +76,7 @@ CustomClient-RM27/
 │   │   ├── Mqtt/                     # MQTTnet 客户端、重连管理与遥测超时检测
 │   │   ├── Protocol/Rm2027/          # RM2027 Protobuf 编解码、校验与事件映射
 │   │   └── MultiClient/              # 主副端中继、快照回放与局域网协同
+│   ├── RmClient.Native/              # rm_video C++ 扩展、godot-cpp 和独立 Godot 接收器
 │   └── RmClient.App/                 # Godot 4.7.2 .NET 工程（场景、HUD、10 个面板、主题、图传桥接）
 │       ├── addons/rm_video/          # 原生图传 GDExtension（rm_video.dll / librm_video.so）
 │       ├── assets/                   # 图标、头像、参考贴图与主题资源

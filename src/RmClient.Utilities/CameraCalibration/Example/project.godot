@@ -1,0 +1,17 @@
+config_version=5
+
+[application]
+config/name="Camera Calibration"
+run/main_scene="res://Main.tscn"
+config/features=PackedStringArray("4.7", "C#", "GL Compatibility")
+
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=640
+window/stretch/mode="canvas_items"
+
+[dotnet]
+project/assembly_name="CameraCalibration.Example"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dkhw7m8hcw3xj"
-path="res://.godot/imported/robot_hero_blue.png-09303271b8d438c94a7701780aac799a.ctex"
+uid="uid://dmsrtrc8frkys"
+path="res://.godot/imported/dart_blue.png-ec0b942e8c8c354b96753a5b5074b09e.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/reference/robot_hero_blue.png"
-dest_files=["res://.godot/imported/robot_hero_blue.png-09303271b8d438c94a7701780aac799a.ctex"]
+source_file="res://assets/portraits/dart_blue.png"
+dest_files=["res://.godot/imported/dart_blue.png-ec0b942e8c8c354b96753a5b5074b09e.ctex"]
 
 [params]
 

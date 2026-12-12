@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://cen1l77klgt30"
-path="res://.godot/imported/hero_blue.png-86bff6d24576fbfbb2647af8c0e17cab.ctex"
+uid="uid://cw7v42xisbb2b"
+path="res://.godot/imported/robot_heavy_blue.png-4dcd575eab121ef0898d92ba23185356.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/portraits/hero_blue.png"
-dest_files=["res://.godot/imported/hero_blue.png-86bff6d24576fbfbb2647af8c0e17cab.ctex"]
+source_file="res://assets/reference/robot_heavy_blue.png"
+dest_files=["res://.godot/imported/robot_heavy_blue.png-4dcd575eab121ef0898d92ba23185356.ctex"]
 
 [params]
 

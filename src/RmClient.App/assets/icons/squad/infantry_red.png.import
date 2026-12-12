@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://bunjkjwk1vgip"
-path="res://.godot/imported/engineer_blue.png-06f74f7ae1874108bdee1d72a8f9ebd3.ctex"
+uid="uid://dkbrec0wqfrxh"
+path="res://.godot/imported/infantry_red.png-615247ee88f04faf7fe21f5021d8a7e0.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/portraits/engineer_blue.png"
-dest_files=["res://.godot/imported/engineer_blue.png-06f74f7ae1874108bdee1d72a8f9ebd3.ctex"]
+source_file="res://assets/icons/squad/infantry_red.png"
+dest_files=["res://.godot/imported/infantry_red.png-615247ee88f04faf7fe21f5021d8a7e0.ctex"]
 
 [params]
 

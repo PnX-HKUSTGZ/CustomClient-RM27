@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://ctqjyc7xjd4xl"
-path="res://.godot/imported/hero_red.png-02d70e45fdb70231c46c8a961841cb82.ctex"
+uid="uid://xb57bw6k2plo"
+path="res://.godot/imported/infantry_blue.png-864e63ab968fd42812f2db8e1fb38af1.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/portraits/hero_red.png"
-dest_files=["res://.godot/imported/hero_red.png-02d70e45fdb70231c46c8a961841cb82.ctex"]
+source_file="res://assets/icons/squad/infantry_blue.png"
+dest_files=["res://.godot/imported/infantry_blue.png-864e63ab968fd42812f2db8e1fb38af1.ctex"]
 
 [params]
 

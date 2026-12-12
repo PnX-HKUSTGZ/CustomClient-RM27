@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://hmgyro2mhvn6"
-path="res://.godot/imported/robot_engineer.png-38fa5b61c7c356e75ce111c787f78e3e.ctex"
+uid="uid://dmtjjofywhlag"
+path="res://.godot/imported/sentry_red.png-9c7c386a36dadf75721e1d5d76a1f935.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/reference/robot_engineer.png"
-dest_files=["res://.godot/imported/robot_engineer.png-38fa5b61c7c356e75ce111c787f78e3e.ctex"]
+source_file="res://assets/icons/squad/sentry_red.png"
+dest_files=["res://.godot/imported/sentry_red.png-9c7c386a36dadf75721e1d5d76a1f935.ctex"]
 
 [params]
 

@@ -1,11 +1,11 @@
 {
-  "source_manual": "C:\\Users\\Tobby Tian\\DeskBox\\长期\\robomaster\\自定义客户端\\规则\\RoboMaster 2026 机甲大师超级对抗赛选手端界面说明手册-学生版（202607）.pdf",
+  "source_manual": "RoboMaster 2026 机甲大师超级对抗赛选手端界面说明手册-学生版（202607）.pdf",
   "source_sha256": "98e696e20023ad6e46926608e7c29b0b4cf49159de33ed21864006921801ff0d",
   "page_numbering": "1-based PDF page, not printed footer",
   "output": "256x256 RGBA PNG; transparent antialiased circular edge; no added text or frame",
   "limitations": "Clean Tab portraits are 66px native. Main portraits use honest same-robot Tab patches where badges occluded art. Sentry and blue aerial are explicitly thumbnail fallbacks, not recolored circular portraits.",
   "portraits": {
-    "hero_red.png": {
+    "heavy_red.png": {
       "pdf_page": 21,
       "image_xref": 1853,
       "embedded_image_size": [
@@ -15,25 +15,6 @@
       "circle_center_px": [
         476,
         528
-      ],
-      "circle_radius_px": 33,
-      "method": "Clean Tab-row portrait; number is outside crop; faction rim excluded by inner circular crop.",
-      "native_clean_tab_diameter_px": 66,
-      "output_size": [
-        256,
-        256
-      ]
-    },
-    "engineer_red.png": {
-      "pdf_page": 21,
-      "image_xref": 1853,
-      "embedded_image_size": [
-        2240,
-        1259
-      ],
-      "circle_center_px": [
-        476,
-        626
       ],
       "circle_radius_px": 33,
       "method": "Clean Tab-row portrait; number is outside crop; faction rim excluded by inner circular crop.",
@@ -71,7 +52,7 @@
         256
       ]
     },
-    "hero_blue.png": {
+    "heavy_blue.png": {
       "pdf_page": 21,
       "image_xref": 1853,
       "embedded_image_size": [
@@ -93,25 +74,6 @@
         ],
         "circle_radius_px": 61
       },
-      "native_clean_tab_diameter_px": 66,
-      "output_size": [
-        256,
-        256
-      ]
-    },
-    "engineer_blue.png": {
-      "pdf_page": 21,
-      "image_xref": 1853,
-      "embedded_image_size": [
-        2240,
-        1259
-      ],
-      "circle_center_px": [
-        1266,
-        626
-      ],
-      "circle_radius_px": 33,
-      "method": "Clean Tab-row portrait; number is outside crop; faction rim excluded by inner circular crop.",
       "native_clean_tab_diameter_px": 66,
       "output_size": [
         256,
@@ -162,7 +124,7 @@
     },
     "sentry_red.png": {
       "fallback": true,
-      "source_asset": "C:\\Users\\Tobby Tian\\DeskBox\\长期\\robomaster\\自定义客户端\\客户端\\assets\\reference\\robot_sentry.png",
+      "source_asset": "../reference/robot_sentry.png",
       "pdf_page": 3,
       "original_screenshot_xref": 298,
       "output_size": [
@@ -174,7 +136,7 @@
     },
     "sentry_blue.png": {
       "fallback": true,
-      "source_asset": "C:\\Users\\Tobby Tian\\DeskBox\\长期\\robomaster\\自定义客户端\\客户端\\assets\\reference\\robot_sentry_blue.png",
+      "source_asset": "../reference/robot_sentry_blue.png",
       "pdf_page": 3,
       "original_screenshot_xref": 298,
       "output_size": [
@@ -186,7 +148,7 @@
     },
     "aerial_blue.png": {
       "fallback": true,
-      "source_asset": "C:\\Users\\Tobby Tian\\DeskBox\\长期\\robomaster\\自定义客户端\\客户端\\assets\\reference\\robot_aerial_blue.png",
+      "source_asset": "../reference/robot_aerial_blue.png",
       "pdf_page": 3,
       "original_screenshot_xref": 298,
       "output_size": [

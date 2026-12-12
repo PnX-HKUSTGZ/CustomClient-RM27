@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://s0dttbq1pabd"
-path="res://.godot/imported/robot_hero.png-586c2f2ce5092a38d876e09c290abc1c.ctex"
+uid="uid://dhesap611l60h"
+path="res://.godot/imported/heavy_red.png-0fdbc33b247a4cea66c0466c5c46604d.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/reference/robot_hero.png"
-dest_files=["res://.godot/imported/robot_hero.png-586c2f2ce5092a38d876e09c290abc1c.ctex"]
+source_file="res://assets/icons/squad/heavy_red.png"
+dest_files=["res://.godot/imported/heavy_red.png-0fdbc33b247a4cea66c0466c5c46604d.ctex"]
 
 [params]
 

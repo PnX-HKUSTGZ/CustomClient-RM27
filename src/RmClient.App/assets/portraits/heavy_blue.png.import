@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://cl4fonpywh2ws"
-path="res://.godot/imported/engineer_red.png-ba1d1e64d4773ab7f5e54cfa459a0848.ctex"
+uid="uid://bmwx7qae06fuh"
+path="res://.godot/imported/heavy_blue.png-99010025f985fa3291121404fc1ccb55.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/portraits/engineer_red.png"
-dest_files=["res://.godot/imported/engineer_red.png-ba1d1e64d4773ab7f5e54cfa459a0848.ctex"]
+source_file="res://assets/portraits/heavy_blue.png"
+dest_files=["res://.godot/imported/heavy_blue.png-99010025f985fa3291121404fc1ccb55.ctex"]
 
 [params]
 

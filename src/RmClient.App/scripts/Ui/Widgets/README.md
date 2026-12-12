@@ -1,4 +1,6 @@
-# Vehicle HUD Widgets (Reserved)
+# Vehicle HUD Widgets
 
-Reserved for modular, vehicle-specific HUD widgets mounted into configurable
-upper-left / upper-right HUD slots according to `RmClient.Core.Profiles`.
+Modular, vehicle-specific HUD widgets (`SuperCapCompassWidget`, `VehicleTelemetryWidget`,
+`HeavyLobWidget`, `InfantrySpinRuneWidget`, `SentryNavWidget`, `AimOverlayWidget`) mounted
+into `HudSlotContainer` upper-left/upper-right HUD slots and `CustomUiLayer` overlays
+according to `RmClient.Core.Profiles`.

@@ -1,23 +1,48 @@
+using System;
 using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events.Match;
+using RmClient.Core.Events.Robot;
+using RmClient.Core.State;
 
 namespace RmClient.App.Ui.Panels;
 
 public partial class StagePanel : TerminalPanel
 {
-    [Export]
-    public StringName ActionName { get; set; } = new("rune");
+    private static readonly string[] DartTargets =
+    {
+        "前哨站",
+        "固定目标",
+        "随机固定目标",
+        "随机移动目标",
+        "基地末端移动目标",
+    };
 
     private Label _stage = null!;
     private Label _example = null!;
     private Button _actionButton = null!;
+    private Button _tabRune = null!;
+    private Button _tabDart = null!;
+    private Control _runeContainer = null!;
+    private Control _dartContainer = null!;
+    private OptionButton _dartTargetChoice = null!;
+    private Label _dartStatusLabel = null!;
+    private Button _dartGateButton = null!;
+    private Button _dartLaunchButton = null!;
+    private bool _dartMode;
+    private int _selectedDartTarget = 1;
     private RuneStatusUpdatedEvent? _lastRuneStatus;
+
+    public bool IsDartMode => _dartMode;
+    public int SelectedDartTarget => _selectedDartTarget;
 
     protected override void RegisterEventSubscriptions()
     {
         SubscribeRefresh<MatchClockUpdatedEvent>();
         SubscribeRefresh<MatchStageUpdatedEvent>();
+        SubscribeRefresh<ActiveRobotChangedEvent>();
+        SubscribeRefresh<BaseHealthUpdatedEvent>();
+        SubscribeRefresh<DartStatusUpdatedEvent>();
         Subscribe<RuneStatusUpdatedEvent>(e =>
         {
             _lastRuneStatus = e;
@@ -26,6 +51,7 @@ public partial class StagePanel : TerminalPanel
         Subscribe<DemoStateResetEvent>(_ =>
         {
             _lastRuneStatus = null;
+            _selectedDartTarget = 1;
             RefreshIfReady();
         });
     }
@@ -33,15 +59,94 @@ public partial class StagePanel : TerminalPanel
     protected override void BuildContent()
     {
         var section = Body.GetNode<Control>("Stage");
-        _stage = TextAt(section, "等待比赛数据", new Rect2(20f, 12f, 672f, 36f), 23, UiKit.Cyan);
-        _example = TextAt(section, string.Empty, new Rect2(20f, 58f, 672f, 100f), 19);
+        _runeContainer = new Control { Name = "RuneContainer" };
+        section.AddChild(_runeContainer);
+        _runeContainer.SetAnchorsPreset(LayoutPreset.FullRect);
+
+        _stage = TextAt(_runeContainer, "等待比赛数据", new Rect2(20f, 12f, 672f, 36f), 23, UiKit.Cyan);
+        _example = TextAt(_runeContainer, string.Empty, new Rect2(20f, 58f, 672f, 100f), 19);
         _example.AutowrapMode = TextServer.AutowrapMode.WordSmart;
 
-        var buttonText = ActionName == "rune" ? "激活能量机关" : "请求部署";
-        _actionButton = ButtonAt(section, buttonText, new Rect2(20f, 174f, 672f, 44f), ExecuteAction);
+        _actionButton = ButtonAt(_runeContainer, "激活能量机关", new Rect2(20f, 174f, 672f, 44f), ExecuteAction);
+
+        _tabRune = ButtonAt(Body, "能量机关", new Rect2(24f, 66f, 140f, 28f), () => SetDartMode(false));
+        _tabDart = ButtonAt(Body, "飞镖操控", new Rect2(172f, 66f, 140f, 28f), () => SetDartMode(true));
+
+        _dartContainer = new Control { Name = "DartContainer", Visible = false };
+        section.AddChild(_dartContainer);
+        _dartContainer.SetAnchorsPreset(LayoutPreset.FullRect);
+
+        TextAt(_dartContainer, "飞镖目标选择 (按 J 键切换目标)", new Rect2(20f, 10f, 360f, 28f), 18, UiKit.Cyan);
+        _dartTargetChoice = ChoiceAt(_dartContainer, DartTargets, new Rect2(20f, 44f, 360f, 40f), idx =>
+        {
+            _selectedDartTarget = (int)idx + 1;
+            RefreshIfReady();
+        });
+        _dartStatusLabel = TextAt(_dartContainer, "飞镖闸门：关闭", new Rect2(20f, 96f, 672f, 64f), 16, UiKit.Text);
+        _dartStatusLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _dartGateButton = ButtonAt(_dartContainer, "开启飞镖闸门（需二次确认）", new Rect2(20f, 174f, 326f, 44f), OnToggleDartGate);
+        _dartLaunchButton = ButtonAt(_dartContainer, "确认发射飞镖", new Rect2(366f, 174f, 326f, 44f), OnLaunchDart);
+        SetProcessUnhandledKeyInput(false);
     }
 
-    protected override Control? GetInitialFocusControl() => _actionButton.Disabled ? null : _actionButton;
+    public override void SetActive(bool active)
+    {
+        if (active && Store is not null)
+        {
+            _dartMode = Store.State.ActiveRobotId == 6;
+        }
+        SetProcessUnhandledKeyInput(active);
+        base.SetActive(active);
+    }
+
+    public void SetDartMode(bool dartMode)
+    {
+        _dartMode = dartMode;
+        RefreshIfReady();
+    }
+
+    public void CycleDartTarget()
+    {
+        if (Store is null)
+        {
+            return;
+        }
+        var enemySide = Store.State.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+        var enemyOutpostAlive = Store.State.GetTeam(enemySide).OutpostHealth > 0;
+        _selectedDartTarget = enemyOutpostAlive ? 1 : (_selectedDartTarget % DartTargets.Length) + 1;
+        RefreshIfReady();
+    }
+
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (!IsVisibleInTree()
+            || IsConfirmationOpen
+            || !_dartMode
+            || @event is not InputEventKey key
+            || !key.Pressed
+            || key.Echo
+            || key.CtrlPressed
+            || key.AltPressed
+            || key.MetaPressed)
+        {
+            return;
+        }
+        var code = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
+        if (code == Key.J)
+        {
+            CycleDartTarget();
+            GetViewport().SetInputAsHandled();
+        }
+    }
+
+    protected override Control? GetInitialFocusControl()
+    {
+        if (_dartMode)
+        {
+            return _dartTargetChoice;
+        }
+        return _actionButton.Disabled ? null : _actionButton;
+    }
 
     public override void Refresh()
     {
@@ -50,47 +155,87 @@ public partial class StagePanel : TerminalPanel
             return;
         }
         var state = Store.State;
+        _runeContainer.Visible = !_dartMode;
+        _dartContainer.Visible = _dartMode;
+        _tabRune.Modulate = !_dartMode ? UiKit.Cyan : Colors.White;
+        _tabDart.Modulate = _dartMode ? UiKit.Cyan : Colors.White;
+
+        if (_dartMode)
+        {
+            var enemySide = state.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+            var outpostAlive = state.GetTeam(enemySide).OutpostHealth > 0;
+            _selectedDartTarget = outpostAlive ? 1 : Math.Clamp(_selectedDartTarget, 1, DartTargets.Length);
+            var targetIndex = _selectedDartTarget - 1;
+            _dartTargetChoice.Select(targetIndex);
+            _dartTargetChoice.Disabled = outpostAlive;
+
+            var gateOpen = state.Dart.IsOpen;
+            var gateText = state.Dart.GateState switch
+            {
+                1 => "开启中",
+                2 => "已开启",
+                _ => "已关闭",
+            };
+            var limitHint = outpostAlive ? "敌方前哨站存活，目标锁定为前哨站。" : "敌方前哨站已摧毁，可按 J 切换基地目标。";
+            _dartStatusLabel.Text = $"当前目标：{DartTargets[targetIndex]} · 闸门状态：{gateText} (同步目标 #{state.Dart.TargetId})\n{limitHint}";
+            _dartGateButton.Text = gateOpen ? "关闭飞镖闸门" : "开启飞镖闸门（需二次确认）";
+            return;
+        }
+
         var isLive = state.IsLiveMode;
 
         if (isLive)
         {
-            var stageLabel = state.CurrentStage switch
-            {
-                0 => "未开始",
-                1 => "准备阶段",
-                2 => "15s 自检",
-                3 => "5s 倒计时",
-                4 => "比赛进行中",
-                5 => "结算中",
-                _ => "状态未知",
-            };
+            var stageLabel = MatchTextFormatter.FormatStage(state.CurrentStage);
             _stage.Text = $"第 {state.RoundIndex} 局 · {stageLabel} · {FormatClock(state.RemainingSeconds)}";
 
-            if (ActionName == "rune")
-            {
-                var runeText = _lastRuneStatus is null
-                    ? "尚未收到能量机关状态同步（RuneStatusSync）。"
-                    : $"能量机关状态：{FormatRuneStatus(_lastRuneStatus.RuneStatus)} · 已激活灯臂 {_lastRuneStatus.ActivatedArms} · 平均环数 {_lastRuneStatus.AverageRings:F1}";
-                _example.Text = $"MQTT 实时模式：点击下方按钮将发送能量机关激活请求。\n{runeText}";
-                _actionButton.Text = "发送能量机关激活指令 (MQTT)";
-                _actionButton.Disabled = false;
-            }
-            else
-            {
-                _example.Text = "RM2027 协议已取消英雄部署模式指令（原 HeroDeployModeEventCommand / DeployModeStatusSync）。\n实时模式下不支持发送部署指令。";
-                _actionButton.Text = "RM2027 已移除部署模式指令";
-                _actionButton.Disabled = true;
-            }
+            var rune = _lastRuneStatus ?? new RuneStatusUpdatedEvent(state.Rune.RuneStatus, state.Rune.ActivatedArms, state.Rune.AverageRings);
+            var runeText = rune.RuneStatus == 0 && _lastRuneStatus is null
+                ? "尚未收到能量机关状态同步（RuneStatusSync）。"
+                : $"能量机关状态：{FormatRuneStatus(rune.RuneStatus)} · 已激活灯臂 {rune.ActivatedArms} · 平均环数 {rune.AverageRings:F1}";
+            _example.Text = $"MQTT 实时模式：点击下方按钮将发送能量机关激活请求。\n{runeText}";
+            _actionButton.Text = "发送能量机关激活指令 (MQTT)";
+            _actionButton.Disabled = false;
             return;
         }
 
         var phase = state.RemainingSeconds > 0 ? "倒计时阶段" : "已结束";
         _stage.Text = $"第 {state.RoundIndex} 局 · {phase} · {FormatClock(state.RemainingSeconds)}";
-        _example.Text = ActionName == "rune"
-            ? "发送能量机关激活请求。"
-            : "发送英雄部署请求。";
-        _actionButton.Text = ActionName == "rune" ? "激活能量机关" : "请求部署";
+        _example.Text = "发送能量机关激活请求。";
+        _actionButton.Text = "激活能量机关";
         _actionButton.Disabled = false;
+    }
+
+    private void OnToggleDartGate()
+    {
+        if (Store is null)
+        {
+            return;
+        }
+        var targetId = Math.Clamp(_selectedDartTarget, 1, DartTargets.Length);
+        var targetIndex = targetId - 1;
+        var nextOpen = !Store.State.Dart.IsOpen;
+        if (nextOpen)
+        {
+            AskConfirmation(
+                $"确认开启飞镖闸门并锁定目标【{DartTargets[targetIndex]}】？",
+                () => RunCommand(c => c.SendDartCommand(targetId, open: true, launchConfirm: false)),
+                confirmText: "确认开启");
+        }
+        else
+        {
+            RunCommand(c => c.SendDartCommand(targetId, open: false, launchConfirm: false));
+        }
+    }
+
+    private void OnLaunchDart()
+    {
+        var targetId = Math.Clamp(_selectedDartTarget, 1, DartTargets.Length);
+        var targetIndex = targetId - 1;
+        AskConfirmation(
+            $"确认向【{DartTargets[targetIndex]}】发射飞镖？",
+            () => RunCommand(c => c.SendDartCommand(targetId, open: true, launchConfirm: true)),
+            confirmText: "确认发射");
     }
 
     private static string FormatRuneStatus(int status) => status switch
@@ -103,13 +248,6 @@ public partial class StagePanel : TerminalPanel
 
     private void ExecuteAction()
     {
-        if (ActionName == "rune")
-        {
-            RunCommand(c => c.TriggerRune());
-        }
-        else
-        {
-            RunCommand(c => c.TriggerDeployment());
-        }
+        RunCommand(c => c.TriggerRune());
     }
 }

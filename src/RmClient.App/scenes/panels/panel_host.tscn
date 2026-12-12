@@ -1,4 +1,4 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene load_steps=12 format=3]
 
 [ext_resource type="Script" path="res://scripts/Ui/Panels/PanelHost.cs" id="1"]
 [ext_resource type="PackedScene" path="res://scenes/panels/scoreboard_panel.tscn" id="2"]
@@ -10,8 +10,7 @@
 [ext_resource type="PackedScene" path="res://scenes/panels/help_panel.tscn" id="8"]
 [ext_resource type="PackedScene" path="res://scenes/panels/exchange_panel.tscn" id="9"]
 [ext_resource type="PackedScene" path="res://scenes/panels/rune_panel.tscn" id="10"]
-[ext_resource type="PackedScene" path="res://scenes/panels/deployment_panel.tscn" id="11"]
-[ext_resource type="PackedScene" path="res://scenes/panels/settlement_panel.tscn" id="12"]
+[ext_resource type="PackedScene" path="res://scenes/panels/settlement_panel.tscn" id="11"]
 
 [node name="PanelHost" type="Control"]
 grow_vertical = 2
@@ -37,9 +36,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -650.0
-offset_top = -275.0
+offset_top = -350.0
 offset_right = 650.0
-offset_bottom = 425.0
+offset_bottom = 350.0
 
 [node name="Modules" parent="." instance=ExtResource("3")]
 anchor_bottom = 0.5
@@ -49,9 +48,9 @@ anchor_left = 0
 visible = false
 layout_mode = 1
 offset_left = 32.0
-offset_top = -240.0
+offset_top = -325.0
 offset_right = 462.0
-offset_bottom = 410.0
+offset_bottom = 325.0
 
 [node name="Settings" parent="." instance=ExtResource("4")]
 anchor_bottom = 0.5
@@ -61,9 +60,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -970.0
-offset_top = -292.0
+offset_top = -350.0
 offset_right = 970.0
-offset_bottom = 292.0
+offset_bottom = 350.0
 
 [node name="Supply17" parent="." instance=ExtResource("5")]
 anchor_bottom = 0.5
@@ -73,9 +72,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -430.0
-offset_top = -200.0
+offset_top = -230.0
 offset_right = 430.0
-offset_bottom = 220.0
+offset_bottom = 230.0
 
 [node name="Supply42" parent="." instance=ExtResource("6")]
 anchor_bottom = 0.5
@@ -85,9 +84,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -430.0
-offset_top = -200.0
+offset_top = -230.0
 offset_right = 430.0
-offset_bottom = 220.0
+offset_bottom = 230.0
 
 [node name="Map" parent="." instance=ExtResource("7")]
 anchor_bottom = 0.5
@@ -97,9 +96,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -680.0
-offset_top = -360.0
+offset_top = -400.0
 offset_right = 680.0
-offset_bottom = 440.0
+offset_bottom = 400.0
 
 [node name="Help" parent="." instance=ExtResource("8")]
 anchor_bottom = 0.5
@@ -109,9 +108,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -530.0
-offset_top = -240.0
+offset_top = -255.0
 offset_right = 530.0
-offset_bottom = 270.0
+offset_bottom = 255.0
 
 [node name="Exchange" parent="." instance=ExtResource("9")]
 anchor_bottom = 0.5
@@ -121,9 +120,9 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -460.0
-offset_top = -255.0
+offset_top = -265.0
 offset_right = 460.0
-offset_bottom = 275.0
+offset_bottom = 265.0
 
 [node name="Rune" parent="." instance=ExtResource("10")]
 anchor_bottom = 0.5
@@ -137,19 +136,7 @@ offset_top = -210.0
 offset_right = 380.0
 offset_bottom = 210.0
 
-[node name="Deployment" parent="." instance=ExtResource("11")]
-anchor_bottom = 0.5
-anchor_right = 0.5
-anchor_top = 0.5
-anchor_left = 0.5
-visible = false
-layout_mode = 1
-offset_left = -380.0
-offset_top = -210.0
-offset_right = 380.0
-offset_bottom = 210.0
-
-[node name="Settlement" parent="." instance=ExtResource("12")]
+[node name="Settlement" parent="." instance=ExtResource("11")]
 anchor_bottom = 0.5
 anchor_right = 0.5
 anchor_top = 0.5
@@ -157,6 +144,6 @@ anchor_left = 0.5
 visible = false
 layout_mode = 1
 offset_left = -710.0
-offset_top = -335.0
+offset_top = -380.0
 offset_right = 710.0
-offset_bottom = 425.0
+offset_bottom = 380.0

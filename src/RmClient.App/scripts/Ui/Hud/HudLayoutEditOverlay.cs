@@ -18,6 +18,7 @@ public partial class HudLayoutEditOverlay : Control
 
     private const float HandleSize = 14f;
     private const float HandleHitMargin = 6f;
+    private const float CenterSnapThreshold = 12f;
 
     private HudLayoutController? _controller;
     private UserSettingsService? _settings;
@@ -33,6 +34,8 @@ public partial class HudLayoutEditOverlay : Control
     private Vector2 _dragBaseSize;
     private float _startOffsetX;
     private float _startOffsetY;
+    private bool _snappedCenterX;
+    private bool _snappedCenterY;
 
     private Panel _panelQuickBar = null!;
     private readonly List<(string? PanelId, Button Button)> _quickButtons = new();
@@ -52,9 +55,12 @@ public partial class HudLayoutEditOverlay : Control
     private readonly List<Control> _toolbarRow1 = new();
     private readonly List<Control> _toolbarRow2 = new();
     private bool _syncingToolbar;
+    private bool _pendingLayoutSave;
 
     public string? ActivePanelId => _activePanelId;
     public string SelectedId => _selectedId;
+    public bool IsSnappedCenterX => _snappedCenterX;
+    public bool IsSnappedCenterY => _snappedCenterY;
     public Panel PanelQuickBar => _panelQuickBar;
     public IReadOnlyList<Button> PanelQuickButtons => _panelQuickButtons;
     public Panel Toolbar => _toolbar;
@@ -79,21 +85,31 @@ public partial class HudLayoutEditOverlay : Control
         _settings = settings;
     }
 
+    public override void _ExitTree()
+    {
+        FlushPendingLayoutSave();
+    }
+
     public void SetActive(bool active)
     {
         Visible = active;
         _draggingId = null;
         _hoveredId = null;
         _hoveredHandle = false;
+        _snappedCenterX = false;
+        _snappedCenterY = false;
         MouseDefaultCursorShape = CursorShape.Arrow;
         if (!active)
         {
+            FlushPendingLayoutSave();
             _activePanelId = null;
             _selectedId = HudElementIds.TopBar;
         }
         UpdateQuickBarSelection();
         if (active)
         {
+            RefreshChromeWidth();
+            RefreshQuickBarLabels();
             SyncToolbar();
             QueueRedraw();
         }
@@ -108,6 +124,8 @@ public partial class HudLayoutEditOverlay : Control
         _draggingId = null;
         _hoveredId = null;
         _hoveredHandle = false;
+        _snappedCenterX = false;
+        _snappedCenterY = false;
         MouseDefaultCursorShape = CursorShape.Arrow;
         UpdateQuickBarSelection();
         if (Visible)
@@ -123,6 +141,8 @@ public partial class HudLayoutEditOverlay : Control
         {
             return;
         }
+        RefreshChromeWidth();
+        RefreshQuickBarLabels();
         SyncToolbar();
         QueueRedraw();
     }
@@ -171,21 +191,87 @@ public partial class HudLayoutEditOverlay : Control
         {
             var panelLayoutId = HudElementIds.PanelIdToLayoutId(_activePanelId);
             DrawZoneBox(panelLayoutId, FindZoneLabel(panelLayoutId), isSelected: true, isHovered: _hoveredId == panelLayoutId);
-            return;
+        }
+        else
+        {
+            foreach (var (id, label) in HudElementIds.HudZones)
+            {
+                if (id != _selectedId && id != _hoveredId)
+                {
+                    DrawZoneBox(id, label, isSelected: false, isHovered: false);
+                }
+            }
+            if (!string.IsNullOrEmpty(_hoveredId) && _hoveredId != _selectedId && !HudElementIds.IsPanelZone(_hoveredId))
+            {
+                DrawZoneBox(_hoveredId, FindZoneLabel(_hoveredId), isSelected: false, isHovered: true);
+            }
+            DrawZoneBox(_selectedId, FindZoneLabel(_selectedId), isSelected: true, isHovered: _hoveredId == _selectedId);
         }
 
-        foreach (var (id, label) in HudElementIds.HudZones)
+        if (_draggingId is not null && !_scalingMode && (_snappedCenterX || _snappedCenterY))
         {
-            if (id != _selectedId && id != _hoveredId)
+            DrawCenterSnapGuides();
+        }
+    }
+
+    private void DrawCenterSnapGuides()
+    {
+        var guideColor = new Color(0.30f, 0.85f, 1.0f, 0.92f);
+        var center = Size * 0.5f;
+        var font = UiKit.Font();
+        const int fontSize = 12;
+
+        if (_snappedCenterX)
+        {
+            DrawDashedLine(new Vector2(center.X, 0f), new Vector2(center.X, Size.Y), guideColor, 1.8f);
+            const string xText = "水平居中";
+            var textW = font.GetStringSize(xText, HorizontalAlignment.Left, -1, fontSize).X;
+            var pill = new Rect2(center.X + 8f, 10f, textW + 14f, 20f);
+            DrawRect(pill, new Color(0.03f, 0.05f, 0.08f, 0.92f));
+            DrawRect(pill, guideColor, filled: false, width: 1.0f);
+            DrawString(font, pill.Position + new Vector2(7f, 15f), xText, HorizontalAlignment.Left, -1, fontSize, guideColor);
+        }
+
+        if (_snappedCenterY)
+        {
+            DrawDashedLine(new Vector2(0f, center.Y), new Vector2(Size.X, center.Y), guideColor, 1.8f);
+            const string yText = "垂直居中";
+            var textW = font.GetStringSize(yText, HorizontalAlignment.Left, -1, fontSize).X;
+            var pill = new Rect2(10f, center.Y + 8f, textW + 14f, 20f);
+            DrawRect(pill, new Color(0.03f, 0.05f, 0.08f, 0.92f));
+            DrawRect(pill, guideColor, filled: false, width: 1.0f);
+            DrawString(font, pill.Position + new Vector2(7f, 15f), yText, HorizontalAlignment.Left, -1, fontSize, guideColor);
+        }
+
+        if (_snappedCenterX && _snappedCenterY)
+        {
+            const float r = 6f;
+            var diamond = new[]
             {
-                DrawZoneBox(id, label, isSelected: false, isHovered: false);
-            }
+                new Vector2(center.X, center.Y - r),
+                new Vector2(center.X + r, center.Y),
+                new Vector2(center.X, center.Y + r),
+                new Vector2(center.X - r, center.Y),
+            };
+            DrawColoredPolygon(diamond, guideColor);
         }
-        if (!string.IsNullOrEmpty(_hoveredId) && _hoveredId != _selectedId && !HudElementIds.IsPanelZone(_hoveredId))
+    }
+
+    private void DrawDashedLine(Vector2 from, Vector2 to, Color color, float width, float dashLength = 10f, float gapLength = 6f)
+    {
+        var diff = to - from;
+        var totalLength = diff.Length();
+        if (totalLength <= 0.001f)
         {
-            DrawZoneBox(_hoveredId, FindZoneLabel(_hoveredId), isSelected: false, isHovered: true);
+            return;
         }
-        DrawZoneBox(_selectedId, FindZoneLabel(_selectedId), isSelected: true, isHovered: _hoveredId == _selectedId);
+        var dir = diff / totalLength;
+        var step = dashLength + gapLength;
+        for (var dist = 0f; dist < totalLength; dist += step)
+        {
+            var segEnd = MathF.Min(dist + dashLength, totalLength);
+            DrawLine(from + dir * dist, from + dir * segEnd, color, width);
+        }
     }
 
     private void DrawZoneBox(string id, string label, bool isSelected, bool isHovered)
@@ -282,8 +368,12 @@ public partial class HudLayoutEditOverlay : Control
                 else if (_draggingId is not null)
                 {
                     _draggingId = null;
+                    _snappedCenterX = false;
+                    _snappedCenterY = false;
+                    _settings.NotifyChanged();
                     _settings.Save();
                     UpdateHoverState(mb.Position);
+                    QueueRedraw();
                     AcceptEvent();
                 }
             }
@@ -297,6 +387,7 @@ public partial class HudLayoutEditOverlay : Control
                 layout.Opacity = MathF.Round(layout.Opacity * 100f) / 100f;
                 layout.Clamp();
                 ApplyAndRefresh();
+                _settings.Save();
                 AcceptEvent();
             }
         }
@@ -320,11 +411,36 @@ public partial class HudLayoutEditOverlay : Control
                 {
                     var delta = mm.Position - _dragStartMouse;
                     var clamped = _controller.ClampOffsetToViewport(_draggingId, _startOffsetX + delta.X, _startOffsetY + delta.Y, layout.Scale);
+                    _snappedCenterX = false;
+                    _snappedCenterY = false;
+                    if (!mm.AltPressed)
+                    {
+                        var baseRect = _controller.GetBaseBounds(_draggingId);
+                        var zoneSize = baseRect.Size * layout.Scale;
+                        var viewportCenter = _controller.HostSize * 0.5f;
+                        var zoneCenter = baseRect.Position + clamped + zoneSize * 0.5f;
+                        var snapTargetX = clamped.X;
+                        var snapTargetY = clamped.Y;
+                        if (MathF.Abs(zoneCenter.X - viewportCenter.X) <= CenterSnapThreshold)
+                        {
+                            snapTargetX = viewportCenter.X - baseRect.Position.X - zoneSize.X * 0.5f;
+                            _snappedCenterX = true;
+                        }
+                        if (MathF.Abs(zoneCenter.Y - viewportCenter.Y) <= CenterSnapThreshold)
+                        {
+                            snapTargetY = viewportCenter.Y - baseRect.Position.Y - zoneSize.Y * 0.5f;
+                            _snappedCenterY = true;
+                        }
+                        if (_snappedCenterX || _snappedCenterY)
+                        {
+                            clamped = _controller.ClampOffsetToViewport(_draggingId, snapTargetX, snapTargetY, layout.Scale);
+                        }
+                    }
                     layout.OffsetX = clamped.X;
                     layout.OffsetY = clamped.Y;
                     layout.Clamp();
                 }
-                ApplyAndRefresh();
+                ApplyZoneImmediate(_draggingId);
                 AcceptEvent();
             }
             else
@@ -567,9 +683,11 @@ public partial class HudLayoutEditOverlay : Control
             var clamped = _controller.ClampOffsetToViewport(_selectedId, l.OffsetX, l.OffsetY, l.Scale);
             l.OffsetX = clamped.X;
             l.OffsetY = clamped.Y;
-            ApplyAndRefresh();
+            ApplyZoneImmediate(_selectedId);
+            _pendingLayoutSave = true;
         };
-        _scaleSlider.DragEnded += _ => _settings?.Save();
+        _scaleSlider.DragEnded += _ => FlushPendingLayoutSave();
+        _scaleSlider.FocusExited += FlushPendingLayoutSave;
         _toolbar.AddChild(_scaleSlider);
         UiKit.SetRect(_scaleSlider, 60f, 49f, 150f, 24f);
         _toolbarRow2.Add(_scaleSlider);
@@ -594,9 +712,11 @@ public partial class HudLayoutEditOverlay : Control
             var l = _settings.Current.GetHudLayout(_selectedId);
             l.Opacity = (float)(v / 100.0);
             l.Clamp();
-            ApplyAndRefresh();
+            ApplyZoneImmediate(_selectedId);
+            _pendingLayoutSave = true;
         };
-        _opacitySlider.DragEnded += _ => _settings?.Save();
+        _opacitySlider.DragEnded += _ => FlushPendingLayoutSave();
+        _opacitySlider.FocusExited += FlushPendingLayoutSave;
         _toolbar.AddChild(_opacitySlider);
         UiKit.SetRect(_opacitySlider, 340f, 49f, 150f, 24f);
         _toolbarRow2.Add(_opacitySlider);
@@ -654,13 +774,48 @@ public partial class HudLayoutEditOverlay : Control
         var doneBtn = new Button { Text = "完成编辑", FocusMode = FocusModeEnum.All };
         doneBtn.Pressed += () =>
         {
-            _settings?.Save();
             SetActive(false);
             EditClosed?.Invoke();
         };
         _toolbar.AddChild(doneBtn);
         UiKit.SetRect(doneBtn, 914f, 44f, 130f, 34f);
         _toolbarRow2.Add(doneBtn);
+    }
+
+    private void RefreshChromeWidth()
+    {
+        var maxHalf = MathF.Max(320f, (Size.X - 32f) * 0.5f);
+        var quickHalf = MathF.Min(620f, maxHalf);
+        _panelQuickBar.OffsetLeft = -quickHalf;
+        _panelQuickBar.OffsetRight = quickHalf;
+        var toolbarHalf = MathF.Min(530f, maxHalf);
+        _toolbar.OffsetLeft = -toolbarHalf;
+        _toolbar.OffsetRight = toolbarHalf;
+    }
+
+    private void RefreshQuickBarLabels()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+        foreach (var (panelId, btn) in _quickButtons)
+        {
+            if (panelId is null)
+            {
+                continue;
+            }
+            for (var i = 0; i < HudElementIds.PanelZones.Length; i++)
+            {
+                var zone = HudElementIds.PanelZones[i];
+                if (zone.PanelId == panelId)
+                {
+                    var key = Panels.Settings.HotkeyFormatter.ToDisplayLabel(_settings.Current.GetHotkey(panelId));
+                    btn.Text = $"{(string.IsNullOrEmpty(key) ? zone.Hotkey : key)} {zone.ShortLabel}";
+                    break;
+                }
+            }
+        }
     }
 
     private void SyncToolbar()
@@ -691,6 +846,29 @@ public partial class HudLayoutEditOverlay : Control
         _visibleToggle.TooltipText = isPanel ? "二级面板通过快捷键或按钮唤醒，无需常驻开关" : string.Empty;
         _visibleToggle.SetPressedNoSignal(isVisible);
         _syncingToolbar = false;
+    }
+
+    private void ApplyZoneImmediate(string id)
+    {
+        if (_settings is null || _controller is null)
+        {
+            return;
+        }
+        _controller.ApplyZone(id, _settings.Current);
+        SyncToolbar();
+        QueueRedraw();
+    }
+
+    private void FlushPendingLayoutSave()
+    {
+        if (!_pendingLayoutSave || _settings is null)
+        {
+            _pendingLayoutSave = false;
+            return;
+        }
+        _pendingLayoutSave = false;
+        _settings.NotifyChanged();
+        _settings.Save();
     }
 
     private void ApplyAndRefresh()

@@ -55,9 +55,18 @@ public partial class HudPlate : Panel
         Resized += QueueRedraw;
     }
 
+    public override void _ExitTree()
+    {
+        Resized -= QueueRedraw;
+    }
+
     public override void _Draw()
     {
-        var slant = MathF.Abs(_cut);
+        if (Size.X <= 0f || Size.Y <= 0f)
+        {
+            return;
+        }
+        var slant = MathF.Min(MathF.Abs(_cut), Size.X * 0.5f);
         var points = _cut >= 0f
             ? new[] { new Vector2(0, 0), new Vector2(Size.X, 0), new Vector2(Size.X - slant, Size.Y), new Vector2(0, Size.Y) }
             : new[] { new Vector2(0, 0), new Vector2(Size.X, 0), new Vector2(Size.X, Size.Y), new Vector2(slant, Size.Y) };

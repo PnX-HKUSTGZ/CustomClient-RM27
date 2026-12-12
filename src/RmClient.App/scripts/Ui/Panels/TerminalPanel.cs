@@ -32,6 +32,9 @@ public abstract partial class TerminalPanel : Panel
     private bool _dirty = true;
     private bool _motionReady;
 
+    [Export]
+    public bool HideCloseButton { get; set; }
+
     public Control Body { get; private set; } = null!;
     public Label Footer { get; private set; } = null!;
     public bool SuppressInitialFocus { get; set; }
@@ -42,6 +45,7 @@ public abstract partial class TerminalPanel : Panel
         Body = GetNode<Control>("Body");
         Footer = GetNode<Label>("Footer");
 
+        Theme = UiKit.PanelTheme();
         AddThemeStyleboxOverride("panel", UiKit.CreateStyle(new Color(0.031f, 0.047f, 0.071f, 0.985f), UiKit.Line));
         AddThemeFontOverride("font", UiKit.Font());
         Resized += QueueRedraw;
@@ -57,17 +61,33 @@ public abstract partial class TerminalPanel : Panel
         }
 
         _closeButton = GetNode<Button>("Close");
-        _closeButton.FocusMode = FocusModeEnum.All;
+        if (HideCloseButton)
+        {
+            _closeButton.Hide();
+            _closeButton.FocusMode = FocusModeEnum.None;
+        }
+        else
+        {
+            _closeButton.FocusMode = FocusModeEnum.All;
+        }
         _closeButton.Pressed += RequestClose;
 
         BuildContent();
+        UiMotion.AttachButtons(this);
+        _motionReady = true;
         _built = true;
         RefreshIfReady();
     }
 
     public override void _ExitTree()
     {
+        CancelConfirmation();
         ClearSubscriptions();
+        Resized -= QueueRedraw;
+        if (_closeButton is not null && IsInstanceValid(_closeButton))
+        {
+            _closeButton.Pressed -= RequestClose;
+        }
     }
 
     public virtual void Bind(TerminalStore store, TerminalCommands commands, UserSettingsService settings)
@@ -160,6 +180,11 @@ public abstract partial class TerminalPanel : Panel
         if (!IsFocusableCandidate(target) && IsFocusableCandidate(_closeButton))
         {
             target = _closeButton;
+        }
+        if (!IsFocusableCandidate(target))
+        {
+            Body.FocusMode = FocusModeEnum.All;
+            target = Body;
         }
         target?.GrabFocus();
     }
@@ -361,6 +386,16 @@ public abstract partial class TerminalPanel : Panel
         return true;
     }
 
+    public bool AcceptConfirmation()
+    {
+        if (!IsConfirmationOpen)
+        {
+            return false;
+        }
+        Confirm();
+        return true;
+    }
+
     public void CancelConfirmation()
     {
         _confirmAction = null;
@@ -377,11 +412,11 @@ public abstract partial class TerminalPanel : Panel
         var action = _confirmAction;
         CancelConfirmation();
         action?.Invoke();
+        if (_active && IsVisibleInTree() && !SuppressInitialFocus)
+        {
+            FocusInitialControl();
+        }
     }
 
-    protected static string FormatClock(int seconds)
-    {
-        var safe = Math.Max(seconds, 0);
-        return $"{safe / 60}:{safe % 60:D2}";
-    }
+    protected static string FormatClock(int seconds) => MatchTextFormatter.FormatClock(seconds);
 }

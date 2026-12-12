@@ -76,7 +76,7 @@ public partial class AppLiveVerify : Node
         }
 
         var mqttTx = mqtt?.MessagesSent ?? 0;
-        var staleCount = CountStaleTopics();
+        var staleCount = _root.Store.State.CountStaleTopics();
         var state = _root.Store.State;
         var videoStatus = _root.VideoStream.CurrentStatus;
         var videoOk = !_expectVideo || (videoStatus.Live && videoStatus.Width > 0 && videoStatus.Height > 0);
@@ -104,19 +104,6 @@ public partial class AppLiveVerify : Node
             GD.PushError($"[LiveVerify FAIL] Timed out after {_timeoutSeconds:F1}s (mqttOk={mqttOk}, videoOk={videoOk})");
             _root.GetTree().Quit(1);
         }
-    }
-
-    private int CountStaleTopics()
-    {
-        var count = 0;
-        foreach (var pair in _root.Store.State.StaleTopics)
-        {
-            if (pair.Value)
-            {
-                count++;
-            }
-        }
-        return count;
     }
 
     private void PrintSnapshot(string tag, Rm2027MqttTelemetrySource? mqtt, Video.VideoLinkStatus video, int staleCount)

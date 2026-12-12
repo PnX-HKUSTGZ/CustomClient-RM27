@@ -8,7 +8,7 @@ namespace RmClient.App.Theme;
 /// </summary>
 public partial class ButtonFeedback : Node
 {
-    public BaseButton? TargetButton;
+    internal BaseButton? TargetButton { get; set; }
 
     private StyleBoxFlat? _style;
     private Color _normal;
@@ -81,6 +81,7 @@ public partial class ButtonFeedback : Node
         TargetButton.Toggled += OnToggled;
         TargetButton.VisibilityChanged += OnVisibilityChanged;
         _subscribed = true;
+        UpdateState();
     }
 
     public override void _ExitTree()
@@ -165,8 +166,13 @@ public partial class ButtonFeedback : Node
 
     private void OnVisibilityChanged()
     {
-        if (TargetButton is null || !IsInstanceValid(TargetButton) || TargetButton.IsVisibleInTree())
+        if (TargetButton is null || !IsInstanceValid(TargetButton))
         {
+            return;
+        }
+        if (TargetButton.IsVisibleInTree())
+        {
+            UpdateState();
             return;
         }
         UiMotion.Cancel(this, "state");

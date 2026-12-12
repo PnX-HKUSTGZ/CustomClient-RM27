@@ -29,6 +29,7 @@ offset_bottom = 700.0
 theme = ExtResource("2")
 theme_override_styles/panel = SubResource("Frame")
 script = ExtResource("1")
+HideCloseButton = true
 
 [node name="Title" type="Label" parent="."]
 layout_mode = 0

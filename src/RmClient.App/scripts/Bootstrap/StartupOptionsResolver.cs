@@ -11,10 +11,12 @@ namespace RmClient.App.Bootstrap;
 /// </summary>
 public static class StartupOptionsResolver
 {
-    public static string? ResolveConfigPath()
+    public static string? ResolveConfigPath() => ResolveConfigPath(OS.GetCmdlineUserArgs());
+
+    internal static string? ResolveConfigPath(string[] args)
     {
         var hasSecondaryRole = false;
-        foreach (var arg in OS.GetCmdlineUserArgs())
+        foreach (var arg in args)
         {
             if (arg.StartsWith("--config=", StringComparison.Ordinal))
             {
@@ -24,9 +26,10 @@ public static class StartupOptionsResolver
                     return path;
                 }
             }
-            else if (string.Equals(arg, "--role=secondary", StringComparison.OrdinalIgnoreCase))
+            else if (arg.StartsWith("--role=", StringComparison.Ordinal)
+                     && UserSettingsData.TryParseClientRole(arg["--role=".Length..], out var role))
             {
-                hasSecondaryRole = true;
+                hasSecondaryRole = role == ClientRole.Secondary;
             }
         }
 
@@ -47,7 +50,40 @@ public static class StartupOptionsResolver
         return false;
     }
 
-    public static MqttConnectionConfig ResolveMqttConfig(UserSettingsData settings)
+    private enum SessionModeOverride
+    {
+        None = 0,
+        Mqtt = 1,
+        Demo = 2,
+        StaticDemo = 3,
+    }
+
+    private static SessionModeOverride ResolveSessionModeOverride(string[] args)
+    {
+        var mode = SessionModeOverride.None;
+        foreach (var arg in args)
+        {
+            if (arg is "--static-demo" or "--self-test")
+            {
+                return SessionModeOverride.StaticDemo;
+            }
+            if (arg == "--mqtt")
+            {
+                mode = SessionModeOverride.Mqtt;
+            }
+            else if (arg == "--demo")
+            {
+                mode = SessionModeOverride.Demo;
+            }
+        }
+        return mode;
+    }
+
+    public static MqttConnectionConfig ResolveMqttConfig(UserSettingsData settings) =>
+        ResolveMqttConfig(settings, OS.GetCmdlineUserArgs(), warning => GD.PushWarning(warning));
+
+    internal static MqttConnectionConfig ResolveMqttConfig(UserSettingsData settings, string[] args,
+        Action<string>? warn = null)
     {
         var cfg = settings.ToMqttConfig();
         var enabled = cfg.Enabled;
@@ -56,17 +92,9 @@ public static class StartupOptionsResolver
         var clientId = cfg.ClientId;
         var radarFormat = cfg.RadarWireFormat;
 
-        foreach (var arg in OS.GetCmdlineUserArgs())
+        foreach (var arg in args)
         {
-            if (arg == "--mqtt")
-            {
-                enabled = true;
-            }
-            else if (arg == "--demo" || arg == "--static-demo")
-            {
-                enabled = false;
-            }
-            else if (arg.StartsWith("--mqtt-host=", StringComparison.Ordinal))
+            if (arg.StartsWith("--mqtt-host=", StringComparison.Ordinal))
             {
                 var candidate = arg["--mqtt-host=".Length..].Trim();
                 if (UserSettingsData.IsValidHost(candidate))
@@ -82,11 +110,7 @@ public static class StartupOptionsResolver
             }
             else if (arg.StartsWith("--mqtt-client-id=", StringComparison.Ordinal))
             {
-                var cid = arg["--mqtt-client-id=".Length..].Trim();
-                if (cid.Length > 0 && cid.Length <= 64)
-                {
-                    clientId = cid;
-                }
+                clientId = arg["--mqtt-client-id=".Length..].Trim();
             }
             else if (arg.StartsWith("--mqtt-radar-format=", StringComparison.Ordinal))
             {
@@ -98,15 +122,30 @@ public static class StartupOptionsResolver
             }
         }
 
-        if (HasCmdlineArg("--static-demo") || HasCmdlineArg("--self-test"))
+        switch (ResolveSessionModeOverride(args))
         {
-            enabled = false;
+            case SessionModeOverride.Mqtt:
+                enabled = true;
+                break;
+            case SessionModeOverride.Demo:
+            case SessionModeOverride.StaticDemo:
+                enabled = false;
+                break;
         }
 
+        if (!LiveScenario.TryParseClientId(clientId, out _, out _))
+        {
+            warn?.Invoke("无效的 RM2027 机器人 ID，已禁用 MQTT 连接。");
+            enabled = false;
+            clientId = cfg.ClientId;
+        }
         return new MqttConnectionConfig(enabled, host, port, clientId, radarFormat);
     }
 
-    public static MultiClientConfig ResolveMultiClientConfig(UserSettingsData settings)
+    public static MultiClientConfig ResolveMultiClientConfig(UserSettingsData settings) =>
+        ResolveMultiClientConfig(settings, OS.GetCmdlineUserArgs());
+
+    internal static MultiClientConfig ResolveMultiClientConfig(UserSettingsData settings, string[] args)
     {
         var cfg = settings.ToMultiClientConfig();
         var role = cfg.Role;
@@ -114,7 +153,7 @@ public static class StartupOptionsResolver
         var relayPort = cfg.RelayPort;
         var syncMode = cfg.TeamSyncMode;
 
-        foreach (var arg in OS.GetCmdlineUserArgs())
+        foreach (var arg in args)
         {
             if (arg.StartsWith("--role=", StringComparison.Ordinal))
             {
@@ -140,7 +179,8 @@ public static class StartupOptionsResolver
             }
         }
 
-        if (HasCmdlineArg("--static-demo") || HasCmdlineArg("--self-test"))
+        var modeOverride = ResolveSessionModeOverride(args);
+        if (modeOverride is SessionModeOverride.Demo or SessionModeOverride.StaticDemo)
         {
             role = ClientRole.Standalone;
             syncMode = TeamSyncMode.Off;
@@ -167,17 +207,26 @@ public static class StartupOptionsResolver
         foreach (var arg in OS.GetCmdlineUserArgs())
         {
             if (arg.StartsWith("--video-port=", StringComparison.Ordinal)
-                && int.TryParse(arg["--video-port=".Length..], out var parsedPort))
+                && int.TryParse(arg["--video-port=".Length..], out var parsedPort)
+                && parsedPort is >= 1 and <= 65535)
             {
                 port = parsedPort;
             }
             else if (arg.StartsWith("--video-bind=", StringComparison.Ordinal))
             {
-                bind = arg["--video-bind=".Length..];
+                var candidate = arg["--video-bind=".Length..].Trim();
+                if (UserSettingsData.IsValidIpv4(candidate))
+                {
+                    bind = candidate;
+                }
             }
             else if (arg.StartsWith("--video-source=", StringComparison.Ordinal))
             {
-                source = arg["--video-source=".Length..];
+                var candidate = arg["--video-source=".Length..].Trim();
+                if (string.IsNullOrEmpty(candidate) || UserSettingsData.IsValidIpv4(candidate))
+                {
+                    source = candidate;
+                }
             }
             else if (arg.StartsWith("--video-decoder=", StringComparison.Ordinal))
             {

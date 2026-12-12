@@ -1,0 +1,169 @@
+using System;
+using Godot;
+using RmClient.App.Theme;
+using RmClient.Core.Settings;
+using RmClient.Core.State;
+
+namespace RmClient.App.Ui.Panels.Settings;
+
+/// <summary>
+/// Input sensitivity, audio volumes, display toggles, and HUD visibility settings.
+/// </summary>
+public sealed partial class ControlsInterfaceSettingsPage : SettingsPageBase
+{
+    private static readonly int[] FpsValues = { 30, 60, 120, 144, 240, 0 };
+
+    public override string PageId => "controls";
+    public override string NavTitle => "操控与界面";
+    public override string NavSubtitle => "灵敏度、音量与 HUD 开关";
+
+    private HSlider _sensitivitySlider = null!;
+    private Label _sensitivityValue = null!;
+    private HSlider _volumeSlider = null!;
+    private Label _volumeValue = null!;
+    private HSlider _effectVolumeSlider = null!;
+    private Label _effectVolumeValue = null!;
+
+    private CheckButton _fullscreen = null!;
+    private CheckButton _reverseVideo = null!;
+    private OptionButton _fps = null!;
+
+    private CheckButton _showCrosshair = null!;
+    private CheckButton _showCrosshairHeatRing = null!;
+    private CheckButton _showMinimap = null!;
+    private CheckButton _showCustomUi = null!;
+    private Label _crosshairHint = null!;
+
+    public override Control? GetInitialFocusControl() => _sensitivitySlider;
+
+    protected override void BuildUi()
+    {
+        var columns = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        columns.AddThemeConstantOverride("separation", 16);
+        AddChild(columns);
+
+        // Left card: Controls & display
+        var (_, left) = SettingsUiBuilder.CreateCard(columns, "操控与画面", "调整键鼠灵敏度、音量平衡与显示输出参数");
+
+        (_sensitivitySlider, _sensitivityValue) = SettingsUiBuilder.CreateSliderRow(
+            left, "控制灵敏度", 0f, 100f, 1f, string.Empty,
+            val => UpdateSetting(cfg => cfg.Sensitivity = val),
+            () => Ctx.FlushSave(false));
+
+        (_volumeSlider, _volumeValue) = SettingsUiBuilder.CreateSliderRow(
+            left, "音量", 0f, 100f, 1f, "%",
+            val => UpdateSetting(cfg => cfg.Volume = val),
+            () => Ctx.FlushSave(false));
+
+        (_effectVolumeSlider, _effectVolumeValue) = SettingsUiBuilder.CreateSliderRow(
+            left, "音效音量", 0f, 100f, 1f, "%",
+            val => UpdateSetting(cfg => cfg.EffectVolume = val),
+            () => Ctx.FlushSave(false));
+
+        var toggleRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        toggleRow.AddThemeConstantOverride("separation", 16);
+        left.AddChild(toggleRow);
+
+        _fullscreen = SettingsUiBuilder.CreateToggle(toggleRow, "全屏显示", pressed => UpdateSetting(cfg => cfg.Fullscreen = pressed));
+        _reverseVideo = SettingsUiBuilder.CreateToggle(toggleRow, "反向图传", pressed => UpdateSetting(cfg => cfg.ReverseVideo = pressed));
+
+        _fps = SettingsUiBuilder.CreateChoice(
+            left,
+            new[] { "30 FPS", "60 FPS", "120 FPS", "144 FPS", "240 FPS", "不限制" },
+            OnSelectFps,
+            compact: false);
+        SettingsUiBuilder.CreateLabeledRow(left, "帧率上限", _fps, 108f);
+
+        // Right card: HUD & Custom UI
+        var (_, right) = SettingsUiBuilder.CreateCard(columns, "HUD 显示与自定义 UI", "控制准心、小地图与车端自定义图层的实时显隐");
+
+        _showCrosshair = SettingsUiBuilder.CreateToggle(right, "显示准心", OnCrosshairToggled);
+        _showCrosshairHeatRing = SettingsUiBuilder.CreateToggle(
+            right,
+            "显示准心热量环",
+            pressed => UpdateSetting(cfg => cfg.ShowCrosshairHeatRing = pressed));
+        _crosshairHint = SettingsUiBuilder.CreateHintLabel(right, "已开启准心显示，热量环随枪口热量实时联动。");
+
+        _showMinimap = SettingsUiBuilder.CreateToggle(right, "显示小地图", pressed =>
+        {
+            UpdateSetting(cfg =>
+            {
+                cfg.ShowMinimap = pressed;
+                cfg.GetHudLayout(HudElementIds.Minimap).Visible = pressed;
+            });
+        });
+
+        _showCustomUi = SettingsUiBuilder.CreateToggle(
+            right,
+            "显示自定义 UI",
+            pressed => UpdateSetting(cfg => cfg.ShowCustomUi = pressed));
+
+        var spacer = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        right.AddChild(spacer);
+
+        var actions = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        actions.AddThemeConstantOverride("separation", 12);
+        right.AddChild(actions);
+
+        SettingsUiBuilder.CreateActionButton(actions, "清除自定义 UI", OnRequestClear);
+        SettingsUiBuilder.CreateActionButton(actions, "HUD 布局自定义 ›", () => Ctx.NavigateToPage("layout"), primary: true);
+    }
+
+    protected override void SyncUi(UserSettingsData cfg, MatchState state)
+    {
+        _sensitivitySlider.SetValueNoSignal(cfg.Sensitivity);
+        UiKit.SetLabelText(_sensitivityValue, $"{cfg.Sensitivity:F0}");
+
+        _volumeSlider.SetValueNoSignal(cfg.Volume);
+        UiKit.SetLabelText(_volumeValue, $"{cfg.Volume:F0}%");
+
+        _effectVolumeSlider.SetValueNoSignal(cfg.EffectVolume);
+        UiKit.SetLabelText(_effectVolumeValue, $"{cfg.EffectVolume:F0}%");
+
+        _fullscreen.SetPressedNoSignal(cfg.Fullscreen);
+        _reverseVideo.SetPressedNoSignal(cfg.ReverseVideo);
+        UiKit.SelectOption(_fps, Math.Max(Array.IndexOf(FpsValues, cfg.FpsLimit), 0));
+
+        _showCrosshair.SetPressedNoSignal(cfg.ShowCrosshair);
+        _showCrosshairHeatRing.SetPressedNoSignal(cfg.ShowCrosshairHeatRing);
+        _showCrosshairHeatRing.Disabled = !cfg.ShowCrosshair;
+        _crosshairHint.Text = cfg.ShowCrosshair
+            ? "热量环会随当前主枪口热量百分比动态缩放。"
+            : "需先开启「显示准心」才可展示热量环。";
+
+        _showMinimap.SetPressedNoSignal(cfg.ShowMinimap);
+        _showCustomUi.SetPressedNoSignal(cfg.ShowCustomUi);
+    }
+
+    private void OnCrosshairToggled(bool pressed)
+    {
+        if (IsSyncing)
+        {
+            return;
+        }
+        _showCrosshairHeatRing.Disabled = !pressed;
+        _crosshairHint.Text = pressed
+            ? "热量环会随当前主枪口热量百分比动态缩放。"
+            : "需先开启「显示准心」才可展示热量环。";
+        UpdateSetting(cfg => cfg.ShowCrosshair = pressed);
+    }
+
+    private void OnSelectFps(long index)
+    {
+        if (IsSyncing || index < 0 || index >= FpsValues.Length)
+        {
+            return;
+        }
+        UpdateSetting(cfg => cfg.FpsLimit = FpsValues[index]);
+    }
+
+    private void OnRequestClear()
+    {
+        Ctx.RequestClearCustomUi();
+        Ctx.SetFeedback("已请求主场景清除自定义 UI。", false);
+    }
+}

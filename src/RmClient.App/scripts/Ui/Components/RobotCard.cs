@@ -14,28 +14,8 @@ namespace RmClient.App.Ui.Components;
 public partial class RobotCard : Button
 {
     private const float Slant = 14f;
-
-    private static readonly Dictionary<int, string> RedPortraitPaths = new()
-    {
-        [1] = "res://assets/reference/robot_hero.png",
-        [2] = "res://assets/reference/robot_engineer.png",
-        [3] = "res://assets/reference/robot_infantry.png",
-        [4] = "res://assets/reference/robot_infantry.png",
-        [6] = "res://assets/reference/robot_aerial.png",
-        [7] = "res://assets/reference/robot_sentry.png",
-    };
-
-    private static readonly Dictionary<int, string> BluePortraitPaths = new()
-    {
-        [1] = "res://assets/reference/robot_hero_blue.png",
-        [2] = "res://assets/reference/robot_engineer_blue.png",
-        [3] = "res://assets/reference/robot_infantry_blue.png",
-        [4] = "res://assets/reference/robot_infantry_blue.png",
-        [6] = "res://assets/reference/robot_aerial_blue.png",
-        [7] = "res://assets/reference/robot_sentry_blue.png",
-    };
-
-    private static readonly Dictionary<string, Texture2D?> PortraitCache = new(StringComparer.Ordinal);
+    private const float PixelIconWidth = 32f;
+    private const float PixelIconHeight = 20f;
 
     private string _side = "red";
     private float _hoverAmount;
@@ -78,46 +58,52 @@ public partial class RobotCard : Button
         }
     }
 
-    public static Texture2D? GetScoreboardPortrait(int robotId, TeamSide side)
-    {
-        var map = side == TeamSide.Red ? RedPortraitPaths : BluePortraitPaths;
-        var path = map.TryGetValue(robotId, out var matched) ? matched : map[3];
-        if (!PortraitCache.TryGetValue(path, out var texture))
-        {
-            texture = ResourceLoader.Exists(path) ? ResourceLoader.Load<Texture2D>(path) : null;
-            PortraitCache[path] = texture;
-        }
-        return texture;
-    }
+    public static Texture2D? GetScoreboardPortrait(int robotId, TeamSide side) =>
+        RobotIconCatalog.GetScoreboardIcon(robotId, side);
 
     public override void _Ready()
     {
         Flat = true;
         FocusMode = FocusModeEnum.None;
+        TextureFilter = TextureFilterEnum.Nearest;
         MouseDefaultCursorShape = CursorShape.PointingHand;
         TooltipText = "切换查看此机器人";
-        MouseEntered += () =>
-        {
-            if (!_isLiveMode)
-            {
-                UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(1f), UiMotion.FeedbackTime, "hover");
-            }
-        };
-        MouseExited += () =>
-        {
-            if (!_isLiveMode || _hoverAmount > 0f)
-            {
-                UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(0f), UiMotion.FeedbackTime, "hover");
-            }
-        };
-        Pressed += () =>
-        {
-            if (!_isLiveMode)
-            {
-                UiMotion.Pulse(this);
-            }
-        };
+        MouseEntered += OnCardMouseEntered;
+        MouseExited += OnCardMouseExited;
+        Pressed += OnCardPressed;
         Resized += QueueRedraw;
+    }
+
+    public override void _ExitTree()
+    {
+        MouseEntered -= OnCardMouseEntered;
+        MouseExited -= OnCardMouseExited;
+        Pressed -= OnCardPressed;
+        Resized -= QueueRedraw;
+    }
+
+    private void OnCardMouseEntered()
+    {
+        if (!_isLiveMode)
+        {
+            UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(1f), UiMotion.FeedbackTime, "hover");
+        }
+    }
+
+    private void OnCardMouseExited()
+    {
+        if (!_isLiveMode || _hoverAmount > 0f)
+        {
+            UiMotion.Animate(this, new NodePath(nameof(HoverAmount)), Variant.From(0f), UiMotion.FeedbackTime, "hover");
+        }
+    }
+
+    private void OnCardPressed()
+    {
+        if (!_isLiveMode)
+        {
+            UiMotion.Pulse(this);
+        }
     }
 
     public void UpdateRobot(RobotState value, bool active, bool isLiveMode = false)
@@ -140,7 +126,7 @@ public partial class RobotCard : Button
         {
             MouseDefaultCursorShape = nextCursor;
         }
-        var signature = $"{value.Id}|{value.Title}|{_side}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Online}|{active}";
+        var signature = $"{value.Id}|{value.Title}|{_side}|{value.HasHealthSample}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Level}|{value.Online}|{value.IsInvincible}|{value.IsPenalized}|{active}";
         _robot = value;
         RobotId = value.Id;
         RobotTitle = value.Title;
@@ -156,9 +142,13 @@ public partial class RobotCard : Button
 
     public override void _Draw()
     {
-        var teamColor = _side == "red" ? UiKit.Red : UiKit.Blue;
         var w = Size.X;
         var h = Size.Y;
+        if (w <= Slant || h <= 0f)
+        {
+            return;
+        }
+        var teamColor = _side == "red" ? UiKit.Red : UiKit.Blue;
         _plateScratch[0] = new Vector2(MirrorX(0f), 0f);
         _plateScratch[1] = new Vector2(MirrorX(w - Slant), 0f);
         _plateScratch[2] = new Vector2(MirrorX(w), h);
@@ -192,12 +182,27 @@ public partial class RobotCard : Button
             badgeRadius,
             online ? teamColor : UiKit.Dim,
             RobotId.ToString(),
-            (int)(badgeRadius * 0.95f));
+            Math.Max(8, (int)(badgeRadius * 0.95f)));
+
+        var iconLeft = 18f + badgeRadius * 2f;
+        var iconX = _side == "red" ? iconLeft : w - iconLeft - PixelIconWidth;
+        var iconY = (h - PixelIconHeight) * 0.5f;
+        var pixelBox = new Rect2(iconX - 2f, iconY - 2f, PixelIconWidth + 4f, PixelIconHeight + 4f);
+        DrawRect(pixelBox, new Color(0.08f, 0.11f, 0.16f, 0.55f));
+        DrawRect(pixelBox, UiKit.Line, false, 1f);
+        var pixelIcon = RobotIconCatalog.GetSquadPixelIcon(RobotId, _side);
+        if (pixelIcon is not null)
+        {
+            var iconTint = online ? Colors.White : new Color(0.65f, 0.68f, 0.72f, 0.45f);
+            DrawTextureRect(pixelIcon, new Rect2(iconX, iconY, PixelIconWidth, PixelIconHeight), false, iconTint);
+        }
 
         var font = UiKit.Font();
-        var textLeft = 24f + badgeRadius * 2f;
-        var barWidth = w - textLeft - 72f;
-        var nameText = $"{RobotTitle} {RobotId}";
+        var textLeft = iconLeft + PixelIconWidth + 10f;
+        var barWidth = MathF.Max(0f, w - textLeft - 72f);
+        var levelTag = _robot is { HasExperience: true, Level: > 1 } ? $" L{_robot.Level}" : string.Empty;
+        var penaltyTag = _robot is not null && _robot.IsPenalized ? " [黄牌]" : string.Empty;
+        var nameText = $"{RobotTitle} {RobotId}{levelTag}{penaltyTag}";
         var nameSize = font.GetStringSize(nameText, HorizontalAlignment.Left, -1, 16);
         var nameX = _side == "red" ? textLeft : w - textLeft - nameSize.X;
         DrawString(font, new Vector2(nameX, h * 0.42f), nameText, HorizontalAlignment.Left, -1, 16, online ? UiKit.Text : UiKit.Dim);
@@ -227,8 +232,12 @@ public partial class RobotCard : Button
             DrawRect(new Rect2(filledX, barY, filledWidth, 7f), new Color(barColor, 0.92f));
             DrawRect(new Rect2(filledX, barY, filledWidth, 1f), new Color(1f, 1f, 1f, 0.18f));
         }
+        if (_robot is not null && _robot.IsInvincible)
+        {
+            DrawRect(new Rect2(barX - 1f, barY - 1f, barWidth + 2f, 9f), UiKit.Gold, false, 1.5f);
+        }
 
-        var valueText = online ? health.ToString() : "离线";
+        var valueText = !online ? "离线" : _robot is { HasHealthSample: false } ? "—" : health.ToString();
         var valueSize = font.GetStringSize(valueText, HorizontalAlignment.Left, -1, 20);
         var valueX = _side == "red" ? w - Slant - 8f - valueSize.X : Slant + 8f;
         var valueColor = UiKit.Text;

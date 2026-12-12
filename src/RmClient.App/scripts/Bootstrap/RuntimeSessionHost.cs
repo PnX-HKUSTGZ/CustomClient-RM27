@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Threading;
+using System.Threading.Tasks;
 using RmClient.Core.Commands;
 using RmClient.Core.Events.Runtime;
 using RmClient.Core.Settings;
@@ -21,35 +22,38 @@ public sealed class RuntimeSessionHost : IDisposable
     private readonly TerminalStore _store;
     private readonly TerminalCommands _commands;
     private readonly GodotMainThreadDispatcher _dispatcher;
-    private readonly Action _onSnapshotLoaded;
     private readonly Action<string> _onSessionIdentityChanged;
     private readonly Action<string> _onFeedback;
 
     private MqttConnectionConfig? _mqttConfig;
     private MultiClientConfig? _multiClientConfig;
     private LocalRelayServer? _relayServer;
-    private CommandArbiter? _commandArbiter;
     private Rm2027MqttTelemetrySource? _activeMqttSource;
+    private CommandArbiter? _primaryArbiter;
+    private uint _primaryInitialRobotId = 3;
+    private string _lastRelayError = string.Empty;
+    private string _lastCoordinationError = string.Empty;
     private long _lastPublishedMacroClock;
     private long _sessionGeneration;
+    private IDisposable? _resetSubscription;
     private bool _disposed;
 
     public RuntimeSessionHost(
         TerminalStore store,
         TerminalCommands commands,
         GodotMainThreadDispatcher dispatcher,
-        Action onSnapshotLoaded,
         Action<string> onSessionIdentityChanged,
         Action<string> onFeedback)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _commands = commands ?? throw new ArgumentNullException(nameof(commands));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
-        _onSnapshotLoaded = onSnapshotLoaded ?? throw new ArgumentNullException(nameof(onSnapshotLoaded));
         _onSessionIdentityChanged = onSessionIdentityChanged ?? throw new ArgumentNullException(nameof(onSessionIdentityChanged));
         _onFeedback = onFeedback ?? throw new ArgumentNullException(nameof(onFeedback));
 
         Telemetry = new DemoTelemetrySource(_store);
+        _resetSubscription = _store.Bus.Subscribe<RmClient.Core.Events.Match.DemoStateResetEvent>(_ =>
+            _lastPublishedMacroClock = 0);
     }
 
     public ITelemetrySource Telemetry { get; private set; }
@@ -67,8 +71,14 @@ public sealed class RuntimeSessionHost : IDisposable
         var prevMulti = _multiClientConfig;
         var coordinationChanged = HasCoordinationChanged(prevMulti, wantedMulti);
         var transportChanged = HasTransportChanged(prevMqtt, wantedMqtt, prevMulti, wantedMulti);
+        var retryCoordination = !coordinationChanged
+            && wantedMulti.TeamSyncMode != TeamSyncMode.Off
+            && CoordinationTransport is null;
+        var retryPrimaryRelay = !transportChanged
+            && wantedMulti.Role == ClientRole.Primary
+            && _relayServer is null;
 
-        if (!coordinationChanged && !transportChanged)
+        if (!coordinationChanged && !retryCoordination && !transportChanged && !retryPrimaryRelay)
         {
             return;
         }
@@ -76,20 +86,37 @@ public sealed class RuntimeSessionHost : IDisposable
         _mqttConfig = wantedMqtt;
         _multiClientConfig = wantedMulti;
 
-        if (coordinationChanged)
+        if (coordinationChanged || retryCoordination)
         {
-            SyncCoordinationTransport(wantedMulti);
+            SyncCoordinationTransport(wantedMulti, isRetry: retryCoordination);
         }
 
         if (!transportChanged)
         {
+            if (retryPrimaryRelay)
+            {
+                RetryPrimaryRelay(wantedMulti);
+            }
             return;
         }
 
         var generation = Interlocked.Increment(ref _sessionGeneration);
-        StopRelayAndMqtt();
-        Telemetry?.Stop();
-        (Telemetry as IDisposable)?.Dispose();
+        _lastPublishedMacroClock = 0;
+        var staysDemo = wantedMulti.Role != ClientRole.Secondary
+            && !wantedMqtt.Enabled
+            && Telemetry is DemoTelemetrySource;
+        var wasNonDemo = !staysDemo || _commands.IsLiveTransport || _store.State.IsLiveMode;
+        if (!staysDemo)
+        {
+            StopRelayAndMqtt(blocking: false);
+            _commands.SetTransport(null);
+            RetireResource(Telemetry, blocking: false);
+            Telemetry = null!;
+        }
+        else
+        {
+            StopRelayAndMqtt(blocking: false);
+        }
 
         var initialSide = TeamSide.Red;
         var initialId = 3;
@@ -109,10 +136,10 @@ public sealed class RuntimeSessionHost : IDisposable
                 SwitchToSecondary(wantedMqtt, wantedMulti, session, initialSide, initialId, generation);
                 break;
             case ClientRole.Primary:
-                SwitchToPrimary(wantedMqtt, wantedMulti, session, initialSide, initialId, staticDemo, generation);
+                SwitchToPrimary(wantedMqtt, wantedMulti, session, initialSide, initialId, staticDemo, wasNonDemo, generation);
                 break;
             default:
-                SwitchToStandalone(wantedMqtt, session, initialSide, initialId, staticDemo);
+                SwitchToStandalone(wantedMqtt, session, initialSide, initialId, staticDemo, forceReloadDemo: wasNonDemo);
                 break;
         }
     }
@@ -124,16 +151,44 @@ public sealed class RuntimeSessionHost : IDisposable
         || a.LanHubPort != b.LanHubPort
         || a.LanHubIsHost != b.LanHubIsHost;
 
-    private static bool HasTransportChanged(
+    internal static bool HasTransportChanged(
         MqttConnectionConfig? prevMqtt,
         MqttConnectionConfig nextMqtt,
         MultiClientConfig? prevMulti,
-        MultiClientConfig nextMulti) =>
-        prevMqtt != nextMqtt
-        || prevMulti is null
-        || prevMulti.Role != nextMulti.Role
-        || !string.Equals(prevMulti.RelayHost, nextMulti.RelayHost, StringComparison.Ordinal)
-        || prevMulti.RelayPort != nextMulti.RelayPort;
+        MultiClientConfig nextMulti)
+    {
+        if (prevMqtt is null || prevMulti is null || prevMulti.Role != nextMulti.Role)
+        {
+            return true;
+        }
+
+        if (nextMulti.Role == ClientRole.Secondary)
+        {
+            if (!string.Equals(prevMulti.RelayHost, nextMulti.RelayHost, StringComparison.Ordinal)
+                || prevMulti.RelayPort != nextMulti.RelayPort
+                || RadarWireFormatExtensions.Parse(prevMqtt.RadarWireFormat) != RadarWireFormatExtensions.Parse(nextMqtt.RadarWireFormat))
+            {
+                return true;
+            }
+        }
+        else if (nextMulti.Role == ClientRole.Primary && prevMulti.RelayPort != nextMulti.RelayPort)
+        {
+            return true;
+        }
+
+        if (nextMulti.Role != ClientRole.Standalone
+            && !string.Equals(prevMqtt.ClientId, nextMqtt.ClientId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (prevMqtt.Enabled != nextMqtt.Enabled)
+        {
+            return true;
+        }
+
+        return nextMqtt.Enabled && prevMqtt != nextMqtt;
+    }
 
     private void PostIfGenerationActive(long generation, Action action)
     {
@@ -182,10 +237,11 @@ public sealed class RuntimeSessionHost : IDisposable
             return;
         }
         _disposed = true;
-        StopCoordinationTransport();
-        StopRelayAndMqtt();
-        Telemetry?.Stop();
-        (Telemetry as IDisposable)?.Dispose();
+        _resetSubscription?.Dispose();
+        _resetSubscription = null;
+        StopCoordinationTransport(blocking: true);
+        StopRelayAndMqtt(blocking: true);
+        RetireResource(Telemetry, blocking: true);
     }
 
     private void SwitchToSecondary(
@@ -197,7 +253,6 @@ public sealed class RuntimeSessionHost : IDisposable
         long generation)
     {
         _store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
-        _onSnapshotLoaded();
 
         var radarFormat = RadarWireFormatExtensions.Parse(wantedMqtt.RadarWireFormat);
         var replica = new ReplicaTelemetrySource(
@@ -230,12 +285,19 @@ public sealed class RuntimeSessionHost : IDisposable
         TeamSide initialSide,
         int initialId,
         bool staticDemo,
+        bool wasNonDemo,
         long generation)
     {
+        var initialProtoId = (uint)Rm2027Ids.ToProtocolRobotId(initialSide, initialId);
+        if (initialProtoId == 0)
+        {
+            initialProtoId = 3;
+        }
+        _primaryInitialRobotId = initialProtoId;
+
         if (wantedMqtt.Enabled)
         {
             _store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
-            _onSnapshotLoaded();
 
             var mqttSource = new Rm2027MqttTelemetrySource(
                 _store,
@@ -243,48 +305,151 @@ public sealed class RuntimeSessionHost : IDisposable
                 MqttTransportOptions.FromSettings(wantedMqtt));
             var arbiter = new CommandArbiter(mqttSource, session.InstanceId);
             var arbitratedTransport = new ArbitratedCommandTransport(arbiter, session.InstanceId);
-            var relayServer = new LocalRelayServer(
-                arbiter,
-                wantedMulti.RelayPort,
-                IPAddress.Loopback,
-                (replicas, ownerId) => PostIfGenerationActive(generation, () =>
-                {
-                    _store.Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, replicas, ownerId));
-                    _store.Bus.Publish(new MultiClientControlLeaseChangedEvent(
-                        Rm2027Topics.CustomControl,
-                        ownerId,
-                        string.Equals(ownerId, session.InstanceId, StringComparison.Ordinal)));
-                }));
-
-            mqttSource.RawFrameObserved += relayServer.BroadcastDownlink;
+            _primaryArbiter = arbiter;
             _activeMqttSource = mqttSource;
-            _commandArbiter = arbiter;
-            _relayServer = relayServer;
 
-            TryStartRelayServer(relayServer, wantedMulti.RelayPort);
+            var relayStarted = TryStartPrimaryRelayServer(
+                arbiter,
+                session.InstanceId,
+                wantedMulti.RelayPort,
+                initialProtoId,
+                generation,
+                mqttSource,
+                isRetry: false,
+                out var endpoint,
+                out var relayError);
 
             Telemetry = mqttSource;
             _commands.SetTransport(arbitratedTransport);
-            _store.Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, 0, arbiter.CustomControlOwnerId));
+            _store.Bus.Publish(new MultiClientTopologyChangedEvent(
+                ClientRole.Primary,
+                0,
+                arbiter.CustomControlOwnerId,
+                relayStarted ? RelayRuntimeState.Listening : RelayRuntimeState.Failed,
+                endpoint,
+                relayError));
             _store.Bus.Publish(new MultiClientControlLeaseChangedEvent(Rm2027Topics.CustomControl, arbiter.CustomControlOwnerId, true));
             mqttSource.Start();
             return;
         }
 
         var offlineArbiter = new CommandArbiter(new OfflineRelayCommandTransport(), session.InstanceId);
-        var offlineRelay = new LocalRelayServer(
+        _primaryArbiter = offlineArbiter;
+        var offlineStarted = TryStartPrimaryRelayServer(
             offlineArbiter,
+            session.InstanceId,
             wantedMulti.RelayPort,
+            initialProtoId,
+            generation,
+            mqttSource: null,
+            isRetry: false,
+            out var offlineEndpoint,
+            out var offlineError);
+
+        EnsureDemoTelemetry(staticDemo, forceReloadSnapshot: wasNonDemo);
+        if (offlineStarted)
+        {
+            _store.AppendSystemEvent($"主控主机已在 {offlineEndpoint} 监听，请启用 MQTT 实时通信以转发实况遥测。");
+            _store.Bus.Publish(new MultiClientControlLeaseChangedEvent(Rm2027Topics.CustomControl, offlineArbiter.CustomControlOwnerId, true));
+        }
+        _store.Bus.Publish(new MultiClientTopologyChangedEvent(
+            ClientRole.Primary,
+            0,
+            offlineArbiter.CustomControlOwnerId,
+            offlineStarted ? RelayRuntimeState.Listening : RelayRuntimeState.Failed,
+            offlineEndpoint,
+            offlineError));
+    }
+
+    private void RetryPrimaryRelay(MultiClientConfig wantedMulti)
+    {
+        if (_primaryArbiter is null || SessionIdentity is null)
+        {
+            return;
+        }
+        var generation = Volatile.Read(ref _sessionGeneration);
+        var started = TryStartPrimaryRelayServer(
+            _primaryArbiter,
+            SessionIdentity.InstanceId,
+            wantedMulti.RelayPort,
+            _primaryInitialRobotId,
+            generation,
+            _activeMqttSource,
+            isRetry: true,
+            out var endpoint,
+            out var error);
+
+        if (started && _activeMqttSource is null)
+        {
+            _store.AppendSystemEvent($"主控主机已在 {endpoint} 监听，请启用 MQTT 实时通信以转发实况遥测。");
+            _store.Bus.Publish(new MultiClientControlLeaseChangedEvent(
+                Rm2027Topics.CustomControl,
+                _primaryArbiter.CustomControlOwnerId,
+                true));
+        }
+
+        _store.Bus.Publish(new MultiClientTopologyChangedEvent(
+            ClientRole.Primary,
+            0,
+            _primaryArbiter.CustomControlOwnerId,
+            started ? RelayRuntimeState.Listening : RelayRuntimeState.Failed,
+            endpoint,
+            error));
+    }
+
+    private bool TryStartPrimaryRelayServer(
+        CommandArbiter arbiter,
+        string localInstanceId,
+        int port,
+        uint initialProtoId,
+        long generation,
+        Rm2027MqttTelemetrySource? mqttSource,
+        bool isRetry,
+        out string endpoint,
+        out string error)
+    {
+        LocalRelayServer? relayServer = null;
+        relayServer = new LocalRelayServer(
+            arbiter,
+            port,
             IPAddress.Loopback,
             (replicas, ownerId) => PostIfGenerationActive(generation, () =>
-                _store.Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, replicas, ownerId))));
-        _commandArbiter = offlineArbiter;
-        _relayServer = offlineRelay;
-        TryStartRelayServer(offlineRelay, wantedMulti.RelayPort);
+            {
+                var boundPort = relayServer?.BoundPort ?? port;
+                _store.Bus.Publish(new MultiClientTopologyChangedEvent(
+                    ClientRole.Primary,
+                    replicas,
+                    ownerId,
+                    RelayRuntimeState.Listening,
+                    $"127.0.0.1:{boundPort}"));
+                if (mqttSource is not null)
+                {
+                    _store.Bus.Publish(new MultiClientControlLeaseChangedEvent(
+                        Rm2027Topics.CustomControl,
+                        ownerId,
+                        string.Equals(ownerId, localInstanceId, StringComparison.Ordinal)));
+                }
+            }),
+            initialActiveRobot: initialProtoId);
 
-        EnsureDemoTelemetry(staticDemo, forceReloadSnapshot: false);
-        _store.AppendSystemEvent($"主控主机已在 127.0.0.1:{wantedMulti.RelayPort} 监听，请启用 MQTT 实时通信以转发实况遥测。");
-        _store.Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Primary, 0, offlineArbiter.CustomControlOwnerId));
+        if (mqttSource is not null)
+        {
+            mqttSource.RawFrameObserved += relayServer.BroadcastDownlink;
+        }
+        _relayServer = relayServer;
+
+        var started = TryStartRelayServer(relayServer, port, isRetry, out error);
+        endpoint = $"127.0.0.1:{(started ? relayServer.BoundPort : port)}";
+        if (!started)
+        {
+            if (mqttSource is not null)
+            {
+                mqttSource.RawFrameObserved -= relayServer.BroadcastDownlink;
+            }
+            relayServer.Dispose();
+            _relayServer = null;
+        }
+        return started;
     }
 
     private void SwitchToStandalone(
@@ -292,14 +457,14 @@ public sealed class RuntimeSessionHost : IDisposable
         ClientSessionIdentity session,
         TeamSide initialSide,
         int initialId,
-        bool staticDemo)
+        bool staticDemo,
+        bool forceReloadDemo)
     {
         _store.Bus.Publish(new MultiClientTopologyChangedEvent(ClientRole.Standalone, 0, session.InstanceId));
 
         if (wantedMqtt.Enabled)
         {
             _store.LoadSnapshot(LiveScenario.CreateInitialState(initialSide, initialId));
-            _onSnapshotLoaded();
 
             var mqttSource = new Rm2027MqttTelemetrySource(
                 _store,
@@ -311,16 +476,16 @@ public sealed class RuntimeSessionHost : IDisposable
             return;
         }
 
-        EnsureDemoTelemetry(staticDemo, forceReloadSnapshot: _commands.IsLiveTransport);
+        EnsureDemoTelemetry(staticDemo, forceReloadSnapshot: forceReloadDemo);
     }
 
     private void EnsureDemoTelemetry(bool staticDemo, bool forceReloadSnapshot)
     {
+        _commands.SetTransport(null);
         if (forceReloadSnapshot || Telemetry is not DemoTelemetrySource)
         {
-            _commands.SetTransport(null);
+            RetireResource(Telemetry, blocking: false);
             _store.LoadSnapshot(DemoScenario.CreateInitialState());
-            _onSnapshotLoaded();
             Telemetry = new DemoTelemetrySource(_store);
         }
         if (!staticDemo && !Telemetry.IsRunning)
@@ -329,26 +494,27 @@ public sealed class RuntimeSessionHost : IDisposable
         }
     }
 
-    private void StopRelayAndMqtt()
+    private void StopRelayAndMqtt(bool blocking)
     {
         if (_activeMqttSource is not null && _relayServer is not null)
         {
             _activeMqttSource.RawFrameObserved -= _relayServer.BroadcastDownlink;
         }
         _activeMqttSource = null;
+        _primaryArbiter = null;
+        _lastRelayError = string.Empty;
 
         if (_relayServer is not null)
         {
-            _relayServer.Stop();
-            _relayServer.Dispose();
+            var server = _relayServer;
             _relayServer = null;
+            RetireResource(server, blocking);
         }
-        _commandArbiter = null;
     }
 
-    private void SyncCoordinationTransport(MultiClientConfig cfg)
+    private void SyncCoordinationTransport(MultiClientConfig cfg, bool isRetry = false)
     {
-        StopCoordinationTransport();
+        StopCoordinationTransport(blocking: false);
         CoordinationTransport = cfg.TeamSyncMode switch
         {
             TeamSyncMode.MapClickMacro => new MapClickCoordinationTransport(_store),
@@ -365,36 +531,100 @@ public sealed class RuntimeSessionHost : IDisposable
             try
             {
                 CoordinationTransport.Start();
+                _lastCoordinationError = string.Empty;
             }
             catch (Exception ex)
             {
-                _store.AppendSystemEvent($"跨车协同传输启动失败：{ex.Message}");
-                _onFeedback($"跨车协同启动失败：{ex.Message}");
+                StopCoordinationTransport(blocking: false);
+                if (!isRetry || !string.Equals(ex.Message, _lastCoordinationError, StringComparison.Ordinal))
+                {
+                    _lastCoordinationError = ex.Message;
+                    _store.AppendSystemEvent($"跨车协同传输启动失败：{ex.Message}");
+                    _onFeedback($"跨车协同启动失败：{ex.Message}");
+                }
             }
+        }
+        else
+        {
+            _lastCoordinationError = string.Empty;
         }
     }
 
-    private void StopCoordinationTransport()
+    private void StopCoordinationTransport(bool blocking)
     {
         if (CoordinationTransport is null)
         {
             return;
         }
-        CoordinationTransport.Stop();
-        CoordinationTransport.Dispose();
+        var transport = CoordinationTransport;
         CoordinationTransport = null;
+        RetireResource(transport, blocking);
     }
 
-    private void TryStartRelayServer(LocalRelayServer server, int port)
+    private static void RetireResource(object? resource, bool blocking)
+    {
+        if (resource is null)
+        {
+            return;
+        }
+        if (!blocking && resource is IAsyncDisposable asyncDisposable)
+        {
+            var task = asyncDisposable.DisposeAsync();
+            if (!task.IsCompletedSuccessfully)
+            {
+                _ = ObserveAsyncDisposeAsync(task);
+            }
+            return;
+        }
+        if (resource is ITelemetrySource telemetry)
+        {
+            telemetry.Stop();
+        }
+        else if (resource is ICoordinationTransport coordination)
+        {
+            coordination.Stop();
+        }
+        else if (resource is LocalRelayServer relay)
+        {
+            relay.Stop();
+        }
+        (resource as IDisposable)?.Dispose();
+    }
+
+    private static async Task ObserveAsyncDisposeAsync(ValueTask disposeTask)
+    {
+        try
+        {
+            await disposeTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning($"[RuntimeSessionHost] Async resource disposal failed: {ex.Message}");
+        }
+    }
+
+    private bool TryStartRelayServer(LocalRelayServer server, int port, bool isRetry, out string error)
     {
         try
         {
             server.Start();
+            _lastRelayError = string.Empty;
+            error = string.Empty;
+            return true;
         }
         catch (Exception ex)
         {
-            _store.AppendSystemEvent($"多端中继服务监听 127.0.0.1:{port} 失败：{ex.Message}");
-            _onFeedback($"多端中继端口 {port} 启动失败：{ex.Message}");
+            error = ex.Message;
+            if (!isRetry || !string.Equals(error, _lastRelayError, StringComparison.Ordinal))
+            {
+                _lastRelayError = error;
+                _store.AppendSystemEvent($"多端中继服务监听 127.0.0.1:{port} 失败：{ex.Message}");
+                _onFeedback($"多端中继端口 {port} 启动失败：{ex.Message}");
+            }
+            return false;
         }
     }
 

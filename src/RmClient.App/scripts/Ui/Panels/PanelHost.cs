@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using RmClient.App.Theme;
 using RmClient.App.Ui.Hud;
 using RmClient.Core.Commands;
 using RmClient.Core.Settings;
@@ -26,12 +27,11 @@ public partial class PanelHost : Control
     public const string Help = "help";
     public const string Exchange = "exchange";
     public const string Rune = "rune";
-    public const string Deployment = "deployment";
     public const string Settlement = "settlement";
 
     public static readonly string[] PanelIds =
     {
-        Scoreboard, Modules, Settings, Supply17, Supply42, Map, Help, Exchange, Rune, Deployment, Settlement,
+        Scoreboard, Modules, Settings, Supply17, Supply42, Map, Help, Exchange, Rune, Settlement,
     };
 
     private static readonly Dictionary<string, string> PanelPaths = new(StringComparer.Ordinal)
@@ -45,7 +45,6 @@ public partial class PanelHost : Control
         [Help] = "Help",
         [Exchange] = "Exchange",
         [Rune] = "Rune",
-        [Deployment] = "Deployment",
         [Settlement] = "Settlement",
     };
 
@@ -91,9 +90,17 @@ public partial class PanelHost : Control
         {
             BindChildren();
         }
+        if (_layoutController is not null && _settings is not null)
+        {
+            BindLayout(_layoutController);
+        }
         if (!string.IsNullOrEmpty(_current))
         {
             ShowPanel(_current);
+        }
+        if (DisplayServer.GetName() != "headless")
+        {
+            Callable.From(PrewarmPanelGlyphs).CallDeferred();
         }
     }
 
@@ -124,6 +131,11 @@ public partial class PanelHost : Control
     public void BindLayout(HudLayoutController controller)
     {
         _layoutController = controller;
+        _settingsPanel?.SetLayoutController(controller);
+        if (!IsNodeReady())
+        {
+            return;
+        }
         foreach (var (id, panel) in _panels)
         {
             _layoutController.RegisterZone(HudElementIds.PanelIdToLayoutId(id), new Control?[] { panel }, forceIncludeInBounds: true);
@@ -254,8 +266,134 @@ public partial class PanelHost : Control
         return false;
     }
 
+    public bool TryAcceptActiveConfirmation()
+    {
+        if (!string.IsNullOrEmpty(_current)
+            && _panels.TryGetValue(_current, out var activePanel)
+            && activePanel.IsConfirmationOpen)
+        {
+            return activePanel.AcceptConfirmation();
+        }
+        return false;
+    }
+
+    public bool HasActiveConfirmation =>
+        !string.IsNullOrEmpty(_current)
+        && _panels.TryGetValue(_current, out var activePanel)
+        && activePanel.IsConfirmationOpen;
+
+    public bool TryHandleActiveKeyCapture(InputEventKey keyEvent) =>
+        _current == Settings
+        && _settingsPanel is not null
+        && _settingsPanel.IsCapturingHotkey
+        && _settingsPanel.TryHandleKeyCapture(keyEvent);
+
     public TerminalPanel? GetPanel(string id)
     {
         return _panels.TryGetValue(id, out var panel) ? panel : null;
+    }
+
+    private void PrewarmPanelGlyphs()
+    {
+        if (!IsInstanceValid(this) || !IsInsideTree())
+        {
+            return;
+        }
+        try
+        {
+            var ts = TextServerManager.GetPrimaryInterface();
+            var font = UiKit.Font();
+            var rids = font.GetRids();
+            if (ts is null || rids.Count == 0)
+            {
+                return;
+            }
+
+            var bucket = new Dictionary<int, HashSet<char>>();
+            foreach (var panel in _panels.Values)
+            {
+                if (IsInstanceValid(panel))
+                {
+                    CollectControlGlyphs(panel, bucket);
+                }
+            }
+
+            foreach (var (fontSize, chars) in bucket)
+            {
+                var sizeVec = new Vector2I(fontSize, 0);
+                foreach (var ch in chars)
+                {
+                    if (char.IsControl(ch))
+                    {
+                        continue;
+                    }
+                    foreach (var rid in rids)
+                    {
+                        var glyph = ts.FontGetGlyphIndex(rid, fontSize, ch, 0);
+                        if (glyph > 0)
+                        {
+                            ts.FontGetGlyphTextureIdx(rid, sizeVec, glyph);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Best-effort warmup; ignore platform-specific TextServer quirks.
+        }
+    }
+
+    private static void CollectControlGlyphs(Node root, Dictionary<int, HashSet<char>> bucket)
+    {
+        switch (root)
+        {
+            case Label label:
+                AddChars(bucket, label.GetThemeFontSize("font_size"), label.Text);
+                break;
+            case OptionButton option:
+            {
+                var size = option.GetThemeFontSize("font_size");
+                AddChars(bucket, size, option.Text);
+                for (var i = 0; i < option.ItemCount; i++)
+                {
+                    AddChars(bucket, size, option.GetItemText(i));
+                }
+                break;
+            }
+            case BaseButton button:
+                AddChars(bucket, button.GetThemeFontSize("font_size"), button is Button b ? b.Text : string.Empty);
+                break;
+            case LineEdit lineEdit:
+            {
+                var size = lineEdit.GetThemeFontSize("font_size");
+                AddChars(bucket, size, lineEdit.Text);
+                AddChars(bucket, size, lineEdit.PlaceholderText);
+                break;
+            }
+        }
+
+        foreach (var child in root.GetChildren())
+        {
+            CollectControlGlyphs(child, bucket);
+        }
+    }
+
+    private static void AddChars(Dictionary<int, HashSet<char>> bucket, int fontSize, string? text)
+    {
+        if (string.IsNullOrEmpty(text) || fontSize <= 0)
+        {
+            return;
+        }
+        if (!bucket.TryGetValue(fontSize, out var set))
+        {
+            set = new HashSet<char>();
+            bucket[fontSize] = set;
+        }
+        foreach (var ch in text)
+        {
+            set.Add(ch);
+        }
     }
 }

@@ -73,8 +73,8 @@ text_overrun_behavior = 3
 [node name="Exchange" type="Panel" parent="Body"]
 layout_mode = 0
 offset_left = 24.0
-offset_top = 84.0
+offset_top = 102.0
 offset_right = 896.0
-offset_bottom = 424.0
+offset_bottom = 442.0
 mouse_filter = 1
 theme_override_styles/panel = SubResource("Section")

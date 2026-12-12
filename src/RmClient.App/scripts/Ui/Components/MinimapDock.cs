@@ -1,6 +1,5 @@
 using System;
 using Godot;
-using RmClient.App.Theme;
 using RmClient.App.Ui.Hud;
 using RmClient.Core.Settings;
 
@@ -47,6 +46,18 @@ public partial class MinimapDock : Control
         _dragHandle.GuiInput += OnHeaderGuiInput;
         _collapseButton.Pressed += ToggleCollapsed;
         UpdateVisualState();
+    }
+
+    public override void _ExitTree()
+    {
+        if (IsInstanceValid(_dragHandle))
+        {
+            _dragHandle.GuiInput -= OnHeaderGuiInput;
+        }
+        if (IsInstanceValid(_collapseButton))
+        {
+            _collapseButton.Pressed -= ToggleCollapsed;
+        }
     }
 
     public void BindSettings(UserSettingsService settings, HudLayoutController? layoutController = null)
@@ -122,6 +133,7 @@ public partial class MinimapDock : Control
             else if (_dragging)
             {
                 _dragging = false;
+                _settings?.NotifyChanged();
                 _settings?.Save();
                 AcceptEvent();
             }
@@ -137,14 +149,15 @@ public partial class MinimapDock : Control
                 var clamped = _layoutController.ClampOffsetToViewport(HudElementIds.Minimap, targetX, targetY, layout.Scale);
                 layout.OffsetX = clamped.X;
                 layout.OffsetY = clamped.Y;
+                _layoutController.ApplyZone(HudElementIds.Minimap, _settings.Current);
             }
             else
             {
                 layout.OffsetX = targetX;
                 layout.OffsetY = targetY;
                 layout.Clamp();
+                _settings.NotifyChanged();
             }
-            _settings.NotifyChanged();
             AcceptEvent();
         }
     }

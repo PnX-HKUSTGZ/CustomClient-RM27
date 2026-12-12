@@ -13,6 +13,37 @@ public partial class OperatorCrosshair : Control
     private bool _hasValue;
     private float _displayHeat;
     private float _heatRatio;
+    private bool _showHeatRing = true;
+    private string _runeHintText = string.Empty;
+
+    [Export]
+    public bool ShowHeatRing
+    {
+        get => _showHeatRing;
+        set
+        {
+            if (_showHeatRing == value)
+            {
+                return;
+            }
+            _showHeatRing = value;
+            QueueRedraw();
+        }
+    }
+
+    public string RuneHintText
+    {
+        get => _runeHintText;
+        set
+        {
+            if (_runeHintText == value)
+            {
+                return;
+            }
+            _runeHintText = value ?? string.Empty;
+            QueueRedraw();
+        }
+    }
 
     public float DisplayHeat
     {
@@ -60,6 +91,12 @@ public partial class OperatorCrosshair : Control
         VisibilityChanged += OnVisibilityChanged;
     }
 
+    public override void _ExitTree()
+    {
+        Resized -= QueueRedraw;
+        VisibilityChanged -= OnVisibilityChanged;
+    }
+
     public void SnapToValue()
     {
         UiMotion.Cancel(this, "value");
@@ -92,16 +129,41 @@ public partial class OperatorCrosshair : Control
         }
 
         DrawRect(new Rect2(center - new Vector2(2.5f, 2.5f), new Vector2(5f, 5f)), UiKit.Accent);
-        DrawArc(center, 28f, -MathF.PI / 2f, -MathF.PI / 2f + Mathf.Tau, 64, new Color(1f, 1f, 1f, 0.08f), 3f, true);
 
-        if (_displayHeat > 0f)
+        if (_showHeatRing)
         {
-            var color = _heatRatio < 0.5f ? UiKit.Cyan : UiKit.Gold;
-            if (_heatRatio > 0.75f)
+            const float ringRadius = 78f;
+            const float trackWidth = 14f;
+            const float fillWidth = 12f;
+            const float innerRimRadius = 71f;
+            const float outerRimRadius = 85f;
+            const int segments = 96;
+            const float startAngle = -MathF.PI / 2f;
+
+            DrawArc(center, ringRadius, 0f, Mathf.Tau, segments, new Color(0.14f, 0.17f, 0.22f, 0.34f), trackWidth, true);
+
+            var outerRimColor = _heatRatio >= 0.95f
+                ? new Color(UiKit.Red, 0.85f)
+                : new Color(0.86f, 0.90f, 0.95f, 0.24f);
+            DrawArc(center, outerRimRadius, 0f, Mathf.Tau, segments, outerRimColor, 1.2f, true);
+            DrawArc(center, innerRimRadius, 0f, Mathf.Tau, segments, new Color(0.86f, 0.90f, 0.95f, 0.20f), 1.2f, true);
+            DrawLine(center + new Vector2(0f, -outerRimRadius), center + new Vector2(0f, -innerRimRadius), new Color(0.93f, 0.95f, 0.97f, 0.45f), 1.5f);
+
+            if (_displayHeat > 0.001f)
             {
-                color = UiKit.Red;
+                var color = _displayHeat >= 0.75f
+                    ? UiKit.Red
+                    : (_displayHeat >= 0.5f ? UiKit.Gold : UiKit.Cyan);
+                var alpha = _displayHeat >= 0.75f ? 0.94f : (_displayHeat >= 0.5f ? 0.86f : 0.78f);
+                DrawArc(center, ringRadius, startAngle, startAngle + Mathf.Tau * _displayHeat, segments, new Color(color, alpha), fillWidth, true);
             }
-            DrawArc(center, 28f, -MathF.PI / 2f, -MathF.PI / 2f + Mathf.Tau * _displayHeat, 64, new Color(color, 0.85f), 3f, true);
+        }
+
+        if (!string.IsNullOrEmpty(_runeHintText))
+        {
+            var font = UiKit.Font();
+            var textSize = font.GetStringSize(_runeHintText, HorizontalAlignment.Left, -1, 14);
+            DrawString(font, new Vector2(center.X - textSize.X * 0.5f, center.Y + 110f), _runeHintText, HorizontalAlignment.Left, -1, 14, UiKit.Cyan);
         }
     }
 }

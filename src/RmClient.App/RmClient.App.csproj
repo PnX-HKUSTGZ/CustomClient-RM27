@@ -10,4 +10,10 @@
     <ProjectReference Include="..\RmClient.Core\RmClient.Core.csproj" />
     <ProjectReference Include="..\RmClient.Transport\RmClient.Transport.csproj" />
   </ItemGroup>
+
+  <ItemGroup Condition="('$(Configuration)' == 'Release' Or '$(Configuration)' == 'ExportRelease') And !$([System.String]::Copy(';$(DefineConstants);').Contains(';RM_VERIFY;'))">
+    <Compile Remove="scripts\Bootstrap\AppLiveVerify.cs" />
+    <Compile Remove="scripts\Bootstrap\AppRelayVerify.cs" />
+  </ItemGroup>
+  <Import Project="../../tools/native/GodotExtensionDiscovery.targets" />
 </Project>

@@ -67,7 +67,7 @@ public partial class ArenaMap : Control
             for (var i = Items.Count - 1; i >= 0; i--)
             {
                 var marker = Items[i];
-                if (now - marker.AddedAt > EchoWindowMs) break;
+                if (now >= marker.AddedAt && now - marker.AddedAt > EchoWindowMs) break;
                 if (marker.Source == opposite && marker.Kind == code && marker.Position.DistanceSquaredTo(point) < 0.005f * 0.005f)
                     match = i;
             }
@@ -153,19 +153,23 @@ public partial class ArenaMap : Control
         MapTexture ??= ResourceLoader.Load<Texture2D>("res://assets/reference/arena_map.png");
         MouseDefaultCursorShape = _interactive ? CursorShape.Cross : CursorShape.Arrow;
         MouseFilter = _interactive ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
-        Resized += () =>
-        {
-            if (IsVisibleInTree())
-            {
-                QueueRedraw();
-            }
-        };
+        Resized += OnMapResized;
         VisibilityChanged += OnVisibilityChanged;
     }
 
     public override void _ExitTree()
     {
+        Resized -= OnMapResized;
+        VisibilityChanged -= OnVisibilityChanged;
         ClearSubscriptions();
+    }
+
+    private void OnMapResized()
+    {
+        if (IsVisibleInTree())
+        {
+            QueueRedraw();
+        }
     }
 
     public void Bind(TerminalStore store)
@@ -178,12 +182,27 @@ public partial class ArenaMap : Control
         _subscriptions.Add(bus.Subscribe<RobotPositionUpdatedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RobotYawUpdatedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RadarPositionsUpdatedEvent>(OnRadarPositionsUpdated));
+        _subscriptions.Add(bus.Subscribe<RobotPathPlanReceivedEvent>(_ =>
+        {
+            if (IsVisibleInTree())
+            {
+                QueueRedraw();
+            }
+        }));
+        _subscriptions.Add(bus.Subscribe<RuneStatusUpdatedEvent>(_ =>
+        {
+            if (IsVisibleInTree())
+            {
+                QueueRedraw();
+            }
+        }));
         _markers = StoreMarkers.GetValue(store, static _ => new MarkerHistory());
         _markers.Attach(store, OnMarkersChanged);
         OnMarkersChanged();
         _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
         {
             _radarHighlighted.Clear();
+            _markers.Clear();
             RefreshGeometryIfChanged();
         }));
         _radarHighlighted.Clear();
@@ -207,7 +226,10 @@ public partial class ArenaMap : Control
     private void OnMarkersChanged()
     {
         MarkersChanged?.Invoke();
-        QueueRedraw();
+        if (IsVisibleInTree())
+        {
+            QueueRedraw();
+        }
     }
 
     private void ClearSubscriptions()
@@ -240,20 +262,26 @@ public partial class ArenaMap : Control
             for (var i = 0; i < robots.Count; i++)
             {
                 var robot = robots[i];
-                if (robot.Health > 0)
+                var dead = robot.Health <= 0;
+                if (dead && robot.MapPosition == NormalizedPoint.Zero)
+                {
+                    continue;
+                }
+                if (!dead)
                 {
                     aliveCount++;
-                    var qx = (int)MathF.Round(robot.MapPosition.X * 10000f);
-                    var qy = (int)MathF.Round(robot.MapPosition.Y * 10000f);
-                    var yawDeg = (int)MathF.Round(robot.YawDegrees);
-                    var highlighted = _radarHighlighted.Contains((side, robot.Id)) ? 1U : 0U;
-                    hash = MixHash(hash, (uint)side);
-                    hash = MixHash(hash, (uint)robot.Id);
-                    hash = MixHash(hash, unchecked((uint)qx));
-                    hash = MixHash(hash, unchecked((uint)qy));
-                    hash = MixHash(hash, unchecked((uint)yawDeg));
-                    hash = MixHash(hash, highlighted);
                 }
+                var qx = (int)MathF.Round(robot.MapPosition.X * 10000f);
+                var qy = (int)MathF.Round(robot.MapPosition.Y * 10000f);
+                var yawDeg = (int)MathF.Round(robot.YawDegrees);
+                var highlighted = !dead && _radarHighlighted.Contains((side, robot.Id)) ? 1U : 0U;
+                hash = MixHash(hash, (uint)side);
+                hash = MixHash(hash, (uint)robot.Id);
+                hash = MixHash(hash, dead ? 0U : 1U);
+                hash = MixHash(hash, unchecked((uint)qx));
+                hash = MixHash(hash, unchecked((uint)qy));
+                hash = MixHash(hash, unchecked((uint)yawDeg));
+                hash = MixHash(hash, highlighted);
             }
         }
 
@@ -292,6 +320,10 @@ public partial class ArenaMap : Control
 
     public override void _Draw()
     {
+        if (Size.X <= 0f || Size.Y <= 0f)
+        {
+            return;
+        }
         var bounds = new Rect2(Vector2.Zero, Size);
         DrawRect(bounds, new Color(0.031f, 0.047f, 0.071f, 0.78f));
         if (MapTexture is not null)
@@ -319,31 +351,36 @@ public partial class ArenaMap : Control
                 for (var i = 0; i < robots.Count; i++)
                 {
                     var robot = robots[i];
-                    if (robot.Health <= 0)
+                    var dead = robot.Health <= 0;
+                    if ((dead && robot.MapPosition == NormalizedPoint.Zero) || !robot.MapPosition.IsFinite)
                     {
                         continue;
                     }
+                    var alpha = dead ? 0.35f : 0.92f;
                     var point = new Vector2(robot.MapPosition.X * Size.X, robot.MapPosition.Y * Size.Y);
-                    DrawCircle(point, radius + 2f, new Color(0.02f, 0.03f, 0.05f, 0.75f));
-                    DrawCircle(point, radius, new Color(color, 0.9f));
+                    DrawCircle(point, radius + 2f, new Color(0.02f, 0.03f, 0.05f, dead ? 0.35f : 0.75f));
+                    DrawCircle(point, radius, new Color(color, alpha));
                     var isActive = side == state.ActiveTeam && robot.Id == state.ActiveRobotId;
-                    if (isActive && float.IsFinite(robot.YawDegrees))
+                    if (!dead && isActive && float.IsFinite(robot.YawDegrees))
                     {
                         var rad = Mathf.DegToRad(robot.YawDegrees);
                         var heading = new Vector2(MathF.Cos(rad), -MathF.Sin(rad)) * (radius + 9f);
                         DrawLine(point, point + heading, UiKit.Cyan, 2.2f, true);
                     }
-                    if (_radarHighlighted.Contains((side, robot.Id)))
+                    if (!dead && _radarHighlighted.Contains((side, robot.Id)))
                     {
                         DrawArc(point, radius + 8f, 0f, Mathf.Tau, 24, UiKit.Accent, 2f, true);
                     }
-                    DrawString(font, point + labelOffset, GetRobotIdLabel(robot.Id), HorizontalAlignment.Left, -1, fontSize, Colors.White);
-                    if (isActive)
+                    DrawString(font, point + labelOffset, GetRobotIdLabel(robot.Id), HorizontalAlignment.Left, -1, fontSize, new Color(Colors.White, dead ? 0.5f : 1f));
+                    if (!dead && isActive)
                     {
                         DrawArc(point, radius + 5f, 0f, Mathf.Tau, 32, UiKit.Gold, 2f, true);
                     }
                 }
             }
+
+            DrawSentryPathPlan(state.SentryPathPlan);
+            DrawRuneIndicator(state.Rune);
         }
 
         var markerRadius = Size.X > 600f ? 19f : 11f;
@@ -352,6 +389,52 @@ public partial class ArenaMap : Control
             var point = marker.Position * Size;
             MapMarkerIcon.DrawIcon(this, marker.Kind, point, markerRadius);
         }
+    }
+
+    private void DrawSentryPathPlan(RobotPathPlanState plan)
+    {
+        if (plan.OffsetX.Length == 0 || plan.OffsetX.Length != plan.OffsetY.Length)
+        {
+            return;
+        }
+        var points = new Vector2[plan.OffsetX.Length + 1];
+        float curX = plan.StartX * 0.1f;
+        float curY = plan.StartY * 0.1f;
+        points[0] = ToMapPixel(curX, curY);
+        for (var i = 0; i < plan.OffsetX.Length; i++)
+        {
+            curX += plan.OffsetX[i] * 0.1f;
+            curY += plan.OffsetY[i] * 0.1f;
+            points[i + 1] = ToMapPixel(curX, curY);
+        }
+        for (var i = 0; i < points.Length - 1; i++)
+        {
+            DrawLine(points[i], points[i + 1], new Color(UiKit.Cyan, 0.72f), 2f, true);
+        }
+    }
+
+    private Vector2 ToMapPixel(float worldX, float worldY)
+    {
+        var nx = Math.Clamp(worldX / 28f, 0f, 1f);
+        var ny = Math.Clamp(1f - worldY / 15f, 0f, 1f);
+        return new Vector2(nx * Size.X, ny * Size.Y);
+    }
+
+    private void DrawRuneIndicator(RuneState rune)
+    {
+        if (rune.RuneStatus <= 0)
+        {
+            return;
+        }
+        var center = new Vector2(Size.X * 0.5f, Size.Y * 0.5f);
+        var r = Size.X > 600f ? 14f : 8f;
+        var color = rune.RuneStatus switch
+        {
+            3 => UiKit.Green,
+            2 => UiKit.Gold,
+            _ => UiKit.Cyan,
+        };
+        DrawArc(center, r, 0f, Mathf.Tau, 24, new Color(color, 0.85f), 2f, true);
     }
 
     public int MarkerCount => _markers.Items.Count;

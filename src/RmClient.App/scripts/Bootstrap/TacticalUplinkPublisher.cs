@@ -48,6 +48,10 @@ public sealed class TacticalUplinkPublisher : IDisposable
         {
             _latestAimFrame = null;
             _latestAimReceivedUnix = 0.0;
+            _pendingTactical = null;
+            _lastSentTactical = null;
+            _tacticalSyncTimer = 0.0;
+            _uplinkTimer = 0.0;
         }));
     }
 
@@ -175,12 +179,12 @@ public sealed class TacticalUplinkPublisher : IDisposable
         }
         if (PnxBinCodec.TryEncodeTacticalUplink(_uplinkSeq, tactical, out var frame, out _))
         {
-            _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));
+            _uplinkTimer = 0.0;
             if (_commands.SendCustomControl(frame, reportFeedback: false))
             {
+                _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));
                 TacticalFramesSent++;
                 _lastSentTactical = tactical;
-                _uplinkTimer = 0.0;
             }
         }
     }

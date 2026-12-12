@@ -14,7 +14,9 @@ public partial class SupplyPanel : TerminalPanel
     public int Caliber { get; set; } = 17;
 
     private int _amount;
-    private Label _summary = null!;
+    private Label _ammoValue = null!;
+    private Label _creditsValue = null!;
+    private Label _maxValue = null!;
     private Label _selection = null!;
     private Button _initialStepButton = null!;
     private Button _confirmButton = null!;
@@ -26,36 +28,98 @@ public partial class SupplyPanel : TerminalPanel
         SubscribeRefresh<ActiveRobotChangedEvent>();
         SubscribeRefresh<CreditsUpdatedEvent>();
         SubscribeRefresh<RobotAmmoUpdatedEvent>();
+        SubscribeRefresh<Core.Events.Runtime.ModuleStatusUpdatedEvent>();
         SubscribeRefresh<DemoStateResetEvent>();
     }
 
     protected override void BuildContent()
     {
         var section = Body.GetNode<Control>("Supply");
-        _summary = TextAt(section, string.Empty, new Rect2(20f, 8f, 780f, 62f), 20, UiKit.Text, HorizontalAlignment.Center);
-        _selection = TextAt(section, string.Empty, new Rect2(20f, 74f, 780f, 32f), 22, UiKit.Cyan, HorizontalAlignment.Center);
 
-        int[] increments = { 5, 10, 20, 50, 100, 200 };
-        for (var i = 0; i < increments.Length; i++)
+        // 1. Top summary card (current ammo / credits / max affordable)
+        var card = UiKit.CreatePanel(section, new Rect2(16f, 14f, 788f, 74f), new Color(0.045f, 0.065f, 0.095f, 0.85f));
+        TextAt(card, "当前弹量", new Rect2(20f, 8f, 230f, 22f), 14, UiKit.Muted);
+        _ammoValue = TextAt(card, "—", new Rect2(20f, 32f, 230f, 34f), 24, UiKit.Text);
+
+        TextAt(card, "金币余额", new Rect2(279f, 8f, 230f, 22f), 14, UiKit.Muted);
+        _creditsValue = TextAt(card, "—", new Rect2(279f, 32f, 230f, 34f), 24, UiKit.Gold);
+
+        TextAt(card, "最大可兑", new Rect2(538f, 8f, 230f, 22f), 14, UiKit.Muted);
+        _maxValue = TextAt(card, "—", new Rect2(538f, 32f, 230f, 34f), 24, UiKit.Cyan);
+
+        // 2. One-click quick preset bar
+        TextAt(section, "一键快捷档位", new Rect2(16f, 96f, 240f, 22f), 14, UiKit.Muted);
+        int[] presets = Caliber == 17 ? new[] { 50, 100, 200 } : new[] { 5, 10, 20 };
+        const float presetWidth = 188f;
+        const float presetGap = 12f;
+        for (var i = 0; i < presets.Length; i++)
         {
-            var inc = increments[i];
-            var btn = ButtonAt(section, $"+{inc}", new Rect2(20f + i * 132f, 114f, 121f, 42f), () => AdjustAmount(inc));
-            if ((Caliber == 17 && inc == 10) || (Caliber != 17 && inc == 5))
+            var preset = presets[i];
+            ButtonAt(
+                section,
+                $"{preset} 发",
+                new Rect2(16f + i * (presetWidth + presetGap), 122f, presetWidth, 42f),
+                () => SetAmount(preset));
+        }
+        ButtonAt(
+            section,
+            "最大可兑",
+            new Rect2(16f + 3 * (presetWidth + presetGap), 122f, presetWidth, 42f),
+            SelectMaxAffordable);
+
+        // 3. Compact fine-tune bar & prominent confirm button
+        _selection = TextAt(section, string.Empty, new Rect2(16f, 174f, 788f, 28f), 19, UiKit.Cyan, HorizontalAlignment.Center);
+
+        int[] fineSteps = Caliber == 17
+            ? new[] { -50, -10, 10, 20 }
+            : new[] { -10, -5, 5, 20 };
+        const float fineWidth = 149f;
+        const float fineGap = 10.75f;
+        for (var i = 0; i < fineSteps.Length; i++)
+        {
+            var delta = fineSteps[i];
+            var label = delta > 0 ? $"+{delta}" : delta.ToString();
+            var btn = ButtonAt(
+                section,
+                label,
+                new Rect2(16f + i * (fineWidth + fineGap), 208f, fineWidth, 40f),
+                () => AdjustAmount(delta));
+            if ((Caliber == 17 && delta == 10) || (Caliber != 17 && delta == 5))
             {
                 _initialStepButton = btn;
             }
         }
+        ButtonAt(
+            section,
+            "清零",
+            new Rect2(16f + 4 * (fineWidth + fineGap), 208f, fineWidth, 40f),
+            ClearAmount);
 
-        int[] decrements = { -5, -10, -50 };
-        for (var i = 0; i < decrements.Length; i++)
-        {
-            var dec = decrements[i];
-            ButtonAt(section, dec.ToString(), new Rect2(20f + i * 198f, 166f, 186f, 40f), () => AdjustAmount(dec));
-        }
-        ButtonAt(section, "清零", new Rect2(614f, 166f, 186f, 40f), ClearAmount);
-
-        _confirmButton = ButtonAt(section, "兑换 · 需确认", new Rect2(200f, 218f, 420f, 44f), RequestPurchase);
+        _confirmButton = ButtonAt(section, "兑换 · 需确认", new Rect2(16f, 264f, 788f, 48f), RequestPurchase);
+        _confirmButton.AddThemeStyleboxOverride("normal", UiKit.CreateButtonStyle(new Color(0.11f, 0.14f, 0.19f, 0.96f), UiKit.Accent));
+        _confirmButton.AddThemeStyleboxOverride("hover", UiKit.CreateButtonStyle(new Color(0.15f, 0.19f, 0.25f, 1f), UiKit.Accent));
+        _confirmButton.AddThemeFontSizeOverride("font_size", 20);
         _confirmButton.Disabled = true;
+        SetProcessUnhandledKeyInput(false);
+    }
+
+    public override void _UnhandledKeyInput(InputEvent @event)
+    {
+        if (!IsVisibleInTree() || IsConfirmationOpen || @event is not InputEventKey key || !key.Pressed || key.Echo)
+        {
+            return;
+        }
+        var focused = GetViewport()?.GuiGetFocusOwner();
+        if (focused is Button btn && btn != _confirmButton)
+        {
+            return;
+        }
+        var code = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
+        if (code is Key.Enter or Key.KpEnter && _amount > 0)
+        {
+            RequestPurchase();
+            GetViewport().SetInputAsHandled();
+        }
     }
 
     protected override Control? GetInitialFocusControl() => _initialStepButton;
@@ -66,6 +130,7 @@ public partial class SupplyPanel : TerminalPanel
         {
             _amount = 0;
         }
+        SetProcessUnhandledKeyInput(active);
         base.SetActive(active);
     }
 
@@ -75,16 +140,57 @@ public partial class SupplyPanel : TerminalPanel
         {
             return;
         }
-        var isLive = Store.State.IsLiveMode;
         var robot = Store.State.GetActiveRobot();
         var ammo = robot?.Ammo ?? 0;
-        var cost = Commands is not null && _amount > 0 ? TerminalCommands.GetPurchaseCost(_amount, Caliber) : 0;
-        var modeLine = isLive
-            ? $"{Caliber} mm 补弹 · MQTT 实时模式（确认后将发送到裁判系统，结果以下行遥测为准）"
-            : $"{Caliber} mm 补弹";
-        _summary.Text = $"已有允许发弹量 {ammo} / 1000    |    余额 {Store.State.Credits} 金币\n{modeLine}";
-        _selection.Text = $"本次 +{_amount} 发    预计 {cost} 金币    （单次上限 500）";
+        var cost = _amount > 0 ? TerminalCommands.GetPurchaseCost(_amount, Caliber) : 0;
+        var maxAffordable = ComputeMaxExchangeable(ammo);
+        var shooterModuleKey = Caliber == 42 ? "big_shooter" : "small_shooter";
+        var shooterOnline = Store.State.Modules.TryGetValue(shooterModuleKey, out var sOn)
+            ? sOn
+            : (!Store.State.Modules.TryGetValue("shooter", out var legacyOn) || legacyOn);
+        var shooterWarn = shooterOnline ? string.Empty : "  |  ⚠ 测速模块离线";
+
+        UiKit.SetLabelText(_ammoValue, $"{ammo} / {TerminalCommands.MaxAmmo}");
+        UiKit.SetLabelText(_creditsValue, $"{Store.State.Credits}");
+        UiKit.SetLabelText(_maxValue, $"{maxAffordable} 发");
+        UiKit.SetLabelText(_selection, $"本次 +{_amount} 发   ·   预计消耗 {cost} 金币   （{Caliber} mm 单次上限 {TerminalCommands.MaxPurchaseAmount}）{shooterWarn}");
         _confirmButton.Disabled = _amount <= 0;
+    }
+
+    private int ComputeMaxExchangeable(int currentAmmo)
+    {
+        if (Store is null)
+        {
+            return 0;
+        }
+        var unitCost = Caliber == 42 ? TerminalCommands.Ammo42UnitCost : TerminalCommands.Ammo17UnitCost;
+        var maxAffordable = Math.Min(TerminalCommands.MaxPurchaseAmount, Store.State.Credits / Math.Max(unitCost, 1));
+        if (!Store.State.IsLiveMode)
+        {
+            var room = Math.Max(0, TerminalCommands.MaxAmmo - currentAmmo);
+            maxAffordable = Math.Min(maxAffordable, room);
+        }
+        if (Caliber == 17)
+        {
+            maxAffordable = (maxAffordable / 10) * 10;
+        }
+        return Math.Max(0, maxAffordable);
+    }
+
+    private void SetAmount(int targetAmount)
+    {
+        _amount = Math.Clamp(targetAmount, 0, TerminalCommands.MaxPurchaseAmount);
+        RefreshIfReady();
+    }
+
+    private void SelectMaxAffordable()
+    {
+        if (Store is null)
+        {
+            return;
+        }
+        var ammo = Store.State.GetActiveRobot()?.Ammo ?? 0;
+        SetAmount(ComputeMaxExchangeable(ammo));
     }
 
     private void AdjustAmount(int delta)
@@ -116,7 +222,7 @@ public partial class SupplyPanel : TerminalPanel
         var cost = TerminalCommands.GetPurchaseCost(amount, Caliber);
         if (cost < 0 || amount <= 0)
         {
-            SetFeedback("请先选择 1–500 发弹量。", isError: true);
+            SetFeedback($"请先选择 1–{TerminalCommands.MaxPurchaseAmount} 发弹量。", isError: true);
             return false;
         }
         if (Store.State.IsLiveMode)

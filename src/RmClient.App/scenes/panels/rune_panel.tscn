@@ -29,7 +29,6 @@ offset_bottom = 420.0
 theme = ExtResource("2")
 theme_override_styles/panel = SubResource("Frame")
 script = ExtResource("1")
-ActionName = &"rune"
 
 [node name="Title" type="Label" parent="."]
 layout_mode = 0
@@ -40,7 +39,7 @@ offset_bottom = 52.0
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.886, 0.902, 0.922, 1)
 theme_override_font_sizes/font_size = 23
-text = "能量机关 · F"
+text = "能量机关 · U"
 
 [node name="Close" type="Button" parent="."]
 layout_mode = 0
@@ -74,8 +73,8 @@ text_overrun_behavior = 3
 [node name="Stage" type="Panel" parent="Body"]
 layout_mode = 0
 offset_left = 24.0
-offset_top = 80.0
+offset_top = 102.0
 offset_right = 736.0
-offset_bottom = 320.0
+offset_bottom = 342.0
 mouse_filter = 1
 theme_override_styles/panel = SubResource("Section")

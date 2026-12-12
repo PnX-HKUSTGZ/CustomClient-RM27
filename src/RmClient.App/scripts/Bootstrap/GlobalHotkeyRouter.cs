@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
 using Godot;
-using RmClient.App.Settings;
 using RmClient.App.Ui.Hud;
 using RmClient.App.Ui.Panels;
 using RmClient.Core.Commands;
 using RmClient.Core.Settings;
+using RmClient.Core.State;
 using RmClient.Transport.Abstractions;
 
 namespace RmClient.App.Bootstrap;
@@ -26,8 +26,37 @@ public sealed class GlobalHotkeyRouter
     private readonly Func<Control?> _getFocusOwner;
 
     private readonly List<string> _heldPanels = new();
+    private readonly Dictionary<string, HotkeyChord> _actionHotkeys = new(StringComparer.Ordinal);
+    private readonly List<(QuickMacroBinding Binding, HotkeyChord Chord)> _quickMacros = new();
     private string _persistentPanel = string.Empty;
-    private bool _paused;
+
+    private static readonly (string ActionId, string PanelId)[] HeldPanelActions =
+    {
+        ("scoreboard", PanelHost.Scoreboard),
+        ("modules", PanelHost.Modules),
+        ("help", PanelHost.Help),
+    };
+
+    private static readonly (string ActionId, string PanelId)[] PersistentPanelActions =
+    {
+        ("settings", PanelHost.Settings),
+        ("map", PanelHost.Map),
+        ("supply17", PanelHost.Supply17),
+        ("supply42", PanelHost.Supply42),
+        ("exchange", PanelHost.Exchange),
+        ("rune", PanelHost.Rune),
+        ("settlement", PanelHost.Settlement),
+    };
+
+    private readonly record struct HotkeyChord(Key Key, bool Ctrl, bool Alt, bool Shift, bool Meta = false)
+    {
+        public bool Matches(InputEventKey keyEvent, Key key) =>
+            key == Key
+            && keyEvent.CtrlPressed == Ctrl
+            && keyEvent.AltPressed == Alt
+            && keyEvent.ShiftPressed == Shift
+            && keyEvent.MetaPressed == Meta;
+    }
 
     public GlobalHotkeyRouter(
         BattleHud hud,
@@ -49,6 +78,33 @@ public sealed class GlobalHotkeyRouter
         _triggerFocusMacro = triggerFocusMacro ?? throw new ArgumentNullException(nameof(triggerFocusMacro));
         _showFeedback = showFeedback ?? throw new ArgumentNullException(nameof(showFeedback));
         _getFocusOwner = getFocusOwner ?? throw new ArgumentNullException(nameof(getFocusOwner));
+        RefreshBindings();
+    }
+
+    public void RefreshBindings()
+    {
+        _actionHotkeys.Clear();
+        foreach (var (actionId, defaultKey, _) in UserSettingsData.DefaultHotkeyDefinitions)
+        {
+            var rawKey = _settings.Current.GetHotkey(actionId);
+            if (TryParseHotkey(rawKey, out var chord) || TryParseHotkey(defaultKey, out chord))
+            {
+                _actionHotkeys[actionId] = chord;
+            }
+        }
+
+        _quickMacros.Clear();
+        foreach (var macro in _settings.Current.QuickMacros)
+        {
+            if (!macro.Enabled || string.IsNullOrWhiteSpace(macro.Hotkey))
+            {
+                continue;
+            }
+            if (TryParseHotkey(macro.Hotkey, out var chord))
+            {
+                _quickMacros.Add((macro.Clone(), chord));
+            }
+        }
     }
 
     public bool HandleKeyEvent(InputEventKey keyEvent)
@@ -62,6 +118,10 @@ public sealed class GlobalHotkeyRouter
         if (_hud.IsLayoutEditMode)
         {
             return HandleLayoutEditKey(key, keyEvent);
+        }
+        if (_panels.TryHandleActiveKeyCapture(keyEvent))
+        {
+            return true;
         }
 
         var focusOwner = _getFocusOwner();
@@ -82,14 +142,25 @@ public sealed class GlobalHotkeyRouter
             return false;
         }
 
-        var heldId = key switch
+        if (_panels.HasActiveConfirmation)
         {
-            Key.Tab => PanelHost.Scoreboard,
-            Key.Quoteleft => PanelHost.Modules,
-            Key.F12 => PanelHost.Help,
-            _ => string.Empty,
-        };
+            if (!keyEvent.Pressed)
+            {
+                return false;
+            }
+            var plain = !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.ShiftPressed && !keyEvent.MetaPressed;
+            if (plain && (key == Key.Y || key == Key.Enter || key == Key.KpEnter))
+            {
+                return _panels.TryAcceptActiveConfirmation();
+            }
+            if (plain && (key == Key.N || key == Key.Escape))
+            {
+                return _panels.TryDismissActiveConfirmation();
+            }
+            return true;
+        }
 
+        var heldId = FindHeldPanelForEvent(keyEvent, key);
         if (!string.IsNullOrEmpty(heldId))
         {
             SetHeldPanel(heldId, keyEvent.Pressed);
@@ -101,55 +172,72 @@ public sealed class GlobalHotkeyRouter
             return false;
         }
 
-        var requested = string.Empty;
-        var handled = false;
-        switch (key)
+        foreach (var (actionId, panelId) in PersistentPanelActions)
         {
-            case Key.P:
-                requested = PanelHost.Settings;
-                break;
-            case Key.M:
-                requested = PanelHost.Map;
-                break;
-            case Key.O:
-                requested = PanelHost.Supply17;
-                break;
-            case Key.I:
-                if (_panels.CurrentPanel == PanelHost.Map)
+            if (MatchesAction(actionId, keyEvent, key))
+            {
+                if (_panels.CurrentPanel == Ui.Panels.PanelHost.Map
+                    && (_panels.GetPanel(Ui.Panels.PanelHost.Map) as Ui.Panels.MapPanel)?.IsSentryMode != true
+                    && actionId is not ("map" or "settings")
+                    && IsMapPanelReservedKey(key, keyEvent))
                 {
                     return false;
                 }
-                requested = PanelHost.Supply42;
-                break;
-            case Key.H:
-                requested = PanelHost.Exchange;
-                break;
-            case Key.F:
-                requested = PanelHost.Rune;
-                break;
-            case Key.K:
-                requested = PanelHost.Deployment;
-                break;
-            case Key.Escape:
-                if (_panels.TryDismissActiveConfirmation())
+                TogglePanel(panelId);
+                return true;
+            }
+        }
+
+        if (string.IsNullOrEmpty(_panels.CurrentPanel) && MatchesAction("focus_macro", keyEvent, key))
+        {
+            _triggerFocusMacro();
+            return true;
+        }
+
+        if (MatchesAction("fullscreen", keyEvent, key))
+        {
+            _settings.Current.Fullscreen = !_settings.Current.Fullscreen;
+            _settings.NotifyChanged();
+            var saveErr = _settings.Save();
+            if (saveErr != 0)
+            {
+                _showFeedback($"全屏设置保存失败（错误 {saveErr}）");
+            }
+            return true;
+        }
+
+        if (string.IsNullOrEmpty(_panels.CurrentPanel))
+        {
+            foreach (var (macro, chord) in _quickMacros)
+            {
+                if (chord.Matches(keyEvent, key))
                 {
-                    handled = true;
-                    break;
+                    ExecuteQuickMacro(macro);
+                    return true;
                 }
+            }
+        }
+
+        var noModifiers = !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.ShiftPressed && !keyEvent.MetaPressed;
+        var handled = false;
+        switch (key)
+        {
+            case Key.Escape:
                 _persistentPanel = string.Empty;
                 _heldPanels.Clear();
                 _panels.CloseAll();
                 handled = true;
                 break;
-            case Key.F5:
+            case Key.F5 when noModifiers:
                 if (_commands.IsLiveTransport)
                 {
-                    _commands.ResetDemo();
+                    _showFeedback("MQTT 实时模式下不支持重置演示状态");
                     handled = true;
                     break;
                 }
                 var telemetry = _getTelemetry();
                 telemetry?.Stop();
+                telemetry?.SetPaused(false);
                 _commands.ResetDemo();
                 if (!StartupOptionsResolver.HasCmdlineArg("--static-demo"))
                 {
@@ -157,40 +245,53 @@ public sealed class GlobalHotkeyRouter
                 }
                 handled = true;
                 break;
-            case Key.F6:
+            case Key.F6 when noModifiers:
                 if (_commands.IsLiveTransport)
                 {
                     _showFeedback("MQTT 实时模式下比赛时间由裁判系统同步");
                     handled = true;
                     break;
                 }
-                _paused = !_paused;
-                _getTelemetry()?.SetPaused(_paused);
-                _showFeedback(_paused ? "计时已暂停" : "计时已继续");
+                var currentTelemetry = _getTelemetry();
+                var nextPaused = !(currentTelemetry?.IsPaused ?? false);
+                currentTelemetry?.SetPaused(nextPaused);
+                _showFeedback(nextPaused ? "计时已暂停" : "计时已继续");
                 handled = true;
                 break;
-            case Key.F7:
-                _triggerFocusMacro();
-                handled = true;
+            case Key.Y when noModifiers:
+                if (string.IsNullOrEmpty(_panels.CurrentPanel) && _hud.StatusOverlay.IsRespawnVisible)
+                {
+                    _commands.RequestRespawn(paid: false);
+                    handled = true;
+                }
                 break;
-            case Key.F8:
-                requested = PanelHost.Settlement;
+            case Key.F1 when noModifiers:
+                if (string.IsNullOrEmpty(_panels.CurrentPanel) && _hud.StatusOverlay.IsRespawnVisible)
+                {
+                    _commands.RequestRespawn(paid: true);
+                    handled = true;
+                }
                 break;
-            case Key.F11:
-                _settings.Current.Fullscreen = !_settings.Current.Fullscreen;
-                _settings.NotifyChanged();
-                _settings.Save();
-                handled = true;
-                break;
-        }
-
-        if (!string.IsNullOrEmpty(requested))
-        {
-            TogglePanel(requested);
-            handled = true;
         }
 
         return handled;
+    }
+
+    public void ReleaseHeldPanels()
+    {
+        if (_heldPanels.Count == 0)
+        {
+            return;
+        }
+        _heldPanels.Clear();
+        if (!string.IsNullOrEmpty(_persistentPanel))
+        {
+            _panels.ShowPanel(_persistentPanel);
+        }
+        else
+        {
+            _panels.CloseAll();
+        }
     }
 
     public void TogglePanel(string id)
@@ -241,9 +342,10 @@ public sealed class GlobalHotkeyRouter
 
     private bool HandleLayoutEditKey(Key key, InputEventKey keyEvent)
     {
+        var editPanelId = FindAnyPanelForEvent(keyEvent, key);
         if (!keyEvent.Pressed)
         {
-            return key is Key.Tab or Key.Quoteleft or Key.F12 or Key.P or Key.M or Key.O or Key.I or Key.H or Key.F or Key.K or Key.F8;
+            return !string.IsNullOrEmpty(editPanelId);
         }
         if (key == Key.Escape)
         {
@@ -255,7 +357,11 @@ public sealed class GlobalHotkeyRouter
             {
                 _hud.SetLayoutEditMode(false);
                 ExitLayoutEdit();
-                _settings.Save();
+                var saveErr = _settings.Save();
+                if (saveErr != 0)
+                {
+                    _showFeedback($"布局设置保存失败（错误 {saveErr}）");
+                }
             }
             return true;
         }
@@ -263,25 +369,167 @@ public sealed class GlobalHotkeyRouter
         {
             return true;
         }
-        var editPanelId = key switch
-        {
-            Key.Tab => PanelHost.Scoreboard,
-            Key.Quoteleft => PanelHost.Modules,
-            Key.F12 => PanelHost.Help,
-            Key.P => PanelHost.Settings,
-            Key.M => PanelHost.Map,
-            Key.O => PanelHost.Supply17,
-            Key.I => PanelHost.Supply42,
-            Key.H => PanelHost.Exchange,
-            Key.F => PanelHost.Rune,
-            Key.K => PanelHost.Deployment,
-            Key.F8 => PanelHost.Settlement,
-            _ => string.Empty,
-        };
         if (!string.IsNullOrEmpty(editPanelId))
         {
             var nextId = _layoutEditOverlay.ActivePanelId == editPanelId ? null : editPanelId;
             WakeEditPanel(nextId);
+            return true;
+        }
+        return false;
+    }
+
+    private bool MatchesAction(string actionId, InputEventKey keyEvent, Key key) =>
+        _actionHotkeys.TryGetValue(actionId, out var chord) && chord.Matches(keyEvent, key);
+
+    private string FindHeldPanelForEvent(InputEventKey keyEvent, Key key)
+    {
+        foreach (var (actionId, panelId) in HeldPanelActions)
+        {
+            if (!_actionHotkeys.TryGetValue(actionId, out var chord))
+            {
+                continue;
+            }
+            if (keyEvent.Pressed)
+            {
+                if (chord.Matches(keyEvent, key))
+                {
+                    return panelId;
+                }
+            }
+            else if (key == chord.Key && _heldPanels.Contains(panelId))
+            {
+                return panelId;
+            }
+        }
+        return string.Empty;
+    }
+
+    private string FindAnyPanelForEvent(InputEventKey keyEvent, Key key)
+    {
+        foreach (var (actionId, panelId) in HeldPanelActions)
+        {
+            if (_actionHotkeys.TryGetValue(actionId, out var chord)
+                && (keyEvent.Pressed ? chord.Matches(keyEvent, key) : key == chord.Key))
+            {
+                return panelId;
+            }
+        }
+        foreach (var (actionId, panelId) in PersistentPanelActions)
+        {
+            if (_actionHotkeys.TryGetValue(actionId, out var chord)
+                && (keyEvent.Pressed ? chord.Matches(keyEvent, key) : key == chord.Key))
+            {
+                return panelId;
+            }
+        }
+        return string.Empty;
+    }
+
+    private static bool IsMapPanelReservedKey(Key key, InputEventKey keyEvent) =>
+        !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
+        && key is (>= Key.A and <= Key.Z) or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4;
+
+    private bool ExecuteQuickMacro(QuickMacroBinding macro) => macro.ActionType switch
+    {
+        "purchase_ammo" => _commands.PurchaseAmmo(macro.Param1, macro.Param2),
+        "remote_exchange" when Enum.IsDefined(typeof(RemoteExchangeKind), macro.Param1) =>
+            _commands.RemoteExchange((RemoteExchangeKind)macro.Param1),
+        "tactical_macro" when macro.Param1 is > 0 and <= byte.MaxValue
+            && Enum.IsDefined(typeof(TacticalMacroKind), (byte)macro.Param1)
+            && (TacticalMacroKind)macro.Param1 != TacticalMacroKind.None =>
+            _commands.SendTacticalMacro(
+                (TacticalMacroKind)macro.Param1,
+                new NormalizedPoint(0.5f, 0.5f),
+                enemyId: macro.Param2),
+        _ => false,
+    };
+
+    private static bool TryParseHotkey(string? text, out HotkeyChord chord)
+    {
+        chord = default;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var parts = text.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        var ctrl = false;
+        var alt = false;
+        var shift = false;
+        var key = Key.None;
+
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var token = Ui.Panels.Settings.HotkeyFormatter.NormalizeKeyToken(parts[i]);
+            if (i < parts.Length - 1)
+            {
+                if (token == "Ctrl")
+                {
+                    ctrl = true;
+                    continue;
+                }
+                if (token == "Alt")
+                {
+                    alt = true;
+                    continue;
+                }
+                if (token == "Shift")
+                {
+                    shift = true;
+                    continue;
+                }
+                return false;
+            }
+
+            if (!TryParseSingleKey(token, out key))
+            {
+                return false;
+            }
+        }
+
+        if (key == Key.None)
+        {
+            return false;
+        }
+
+        chord = new HotkeyChord(key, ctrl, alt, shift);
+        return true;
+    }
+
+    private static bool TryParseSingleKey(string token, out Key key)
+    {
+        key = Key.None;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return false;
+        }
+
+        token = Ui.Panels.Settings.HotkeyFormatter.NormalizeKeyToken(token);
+        if (token.Length == 1)
+        {
+            var ch = token[0];
+            if (ch is >= '0' and <= '9')
+            {
+                key = Key.Key0 + (ch - '0');
+                return true;
+            }
+        }
+
+        if (!int.TryParse(token, out _) && Enum.TryParse<Key>(token, ignoreCase: true, out var parsed) && parsed != Key.None)
+        {
+            key = parsed;
+            return true;
+        }
+
+        var found = OS.FindKeycodeFromString(token);
+        if (found != Key.None)
+        {
+            key = found;
             return true;
         }
         return false;

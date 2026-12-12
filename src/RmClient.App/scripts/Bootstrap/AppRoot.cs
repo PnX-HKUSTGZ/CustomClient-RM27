@@ -40,17 +40,18 @@ public partial class AppRoot : Control
     public CustomProtocolRenderer CustomProtocolRenderer { get; private set; } = null!;
     public InputUplinkBridge InputBridge => _inputBridge;
     public ClientSessionIdentity? SessionIdentity => _sessionHost?.SessionIdentity;
+    public VideoViewportFrame VideoFrame => _videoFrame;
 
     private BattleHud _hud = null!;
     private PanelHost _panels = null!;
     private HudLayoutEditOverlay _layoutEditOverlay = null!;
+    private VideoViewportFrame _videoFrame = null!;
     private VideoSurface _videoSurface = null!;
     private CustomUiLayer _customUiLayer = null!;
     private Label _toast = null!;
     private Timer _toastTimer = null!;
     private CustomByteBlockDemuxer _customDemuxer = null!;
     private InputUplinkBridge _inputBridge = null!;
-    private CustomProtocolRenderer _customProtocolRenderer = null!;
     private GodotMainThreadDispatcher _dispatcher = null!;
     private RuntimeSessionHost _sessionHost = null!;
     private TacticalUplinkPublisher _tacticalPublisher = null!;
@@ -58,16 +59,21 @@ public partial class AppRoot : Control
     private readonly List<IDisposable> _subscriptions = new();
 
     private VideoStreamConfig? _videoConfig;
+    private VideoStreamConfig? _failedVideoConfig;
     private bool _videoRestartPending;
     private string _videoText = "图传 · 未启用";
     private bool _videoLive;
+    private bool _mouseCapturePausedByEscape;
     private string _videoError = string.Empty;
 
     public override void _Ready()
     {
+        MouseFilter = MouseFilterEnum.Ignore;
+        _videoFrame = GetNode<VideoViewportFrame>("%VideoViewportFrame");
         _hud = GetNode<BattleHud>("%BattleHud");
         _panels = GetNode<PanelHost>("%PanelHost");
         _videoSurface = GetNode<VideoSurface>("%VideoSurface");
+        _videoFrame.BindVideoSurface(_videoSurface);
         _customUiLayer = GetNode<CustomUiLayer>("%CustomUiLayer");
         _toast = GetNode<Label>("%Toast");
 
@@ -76,28 +82,30 @@ public partial class AppRoot : Control
         _dispatcher = new GodotMainThreadDispatcher();
         Store = new TerminalStore(Bus, DemoScenario.CreateInitialState);
         Commands = new TerminalCommands(Store);
-        Settings = new UserSettingsService(Bus, new GodotSettingsRepository(StartupOptionsResolver.ResolveConfigPath()));
+        var runSelfTest = StartupOptionsResolver.HasCmdlineArg("--self-test");
+        Settings = new UserSettingsService(
+            Bus,
+            runSelfTest ? null : new GodotSettingsRepository(StartupOptionsResolver.ResolveConfigPath()));
         Settings.Load();
         _customDemuxer = new CustomByteBlockDemuxer(Store) { PrivateProtocolEnabled = Settings.Current.CustomStreamEnabled };
         _inputBridge = new InputUplinkBridge(Commands, Settings);
         _sessionHost = new RuntimeSessionHost(
-            Store, Commands, _dispatcher, ProjectVideo,
+            Store, Commands, _dispatcher,
             id => (_panels?.GetPanel(PanelHost.Settings) as SettingsPanel)?.SetMultiClientIdentity(id),
             ShowFeedback);
         _tacticalPublisher = new TacticalUplinkPublisher(Store, Commands, ShowFeedback, _sessionHost.PublishLocalAim);
 
-        _customProtocolRenderer = new CustomProtocolRenderer { Name = "CustomProtocolRenderer" };
-        CustomProtocolRenderer = _customProtocolRenderer;
-        _customUiLayer.AddChild(_customProtocolRenderer);
-        _customUiLayer.MoveChild(_customProtocolRenderer, 0);
-        _customProtocolRenderer.Bind(Bus);
+        CustomProtocolRenderer = new CustomProtocolRenderer { Name = "CustomProtocolRenderer" };
+        _customUiLayer.AddChild(CustomProtocolRenderer);
+        _customUiLayer.MoveChild(CustomProtocolRenderer, 0);
+        CustomProtocolRenderer.Bind(Bus, Store);
 
         _toastTimer = new Timer { OneShot = true, IgnoreTimeScale = true, WaitTime = 3.8 };
         _toastTimer.Timeout += FadeFeedback;
         AddChild(_toastTimer);
 
         _hud.OverlayProfileChanged += OnOverlayProfileChanged;
-        _hud.Bind(Store, Settings);
+        _hud.Bind(Store, Settings, Commands);
         _customUiLayer.SyncOverlayWidgets(_hud.CurrentOverlayWidgetIds, Store);
         UiMotion.AttachButtons(_hud);
 
@@ -106,8 +114,8 @@ public partial class AppRoot : Control
         _panels.BindLayout(_hud.LayoutController);
 
         _layoutEditOverlay = new HudLayoutEditOverlay { Name = "HudLayoutEditOverlay" };
-        AddChild(_layoutEditOverlay);
-        MoveChild(_layoutEditOverlay, _panels.GetIndex() + 1);
+        _videoFrame.AddChild(_layoutEditOverlay);
+        _videoFrame.MoveChild(_layoutEditOverlay, _panels.GetIndex() + 1);
         _hud.AttachLayoutEditOverlay(_layoutEditOverlay);
         _layoutEditOverlay.Initialize(_hud.LayoutController, Settings);
         UiMotion.AttachButtons(_layoutEditOverlay.Toolbar);
@@ -120,6 +128,7 @@ public partial class AppRoot : Control
         _panels.ClearRequested += OnClearCustomUi;
         _panels.LayoutEditRequested += _hotkeyRouter.EnterLayoutEdit;
         _panels.PanelChanged += _hotkeyRouter.OnPanelChanged;
+        _panels.PanelChanged += OnPanelChangedForMouseCapture;
         _hud.PanelRequested += _hotkeyRouter.TogglePanel;
         _layoutEditOverlay.PanelWakeRequested += _hotkeyRouter.WakeEditPanel;
         _layoutEditOverlay.EditClosed += _hotkeyRouter.ExitLayoutEdit;
@@ -133,11 +142,12 @@ public partial class AppRoot : Control
         SetupPeripherals();
         ApplySettings();
 
-        if (StartupOptionsResolver.HasCmdlineArg("--self-test"))
+        if (runSelfTest)
         {
             Callable.From(() => AppSelfTest.RunAndQuit(this)).CallDeferred();
             return;
         }
+#if DEBUG || RM_VERIFY
         if (StartupOptionsResolver.HasCmdlineArg("--relay-verify"))
         {
             var config = StartupOptionsResolver.ResolveMultiClientConfig(Settings.Current);
@@ -153,6 +163,7 @@ public partial class AppRoot : Control
         {
             AddChild(new AppLiveVerify(this, liveVerifyTimeout, IsVideoAllowed()));
         }
+#endif
         if (DisplayServer.GetName() != "headless")
         {
             DisplayServer.WindowSetTitle("RoboMaster · 自定义选手端");
@@ -162,9 +173,14 @@ public partial class AppRoot : Control
 
     public override void _Process(double delta)
     {
+        SyncMouseCaptureMode();
         _sessionHost?.Tick(delta);
         _inputBridge?.Tick(delta, IsCombatInputAllowed());
         _tacticalPublisher?.Tick(delta);
+        if (_hud is not null && _inputBridge is not null)
+        {
+            _hud.UpdateInputSnapshot(_inputBridge.ActiveTriggerRatio, _inputBridge.ActiveControlRatio, _inputBridge.ActiveKeySummary);
+        }
     }
 
     public override void _ExitTree()
@@ -177,19 +193,29 @@ public partial class AppRoot : Control
         }
         if (_hud is not null && IsInstanceValid(_hud))
         {
-            _hud.PanelRequested -= _hotkeyRouter.TogglePanel;
+            if (_hotkeyRouter is not null)
+            {
+                _hud.PanelRequested -= _hotkeyRouter.TogglePanel;
+            }
             _hud.OverlayProfileChanged -= OnOverlayProfileChanged;
         }
         if (_panels is not null && IsInstanceValid(_panels))
         {
             _panels.ClearRequested -= OnClearCustomUi;
-            _panels.LayoutEditRequested -= _hotkeyRouter.EnterLayoutEdit;
-            _panels.PanelChanged -= _hotkeyRouter.OnPanelChanged;
+            if (_hotkeyRouter is not null)
+            {
+                _panels.LayoutEditRequested -= _hotkeyRouter.EnterLayoutEdit;
+                _panels.PanelChanged -= _hotkeyRouter.OnPanelChanged;
+            }
+            _panels.PanelChanged -= OnPanelChangedForMouseCapture;
         }
         if (_layoutEditOverlay is not null && IsInstanceValid(_layoutEditOverlay))
         {
-            _layoutEditOverlay.PanelWakeRequested -= _hotkeyRouter.WakeEditPanel;
-            _layoutEditOverlay.EditClosed -= _hotkeyRouter.ExitLayoutEdit;
+            if (_hotkeyRouter is not null)
+            {
+                _layoutEditOverlay.PanelWakeRequested -= _hotkeyRouter.WakeEditPanel;
+                _layoutEditOverlay.EditClosed -= _hotkeyRouter.ExitLayoutEdit;
+            }
         }
         if (_toastTimer is not null && IsInstanceValid(_toastTimer))
         {
@@ -200,28 +226,126 @@ public partial class AppRoot : Control
             UiMotion.Cancel(_toast, "toast_exit");
         }
 
-        _tacticalPublisher?.Dispose();
-        _sessionHost?.Dispose();
-        _customDemuxer?.Dispose();
-        _inputBridge?.Dispose();
-        if (_customProtocolRenderer is not null && IsInstanceValid(_customProtocolRenderer))
-        {
-            _customProtocolRenderer.Unbind();
-        }
-        Peripherals?.Dispose();
         foreach (var sub in _subscriptions)
         {
             sub.Dispose();
         }
         _subscriptions.Clear();
+        _tacticalPublisher?.Dispose();
+        _sessionHost?.Dispose();
+        _customDemuxer?.Dispose();
+        _inputBridge?.Dispose();
+        if (CustomProtocolRenderer is not null && IsInstanceValid(CustomProtocolRenderer))
+        {
+            CustomProtocolRenderer.Unbind();
+        }
+        Peripherals?.Dispose();
+    }
+
+    public override void _Notification(int what)
+    {
+        if (DisplayServer.GetName() == "headless")
+        {
+            return;
+        }
+        if (what == MainLoop.NotificationApplicationFocusOut)
+        {
+            _hotkeyRouter?.ReleaseHeldPanels();
+            if (Input.MouseMode != Input.MouseModeEnum.Visible)
+            {
+                Input.MouseMode = Input.MouseModeEnum.Visible;
+            }
+        }
+        else if (what == MainLoop.NotificationApplicationFocusIn)
+        {
+            SyncMouseCaptureMode();
+        }
     }
 
     public override void _Input(InputEvent @event)
     {
-        _inputBridge?.OnInputEvent(@event, IsCombatInputAllowed());
+        if (@event is InputEventKey { Pressed: true, Echo: false } escKey
+            && (escKey.PhysicalKeycode != Key.None ? escKey.PhysicalKeycode : escKey.Keycode) == Key.Escape
+            && !escKey.CtrlPressed && !escKey.AltPressed && !escKey.ShiftPressed && !escKey.MetaPressed
+            && _panels is not null
+            && _hud is not null
+            && string.IsNullOrEmpty(_panels.CurrentPanel)
+            && !_hud.IsLayoutEditMode
+            && !_hud.StatusOverlay.IsRespawnVisible
+            && !_hud.StatusOverlay.IsSettlementVisible
+            && !_panels.HasActiveConfirmation)
+        {
+            _mouseCapturePausedByEscape = true;
+            SyncMouseCaptureMode();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
         if (@event is InputEventKey keyEvent && _hotkeyRouter.HandleKeyEvent(keyEvent))
         {
             GetViewport().SetInputAsHandled();
+            return;
+        }
+        _inputBridge?.OnInputEvent(@event, IsCombatInputAllowed());
+    }
+
+    public override void _UnhandledInput(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true }
+            && _mouseCapturePausedByEscape
+            && _panels is not null
+            && _hud is not null
+            && string.IsNullOrEmpty(_panels.CurrentPanel)
+            && !_hud.IsLayoutEditMode
+            && !_hud.StatusOverlay.IsRespawnVisible
+            && !_hud.StatusOverlay.IsSettlementVisible)
+        {
+            _mouseCapturePausedByEscape = false;
+            SyncMouseCaptureMode();
+            GetViewport().SetInputAsHandled();
+        }
+    }
+
+    public bool ShouldCaptureMouse()
+    {
+        if (_hud is null || _panels is null)
+        {
+            return false;
+        }
+        if (_hud.IsLayoutEditMode
+            || !string.IsNullOrEmpty(_panels.CurrentPanel)
+            || _mouseCapturePausedByEscape
+            || _hud.StatusOverlay.IsRespawnVisible
+            || _hud.StatusOverlay.IsSettlementVisible)
+        {
+            return false;
+        }
+        if (DisplayServer.GetName() == "headless")
+        {
+            return true;
+        }
+        return !Input.IsPhysicalKeyPressed(Key.Alt) && GetWindow().HasFocus();
+    }
+
+    private void OnPanelChangedForMouseCapture(string panelId)
+    {
+        if (string.IsNullOrEmpty(panelId))
+        {
+            _mouseCapturePausedByEscape = false;
+        }
+        SyncMouseCaptureMode();
+    }
+
+    private void SyncMouseCaptureMode()
+    {
+        if (DisplayServer.GetName() == "headless")
+        {
+            return;
+        }
+        var desired = ShouldCaptureMouse() ? Input.MouseModeEnum.Captured : Input.MouseModeEnum.Visible;
+        if (Input.MouseMode != desired)
+        {
+            Input.MouseMode = desired;
         }
     }
 
@@ -231,7 +355,12 @@ public partial class AppRoot : Control
         {
             return false;
         }
-        if (_hud.IsLayoutEditMode || !string.IsNullOrEmpty(_panels.CurrentPanel) || !Commands.IsLiveTransport)
+        if (_hud.IsLayoutEditMode
+            || !string.IsNullOrEmpty(_panels.CurrentPanel)
+            || !Commands.IsLiveTransport
+            || _mouseCapturePausedByEscape
+            || _hud.StatusOverlay.IsRespawnVisible
+            || _hud.StatusOverlay.IsSettlementVisible)
         {
             return false;
         }
@@ -240,7 +369,7 @@ public partial class AppRoot : Control
         {
             return false;
         }
-        return DisplayServer.GetName() == "headless" || GetWindow().HasFocus();
+        return DisplayServer.GetName() == "headless" || (!Input.IsPhysicalKeyPressed(Key.Alt) && GetWindow().HasFocus());
     }
 
     private void OnClearCustomUi()
@@ -249,9 +378,9 @@ public partial class AppRoot : Control
         {
             _customUiLayer.ClearWidgets();
         }
-        if (_customProtocolRenderer is not null && IsInstanceValid(_customProtocolRenderer))
+        if (CustomProtocolRenderer is not null && IsInstanceValid(CustomProtocolRenderer))
         {
-            _customProtocolRenderer.ClearAll();
+            CustomProtocolRenderer.ClearAll();
         }
     }
 
@@ -266,13 +395,13 @@ public partial class AppRoot : Control
     private void ApplySettings()
     {
         var cfg = Settings.Current;
+        _hotkeyRouter?.RefreshBindings();
         if (_customDemuxer is not null)
         {
             _customDemuxer.PrivateProtocolEnabled = cfg.CustomStreamEnabled;
         }
         _customUiLayer.Visible = cfg.ShowCustomUi;
         _videoSurface.SetReversed(cfg.ReverseVideo);
-        _panels.ApplyLayouts();
         Engine.MaxFps = cfg.FpsLimit;
         if (DisplayServer.GetName() != "headless")
         {
@@ -349,6 +478,8 @@ public partial class AppRoot : Control
         if (!IsVideoAllowed())
         {
             _videoRestartPending = false;
+            _failedVideoConfig = null;
+            _videoConfig = null;
             if (VideoStream.IsRunning)
             {
                 VideoStream.Stop();
@@ -367,20 +498,33 @@ public partial class AppRoot : Control
             {
                 return;
             }
+            _failedVideoConfig = null;
+            _videoConfig = null;
             _videoRestartPending = true;
             VideoStream.Stop();
             return;
         }
         if (VideoStream.IsStopping)
         {
+            _failedVideoConfig = null;
             _videoRestartPending = true;
             return;
         }
 
         _videoRestartPending = false;
-        _videoConfig = wanted;
-        if (!VideoStream.Start(wanted))
+        if (_failedVideoConfig == wanted)
         {
+            return;
+        }
+        if (VideoStream.Start(wanted))
+        {
+            _videoConfig = wanted;
+            _failedVideoConfig = null;
+        }
+        else
+        {
+            _videoConfig = null;
+            _failedVideoConfig = wanted;
             ShowFeedback($"图传启动失败：{VideoStream.CurrentStatus.Error}");
         }
     }
@@ -403,11 +547,12 @@ public partial class AppRoot : Control
         }
 
         _videoError = status.Error;
-        _videoSurface.SetLive(status.Live);
+        _videoSurface.SetLiveState(status.Live, status.Width, status.Height);
         SetVideoText(text, status.Live, status.Error);
 
         if (_videoRestartPending && !VideoStream.IsRunning && !VideoStream.IsStopping)
         {
+            _videoRestartPending = false;
             SyncVideo();
         }
     }
@@ -423,14 +568,25 @@ public partial class AppRoot : Control
 
     private void ShowFeedback(string message)
     {
+        if (!IsInsideTree() || _toast is null || !IsInstanceValid(_toast))
+        {
+            return;
+        }
         UiMotion.Cancel(_toast, "toast_exit");
         _toast.Text = message;
         UiMotion.Present(_toast);
-        _toastTimer.Start();
+        if (_toastTimer is not null && IsInstanceValid(_toastTimer))
+        {
+            _toastTimer.Start();
+        }
     }
 
     private void FadeFeedback()
     {
+        if (!IsInsideTree() || _toast is null || !IsInstanceValid(_toast))
+        {
+            return;
+        }
         var tween = UiMotion.Animate(_toast, new NodePath("modulate:a"), Variant.From(0f), 0.15f, "toast_exit");
         if (tween is not null)
         {
@@ -444,6 +600,10 @@ public partial class AppRoot : Control
 
     private void FinishFeedback()
     {
+        if (_toast is null || !IsInstanceValid(_toast))
+        {
+            return;
+        }
         _toast.Text = string.Empty;
         UiMotion.Dismiss(_toast);
     }

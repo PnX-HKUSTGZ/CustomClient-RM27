@@ -16,6 +16,7 @@ public partial class SettlementPanel : TerminalPanel
 
     protected override void RegisterEventSubscriptions()
     {
+        SubscribeRefresh<ActiveRobotChangedEvent>();
         SubscribeRefresh<MatchClockUpdatedEvent>();
         SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<TeamScoreUpdatedEvent>();
@@ -23,6 +24,7 @@ public partial class SettlementPanel : TerminalPanel
         SubscribeRefresh<TeamCombatStatsUpdatedEvent>();
         SubscribeRefresh<RobotHealthUpdatedEvent>();
         SubscribeRefresh<RobotAmmoUpdatedEvent>();
+        SubscribeRefresh<RobotExperienceUpdatedEvent>();
         SubscribeRefresh<DemoStateResetEvent>();
     }
 
@@ -58,17 +60,7 @@ public partial class SettlementPanel : TerminalPanel
                 2 => "蓝方胜",
                 _ => "进行中",
             };
-            var reasonLabel = state.EndReason switch
-            {
-                1 => "基地被摧毁",
-                2 => "控制度领先",
-                3 => "全队总伤害",
-                4 => "全队总剩余血量",
-                5 => "平局",
-                6 => "异常终止",
-                7 => "主裁判手动判定",
-                _ => "比赛未结束",
-            };
+            var reasonLabel = MatchTextFormatter.FormatEndReason(state.EndReason, "比赛未结束");
             _result.Text = $"第 {state.RoundIndex}/{state.TotalRounds} 局 · {resultLabel} ({reasonLabel}) · {state.Red.Title} {state.Red.Score} : {state.Blue.Score} {state.Blue.Title}";
             _footerHint.Text = "实时模式：显示裁判系统下发比分、基地/前哨状态、总伤害与控制度。";
         }
@@ -85,8 +77,9 @@ public partial class SettlementPanel : TerminalPanel
             foreach (var robot in team.Robots)
             {
                 var firedText = isLive && robot.TotalProjectilesFired > 0 ? robot.TotalProjectilesFired.ToString() : "—";
-                lines.Add($"{robot.Id} {robot.Title}   {robot.Health}/{robot.MaxHealth}   {robot.Ammo}   {firedText}");
-                lines.Add(string.Empty);
+                var health = robot.HasHealthSample ? $"{robot.Health}/{robot.MaxHealth}" : "—";
+                lines.Add($"{robot.Id} {robot.Title}   {health}   {robot.Ammo}   {firedText}");
+                if (team.Robots.Count <= 6) lines.Add(string.Empty);
             }
             _teams[i].Text = string.Join("\n", lines);
         }
@@ -100,7 +93,7 @@ public partial class SettlementPanel : TerminalPanel
         var modeFooter = isLive ? "MQTT 实时数据" : "比赛数据快照";
         _comparison.Text =
             $"基地血量\n{state.Red.BaseHealth}  :  {state.Blue.BaseHealth}\n\n" +
-            $"前哨站血量\n{state.Red.OutpostHealth}  :  {state.Blue.OutpostHealth}\n\n" +
+            $"R / B 前哨血量\n{state.Red.OutpostHealth}  :  {state.Blue.OutpostHealth}\n\n" +
             $"总伤害\n{damageLine}\n\n" +
             $"累计控制度\n{cpLine}\n\n{modeFooter}";
     }

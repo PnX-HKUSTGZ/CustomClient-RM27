@@ -21,34 +21,32 @@ public sealed class PnxBinCodecTests
         Assert.True(mpc.IsHighSpeedSpin);
         Assert.Equal(6.2f, mpc.TargetOmegaRadPerSec, 2);
 
-        var hero = new HeroCustomTelemetry(2680, 4950, 4960, true, 3, -12, 18);
-        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaHero, 7, common, aim, hero, null, null, null, null, out var heroFrame, out var err));
+        var heavy = new HeavyCustomTelemetry(2680, 4950, 4960, true, 3, -12, 18);
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaHeavy, 7, common, aim, heavy, null, null, null, out var heavyFrame, out var err));
         Assert.Equal(string.Empty, err);
-        Assert.True(PnxBinCodec.TryDecodeDownlink(heroFrame, out var decodedHero, out err, 12.5));
-        Assert.Equal(common, decodedHero.Common);
-        Assert.Equal(aim, decodedHero.Aim);
-        Assert.Equal(mpc, decodedHero.AimMpc);
-        Assert.Equal(hero, decodedHero.Hero);
-        Assert.Null(decodedHero.Infantry);
+        Assert.True(PnxBinCodec.TryDecodeDownlink(heavyFrame, out var decodedHeavy, out err, 12.5));
+        Assert.Equal(common, decodedHeavy.Common);
+        Assert.Equal(aim, decodedHeavy.Aim);
+        Assert.Equal(mpc, decodedHeavy.AimMpc);
+        Assert.Equal(heavy, decodedHeavy.Heavy);
+        Assert.Null(decodedHeavy.Infantry);
 
         var infantry = new InfantryCustomTelemetry(-420, 94, 22, 51);
-        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaInfantry, 8, common, aim, null, infantry, null, null, null, out var infFrame, out err));
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaInfantry, 8, common, aim, null, infantry, null, null, out var infFrame, out err));
         Assert.True(PnxBinCodec.TryDecodeDownlink(infFrame, out var decodedInf, out err));
         Assert.Equal(infantry, decodedInf.Infantry);
 
         var sentry = new SentryCustomTelemetry(3, 1450, 820, true, 0x0209);
-        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaSentry, 9, common, null, null, null, sentry, null, null, out var sentryFrame, out err));
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaSentry, 9, common, null, null, null, sentry, null, out var sentryFrame, out err));
         Assert.True(PnxBinCodec.TryDecodeDownlink(sentryFrame, out var decodedSentry, out err));
         Assert.Equal(sentry, decodedSentry.Sentry);
         Assert.Null(decodedSentry.Aim);
 
-        var engineer = new EngineerCustomTelemetry(-150, 1200, -850, 430, -210, 960, 0x05, 86, 0x03, 2);
-        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaEngineer, 10, null, null, null, null, null, engineer, null, out var engFrame, out err));
-        Assert.True(PnxBinCodec.TryDecodeDownlink(engFrame, out var decodedEng, out err));
-        Assert.Equal(engineer, decodedEng.Engineer);
+        // RM2027 reserves robot ID 2 / schema 0x02.
+        Assert.Equal(0, PnxBinCodec.GetVehicleSectionLength(0x02));
 
         var dart = new DartCustomTelemetry(325, 3, -14, 2);
-        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaDart, 11, null, null, null, null, null, null, dart, out var dartFrame, out err));
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaDart, 11, null, null, null, null, null, dart, out var dartFrame, out err));
         Assert.True(PnxBinCodec.TryDecodeDownlink(dartFrame, out var decodedDart, out err));
         Assert.Equal(dart, decodedDart.Dart);
     }
@@ -57,7 +55,7 @@ public sealed class PnxBinCodecTests
     public void RejectsCrcErrorVersionMismatchAndInvalidBoundaries()
     {
         var common = new CommonVehicleExtension(22000, 70, 1, 0, 0, 0);
-        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaCommon, 1, common, null, null, null, null, null, null, out var validFrame, out _));
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaCommon, 1, common, null, null, null, null, null, out var validFrame, out _));
 
         // Corrupt CRC byte
         var badCrc = (byte[])validFrame.Clone();

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -27,11 +28,11 @@ public sealed class LocalRelayMultiClientTests
     private sealed class StubLiveTransport : ICommandTransport
     {
         public bool IsLive => true;
-        public List<string> ExecutedCommands { get; } = new();
+        public ConcurrentQueue<string> ExecutedCommands { get; } = new();
 
         public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
         {
-            ExecutedCommands.Add($"PurchaseAmmo:{amount}:{caliber}");
+            ExecutedCommands.Enqueue($"PurchaseAmmo:{amount}:{caliber}");
             return new CommandDispatchResult(true, $"已购买 {amount} 发 {caliber}mm");
         }
 
@@ -46,7 +47,7 @@ public sealed class LocalRelayMultiClientTests
         public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");
         public CommandDispatchResult SendCustomControl(byte[] data)
         {
-            ExecutedCommands.Add($"CustomControl:{data.Length}");
+            ExecutedCommands.Enqueue($"CustomControl:{data.Length}");
             return new CommandDispatchResult(true, "ok");
         }
     }
@@ -411,6 +412,18 @@ public sealed class LocalRelayMultiClientTests
         owner.Dispose();
         await WaitUntilAsync(() => server.ConnectedReplicaCount == 0, TimeSpan.FromSeconds(3));
         Assert.Equal("primary", arbiter.CustomControlOwnerId);
+
+        using var reconnected = new TcpClient();
+        await reconnected.ConnectAsync(IPAddress.Loopback, server.BoundPort, deadline.Token);
+        var reconnectedStream = reconnected.GetStream();
+        await RelayProtocol.WriteFrameAsync(reconnectedStream, RelayMessageType.Hello, hello, deadline.Token);
+        Assert.Equal(RelayMessageType.LeaseNotice, (await RelayProtocol.TryReadFrameAsync(reconnectedStream, deadline.Token))?.Type);
+        await RelayProtocol.WriteFrameAsync(reconnectedStream, RelayMessageType.LeaseRequest,
+            RelayProtocol.EncodeLeaseRequest("secondary", true), deadline.Token);
+        await WaitUntilAsync(() => arbiter.CustomControlOwnerId == "secondary", TimeSpan.FromSeconds(2));
+        server.Stop();
+        Assert.Equal(0, server.ConnectedReplicaCount);
+        Assert.Equal("primary", arbiter.CustomControlOwnerId);
     }
 
     [Fact]
@@ -490,6 +503,7 @@ public sealed class LocalRelayMultiClientTests
         Assert.True(outbox.TryWriteControl(new byte[] { 11 }));
         Assert.True(outbox.TryWriteStream(new byte[] { 2 }));
         Assert.True(outbox.TryWriteStream(new byte[] { 3 }));
+        Assert.False(outbox.TryWriteBestEffort(new byte[] { 99 }));
         Assert.False(outbox.TryWriteControl(new byte[] { 12 }));
 
         outbox.Complete();
@@ -503,6 +517,63 @@ public sealed class LocalRelayMultiClientTests
         }
 
         Assert.Equal(new byte[] { 10, 11, 2, 3 }, sent);
+    }
+
+    [Fact]
+    public async Task ReplicaSendCustomControlRejectsPayloadsOver60BytesAnd64KbWithoutThrowing()
+    {
+        var stubTransport = new StubLiveTransport();
+        var primaryId = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Primary);
+        var arbiter = new CommandArbiter(stubTransport, primaryId.InstanceId);
+        using var server = new LocalRelayServer(arbiter, 0, IPAddress.Loopback);
+        server.Start();
+
+        var replicaStore = new TerminalStore();
+        var replicaId = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary);
+        var dispatcher = new ImmediateDispatcher();
+        using var replica = new ReplicaTelemetrySource(
+            replicaStore,
+            dispatcher,
+            replicaId,
+            "127.0.0.1",
+            server.BoundPort);
+        replica.Start();
+
+        await WaitUntilAsync(() => replica.IsConnected, TimeSpan.FromSeconds(2));
+        Assert.True(await replica.RequestCustomControlLeaseAsync(true));
+        await WaitUntilAsync(() => replica.IsLocalCustomControlOwner, TimeSpan.FromSeconds(2));
+
+        var overLimit61 = replica.SendCustomControl(new byte[61]);
+        Assert.False(overLimit61.Accepted);
+
+        var overFrame70Kb = replica.SendCustomControl(new byte[70 * 1024]);
+        Assert.False(overFrame70Kb.Accepted);
+        Assert.Empty(stubTransport.ExecutedCommands);
+    }
+
+    [Fact]
+    public async Task OversizedDownlinkFrameDoesNotPoisonServerSnapshot()
+    {
+        var stubTransport = new StubLiveTransport();
+        var primaryId = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Primary);
+        using var server = new LocalRelayServer(new CommandArbiter(stubTransport, primaryId.InstanceId), 0, IPAddress.Loopback);
+        server.Start();
+
+        var validPayload = new GameStatus { CurrentRound = 2, CurrentStage = 4, StageCountdownSec = 180 }.ToByteArray();
+        server.BroadcastDownlink(Rm2027Topics.GameStatus, validPayload);
+        server.BroadcastDownlink(Rm2027Topics.GameStatus, new byte[RelayProtocol.MaxFrameLength + 128]);
+
+        var replicaStore = new TerminalStore();
+        var replicaId = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary);
+        using var replica = new ReplicaTelemetrySource(
+            replicaStore,
+            new ImmediateDispatcher(),
+            replicaId,
+            "127.0.0.1",
+            server.BoundPort);
+        replica.Start();
+
+        await WaitUntilAsync(() => replicaStore.State.RoundIndex == 2 && replicaStore.State.RemainingSeconds == 180, TimeSpan.FromSeconds(3));
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)

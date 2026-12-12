@@ -154,11 +154,11 @@ public static class RelayProtocol
         {
             return false;
         }
-        if (offset + len == framePayload.Length)
+        if ((long)offset + len == framePayload.Length)
         {
             ageMs = 0;
         }
-        else if (offset + len + 4 == framePayload.Length)
+        else if ((long)offset + len + 4 == framePayload.Length)
         {
             ageMs = Math.Max(0, BinaryPrimitives.ReadInt32BigEndian(framePayload.Slice(offset + len, 4)));
         }
@@ -212,7 +212,7 @@ public static class RelayProtocol
         offset += 8;
         var bodyLength = BinaryPrimitives.ReadInt32BigEndian(payload.Slice(offset, 4));
         offset += 4;
-        if (bodyLength < 0 || offset + bodyLength != payload.Length)
+        if (bodyLength < 0 || offset + (long)bodyLength != payload.Length)
         {
             return false;
         }
@@ -329,16 +329,8 @@ public static class RelayProtocol
         return Enum.IsDefined(kind);
     }
 
-    public static byte[] EncodeMapMarkerPayload(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam)
-    {
-        var buffer = new byte[14];
-        BinaryPrimitives.WriteSingleBigEndian(buffer.AsSpan(0, 4), position.X);
-        BinaryPrimitives.WriteSingleBigEndian(buffer.AsSpan(4, 4), position.Y);
-        buffer[8] = (byte)kind;
-        BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(9, 4), receiverId);
-        buffer[13] = (byte)activeTeam;
-        return buffer;
-    }
+    public static byte[] EncodeMapMarkerPayload(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) =>
+        EncodeMapMarkerPayload(position, kind, receiverId, activeTeam, enemyId: 0, ascii: 0);
 
     public static byte[] EncodeMapMarkerPayload(
         NormalizedPoint position,

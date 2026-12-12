@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using RmClient.Core.Events.Tactical;
 using RmClient.Core.State;
+using RmClient.Transport.Abstractions;
 using RmClient.Transport.MultiClient;
 using Xunit;
 
@@ -82,8 +83,8 @@ public sealed class TeamCoordinationTests
         Assert.Null(macroEvent);
         Assert.Null(store.State.TeamCoordination.ActiveFocus);
 
-        // Tactical macro ascii='F', enemyId=3 restores team focus
-        store.Bus.Publish(new RemoteMapMarkerReceivedEvent(new NormalizedPoint(0.7f, 0.25f), MapMarkerKind.Attack, EnemyId: 3, Mode: 1, MarkType: 1, AsciiCode: 'F'));
+        // Tactical macro ascii='F', enemyId=103 restores team focus and normalizes opponent ID to 3
+        store.Bus.Publish(new RemoteMapMarkerReceivedEvent(new NormalizedPoint(0.7f, 0.25f), MapMarkerKind.Attack, EnemyId: 103, Mode: 4, MarkType: 2, AsciiCode: 'F'));
         Assert.NotNull(macroEvent);
         Assert.Equal(TacticalMacroKind.FocusTarget, macroEvent!.Signal.Kind);
         Assert.Equal(3, store.State.TeamCoordination.ActiveFocus?.EnemyId);
@@ -95,11 +96,11 @@ public sealed class TeamCoordinationTests
         var hostStore = new TerminalStore();
         var clientStore = new TerminalStore();
 
-        using var host = new LanHubCoordinationTransport(hostStore, dispatcher: null, "127.0.0.1", 0, isHost: true);
+        using var host = new LanHubCoordinationTransport(hostStore, new ImmediateDispatcher(), "127.0.0.1", 0, isHost: true);
         host.Start();
         Assert.True(host.BoundPort > 0);
 
-        using var client = new LanHubCoordinationTransport(clientStore, dispatcher: null, "127.0.0.1", host.BoundPort, isHost: false);
+        using var client = new LanHubCoordinationTransport(clientStore, new ImmediateDispatcher(), "127.0.0.1", host.BoundPort, isHost: false);
         client.Start();
 
         var macroReceived = new TaskCompletionSource<TacticalMacroSignal>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -150,5 +151,65 @@ public sealed class TeamCoordinationTests
         Assert.True(gotHostState.PeerAims.TryGetValue(4, out var syncedAim));
         Assert.Equal((byte)1, syncedAim!.LockedEnemyId);
         Assert.True(syncedAim.IsFiring);
+    }
+
+    [Fact]
+    public void LanHubMacroRoundTripPreservesSpinFlagAndTruncatesUtf8Cleanly()
+    {
+        var signal = new TacticalMacroSignal(
+            TacticalMacroKind.FocusTarget,
+            SenderRobotId: 3,
+            EnemyId: 4,
+            Position: new NormalizedPoint(0.25f, 0.75f),
+            LogicalClock: 9,
+            ExpiresAtUnixSeconds: 500.0,
+            Note: new string('中', 120),
+            IsHighSpeedSpin: true);
+
+        var bytes = LanHubCoordinationTransport.EncodeMacro(signal);
+        Assert.Equal(34 + bytes[33], bytes.Length);
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro(bytes, out var decoded));
+        Assert.True(decoded.IsHighSpeedSpin);
+        Assert.Equal(TacticalMacroKind.FocusTarget, decoded.Kind);
+        Assert.DoesNotContain('\uFFFD', decoded.Note);
+
+        var plain = LanHubCoordinationTransport.EncodeMacro(signal with { Note = "plain", IsHighSpeedSpin = false });
+        Assert.Equal(39, plain.Length);
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro(plain, out var plainDecoded));
+        Assert.False(plainDecoded.IsHighSpeedSpin);
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro([.. plain, 1], out var extendedDecoded));
+        Assert.True(extendedDecoded.IsHighSpeedSpin);
+    }
+
+    [Fact]
+    public void MapClickTransportResetsClockOnStop()
+    {
+        var store = new TerminalStore();
+        var restartedCount = 0;
+        using var transport = new MapClickCoordinationTransport(store, _ => restartedCount++);
+        transport.Start();
+        transport.PublishMacro(new TacticalMacroSignal(TacticalMacroKind.FocusTarget, 3, 4, new NormalizedPoint(0.5f, 0.5f), 5, 100.0, "first", false));
+        transport.Stop();
+        transport.Start();
+        transport.PublishMacro(new TacticalMacroSignal(TacticalMacroKind.FocusTarget, 3, 4, new NormalizedPoint(0.5f, 0.5f), 1, 100.0, "after-reset", false));
+        Assert.Equal(2, restartedCount);
+    }
+
+    [Fact]
+    public void MapClickTransportDeduplicatesRepeatedRemoteMarkers()
+    {
+        var store = new TerminalStore();
+        var received = 0;
+        using var sub = store.Bus.Subscribe<TacticalMacroReceivedEvent>(_ => received++);
+        using var transport = new MapClickCoordinationTransport(store);
+        transport.Start();
+
+        var marker = new RemoteMapMarkerReceivedEvent(new NormalizedPoint(0.5f, 0.5f), MapMarkerKind.Alert, 104, 4, 0, (byte)'F');
+        store.Bus.Publish(marker);
+        store.Bus.Publish(marker);
+
+        Assert.Equal(1, received);
+        Assert.Single(store.State.TeamCoordination.RecentMacros);
+        Assert.Equal(4, store.State.TeamCoordination.RecentMacros[0].EnemyId);
     }
 }

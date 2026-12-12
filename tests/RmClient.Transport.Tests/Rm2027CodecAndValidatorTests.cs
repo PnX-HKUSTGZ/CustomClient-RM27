@@ -13,6 +13,51 @@ namespace RmClient.Transport.Tests;
 public sealed class Rm2027CodecAndValidatorTests
 {
     [Fact]
+    public void AppendixIdsSeparateStructuresFromMqttClients()
+    {
+        for (var id = 0; id <= 200; id++)
+        {
+            var local = id >= 100 ? id - 100 : id;
+            var robot = local is 1 or >= 3 and <= 9;
+            var unit = robot || local is 10 or 11;
+            Assert.Equal(unit, Rm2027Ids.TryParseProtocolRobotId(id, out var team, out var parsed));
+            Assert.Equal(robot, Rm2027Ids.TryParseClientId(id.ToString(), out _, out _));
+            if (unit)
+            {
+                Assert.Equal(local, parsed);
+                Assert.Equal(id, Rm2027Ids.ToProtocolRobotId(team, parsed));
+            }
+        }
+        Assert.Equal(0, Rm2027Ids.ToProtocolRobotId(TeamSide.Blue, 99));
+        Assert.Throws<ArgumentException>(() => new RmClient.Transport.Mqtt.MqttTransportOptions { ClientId = "102" });
+    }
+
+    [Fact]
+    public void DownlinkDecoderChecksShapeBeforeDispatch()
+    {
+        IMessage[] invalid =
+        [
+            new GlobalUnitStatus { RobotHealth = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } },
+            new RadarInfoToClient { RadarSingleRobotInfo = { new RadarInfoToClient.Types.RadarSingleRobotInfo() } },
+            new MapClickInfo { RobotId = ByteString.CopyFrom(new byte[6]) },
+            new GlobalSpecialMechanism { MechanismId = { 3, 4 }, MechanismTimeSec = { -8 } },
+            new CustomByteBlock { Data = ByteString.CopyFrom(new byte[301]) },
+        ];
+        foreach (var bad in invalid)
+        {
+            Assert.False(Rm2027Codec.TryDecodeDownlink(bad.Descriptor.Name, bad.ToByteArray(),
+                RadarWireFormat.NestedMessage, out var decoded, out var error));
+            Assert.Null(decoded);
+            Assert.NotEmpty(error);
+        }
+        var flat = new RmRadarFlat.RadarInfoToClient { RadarSingleRobotInfo = { 10, 20, 0 } };
+        Assert.False(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.RadarInfoToClient, flat.ToByteArray(),
+            RadarWireFormat.FlatPackedUint32, out _, out _));
+        Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.GlobalUnitStatus,
+            new GlobalUnitStatus { TotalCPAlly = 45 }.ToByteArray(), RadarWireFormat.NestedMessage, out _, out _));
+    }
+
+    [Fact]
     public void All32ProtocolMessagesRoundTripThroughCodec()
     {
         IMessage[] uplinks =
@@ -132,8 +177,8 @@ public sealed class Rm2027CodecAndValidatorTests
         Assert.False(Rm2027Validator.Validate(new CustomByteBlock { Data = ByteString.CopyFrom(new byte[301]) }).IsValid);
 
         // MapClickCmd: robot_id exactly 7 bytes.
-        Assert.True(Rm2027Validator.Validate(new MapClickCmd { RobotId = ByteString.CopyFrom(new byte[7]) }).IsValid);
-        Assert.False(Rm2027Validator.Validate(new MapClickCmd { RobotId = ByteString.CopyFrom(new byte[6]) }).IsValid);
+        Assert.True(Rm2027Validator.Validate(new MapClickCmd { RobotId = ByteString.CopyFrom(new byte[7]), Mode = 1 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new MapClickCmd { RobotId = ByteString.CopyFrom(new byte[6]), Mode = 1 }).IsValid);
 
         // KeyboardMouseControl: bit 0..15 only.
         Assert.True(Rm2027Validator.Validate(new KeyboardMouseControl { KeyboardValue = 0xFFFF }).IsValid);
@@ -153,11 +198,70 @@ public sealed class Rm2027CodecAndValidatorTests
         badUnit.RobotHealth.Add(100);
         Assert.False(Rm2027Validator.Validate(badUnit).IsValid);
 
-        // UplinkBuilder rejects RM2027-removed exchanges.
-        Assert.False(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.AirSupport, out _, out _));
-        Assert.False(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.Energy, out _, out _));
+        // Rm2027Ids rejects reserved RM2027 robot IDs 2 and 102.
+        Assert.True(Rm2027Ids.IsReservedRobotId(2));
+        Assert.True(Rm2027Ids.IsReservedRobotId(102));
+        Assert.False(Rm2027Ids.TryParseProtocolRobotId(2, out _, out _));
+        Assert.False(Rm2027Ids.TryParseProtocolRobotId(102, out _, out _));
+        Assert.False(Rm2027Ids.TryParseClientId("2", out _, out _));
+        Assert.False(Rm2027Ids.TryParseClientId("102", out _, out _));
+        Assert.Equal(0, Rm2027Ids.ToProtocolRobotId(TeamSide.Red, 2));
+        Assert.Equal(0, Rm2027Ids.ToProtocolRobotId(TeamSide.Blue, 2));
+
+        // UplinkBuilder accepts Ammo/Health and rejects undefined exchange kinds.
+        Assert.False(Rm2027UplinkBuilder.TryBuildRemoteExchange((RemoteExchangeKind)99, out _, out _));
         Assert.True(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.Ammo, out var ammoCmd, out _));
         Assert.Equal(5u, ammoCmd.CmdType);
+        Assert.True(Rm2027UplinkBuilder.TryBuildRemoteExchange(RemoteExchangeKind.Health, out var healthCmd, out _));
+        Assert.Equal(6u, healthCmd.CmdType);
+
+        // DartCommand valid target_id is 1..5.
+        Assert.True(Rm2027Validator.Validate(new DartCommand { TargetId = 1, Open = true }).IsValid);
+        Assert.True(Rm2027Validator.Validate(new DartCommand { TargetId = 5, Open = false }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new DartCommand { TargetId = 0, Open = true }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new DartCommand { TargetId = 6, Open = true }).IsValid);
+        Assert.False(Rm2027UplinkBuilder.TryBuildDartCommand(0, true, false, out _, out _));
+        Assert.True(Rm2027UplinkBuilder.TryBuildDartCommand(2, true, false, out var dartCmd, out _));
+        Assert.Equal(2u, dartCmd.TargetId);
+
+        // MapClickCmd custom mode=4 allows 'L' and rejects 'B', and converts enemy ID to opponent protocol ID.
+        Assert.True(Rm2027Validator.Validate(new MapClickCmd
+        {
+            RobotId = ByteString.CopyFrom(new byte[7]),
+            Mode = 4,
+            Type = 2,
+            EnemyId = 104,
+            Ascii = (uint)'L',
+        }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new MapClickCmd
+        {
+            RobotId = ByteString.CopyFrom(new byte[7]),
+            Mode = 4,
+            Type = 2,
+            EnemyId = 104,
+            Ascii = (uint)'B',
+        }).IsValid);
+        Assert.True(Rm2027UplinkBuilder.TryBuildMapClick(
+            new NormalizedPoint(0.5f, 0.5f), MapMarkerKind.Attack, 3, TeamSide.Red,
+            enemyId: 4, ascii: 'L', out var mapCmd, out _));
+        Assert.Equal(4u, mapCmd.Mode);
+        Assert.Equal(2u, mapCmd.Type);
+        Assert.Equal(104u, mapCmd.EnemyId);
+        Assert.Equal((uint)'L', mapCmd.Ascii);
+
+        // RobotPerformanceSelectionCommand: Shooter/Chassis must be 1..2 (0 rejected per RM2027 §2.2.23).
+        Assert.True(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 2, SentryControl = 0 }).IsValid);
+        Assert.True(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 2, Chassis = 1, SentryControl = 1 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 0, Chassis = 1, SentryControl = 0 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 0, SentryControl = 0 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 3, Chassis = 1, SentryControl = 0 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 1, SentryControl = 2 }).IsValid);
+        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(0, 1, 0, out _, out _));
+        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(1, 0, 0, out _, out _));
+        Assert.True(Rm2027UplinkBuilder.TryBuildPerformanceSelection(2, 1, 1, out var perfCmd, out _));
+        Assert.Equal(2u, perfCmd.Shooter);
+        Assert.Equal(1u, perfCmd.Chassis);
+        Assert.Equal(1u, perfCmd.SentryControl);
     }
 
     private static RadarInfoToClient BuildNestedRadar()

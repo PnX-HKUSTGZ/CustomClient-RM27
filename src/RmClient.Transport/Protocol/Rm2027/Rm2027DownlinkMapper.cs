@@ -74,41 +74,58 @@ public static class Rm2027DownlinkMapper
                 store.Bus.Publish(new CustomByteBlockReceivedEvent(m.Data.ToByteArray()));
                 break;
             case TechCoreMotionStateSync m:
-                store.Bus.Publish(new TechCoreMotionUpdatedEvent(
-                    (int)m.MaximumDifficultyLevel,
-                    (int)m.BasicState,
-                    (int)m.PutinState,
-                    (int)m.MoveState,
-                    (int)m.RotateState,
-                    (int)m.EnemyCoreStatus,
-                    (int)m.RemainTimeAll,
-                    (int)m.RemainTimeStep));
+            {
+                var cur = store.State.TechCoreMotion;
+                store.UpdateTechCoreMotion(
+                    m.HasMaximumDifficultyLevel ? (int)m.MaximumDifficultyLevel : cur.MaxDifficultyLevel,
+                    m.HasBasicState ? (int)m.BasicState : cur.BasicState,
+                    m.HasPutinState ? (int)m.PutinState : cur.PutInState,
+                    m.HasMoveState ? (int)m.MoveState : cur.MoveState,
+                    m.HasRotateState ? (int)m.RotateState : cur.RotateState,
+                    m.HasEnemyCoreStatus ? (int)m.EnemyCoreStatus : cur.EnemyCoreStatus,
+                    m.HasRemainTimeAll ? (int)m.RemainTimeAll : cur.RemainTimeAllSeconds,
+                    m.HasRemainTimeStep ? (int)m.RemainTimeStep : cur.RemainTimeStepSeconds);
                 break;
-            case RobotPerformanceSelectionSync m:
-                store.Bus.Publish(new PerformanceSelectionUpdatedEvent(
-                    (int)m.Shooter,
-                    (int)m.Chassis,
-                    (int)m.SentryControl));
+            }
+            case RobotPerformanceSelectionSync m when store.State.ActiveRobotId is 3 or 4 or 5:
+            {
+                var cur = store.State.PerformanceSelection;
+                store.UpdatePerformanceSelection(
+                    m.HasShooter ? (int)m.Shooter : cur.Shooter,
+                    m.HasChassis ? (int)m.Chassis : cur.Chassis,
+                    m.HasSentryControl ? (int)m.SentryControl : cur.SentryControl);
                 break;
+            }
             case RuneStatusSync m:
-                store.SetModuleStatus("rune", m.RuneStatus == 1 || m.RuneStatus == 2);
-                store.Bus.Publish(new RuneStatusUpdatedEvent(
-                    (int)m.RuneStatus,
-                    (int)m.ActivatedArms,
-                    m.AverageRings));
+            {
+                var cur = store.State.Rune;
+                var avgRings = m.HasAverageRings && float.IsFinite(m.AverageRings) ? m.AverageRings : cur.AverageRings;
+                store.UpdateRuneStatus(
+                    m.HasRuneStatus ? (int)m.RuneStatus : cur.RuneStatus,
+                    m.HasActivatedArms ? (int)m.ActivatedArms : cur.ActivatedArms,
+                    avgRings);
                 break;
+            }
             case SentryStatusSync m:
-                store.Bus.Publish(new SentryStatusUpdatedEvent(
-                    (int)m.PostureId,
-                    m.IsWeakened,
-                    m.IsPowered));
+            {
+                var cur = store.State.Sentry;
+                store.UpdateSentryStatus(
+                    m.HasPostureId ? (int)m.PostureId : cur.PostureId,
+                    m.HasIsWeakened ? m.IsWeakened : cur.IsWeakened,
+                    m.HasIsPowered ? m.IsPowered : cur.IsPowered);
                 break;
+            }
             case DartSelectTargetStatusSync m:
-                store.Bus.Publish(new DartStatusUpdatedEvent((int)m.TargetId, m.Open != 0));
+            {
+                var cur = store.State.Dart;
+                store.UpdateDartStatus(
+                    m.HasTargetId ? (int)m.TargetId : cur.TargetId,
+                    m.HasOpen ? (int)m.Open : cur.GateState);
                 break;
+            }
             case SentryCtrlResult m:
                 store.AppendSystemEvent($"哨兵控制指令 #{m.CommandId} 回执：代码 {m.ResultCode}");
-                store.Bus.Publish(new SentryControlResultEvent((int)m.CommandId, (int)m.ResultCode));
+                store.UpdateSentryControlResult((int)m.CommandId, (int)m.ResultCode);
                 break;
         }
     }
@@ -118,15 +135,15 @@ public static class Rm2027DownlinkMapper
         var state = store.State;
         var currentRound = m.HasCurrentRound ? (int)m.CurrentRound : state.RoundIndex;
         var totalRounds = m.HasTotalRounds ? (int)m.TotalRounds : state.TotalRounds;
-        var currentStage = m.HasCurrentStage ? (int)m.CurrentStage : state.CurrentStage;
+        var newRound = currentRound != state.RoundIndex;
+        var currentStage = m.HasCurrentStage ? (int)m.CurrentStage : newRound ? 0 : state.CurrentStage;
         var countdown = m.HasStageCountdownSec ? m.StageCountdownSec : state.RemainingSeconds;
         var elapsed = m.HasStageElapsedSec ? m.StageElapsedSec : state.StageElapsedSeconds;
         var isPaused = m.HasIsPaused ? m.IsPaused : state.MatchPaused;
-        var gameResult = m.HasGameResult ? (int)m.GameResult : state.GameResult;
-        var endReason = m.HasEndReason ? (int)m.EndReason : state.EndReason;
+        var gameResult = m.HasGameResult ? (int)m.GameResult : newRound ? 255 : state.GameResult;
+        var endReason = m.HasEndReason ? (int)m.EndReason : newRound ? 255 : state.EndReason;
 
-        store.UpdateClock(countdown, currentRound);
-        store.UpdateMatchStage(currentRound, totalRounds, currentStage, elapsed, isPaused, gameResult, endReason);
+        store.UpdateGameStatus(currentRound, totalRounds, currentStage, countdown, elapsed, isPaused, gameResult, endReason);
 
         if (m.HasRedScore)
         {
@@ -188,9 +205,9 @@ public static class Rm2027DownlinkMapper
             var maxHp = existing is not null && existing.MaxHealth > 0
                 ? Math.Max(existing.MaxHealth, hp)
                 : Math.Max(hp, 1);
-            var online = side == allySide && robotId == store.State.ActiveRobotId
-                ? (existing?.Online ?? hp > 0)
-                : hp > 0;
+            bool? online = side == allySide && robotId == store.State.ActiveRobotId
+                ? null
+                : (existing?.Online ?? false) || hp > 0;
             store.UpdateRobotHealth(side, robotId, hp, maxHp, online);
         }
 
@@ -227,31 +244,33 @@ public static class Rm2027DownlinkMapper
             // Keep sign: <0 opponent progressing, >0 ally progressing, 0 unchanged.
             times[i] = m.MechanismTimeSec[i];
         }
-        store.Bus.Publish(new SpecialMechanismUpdatedEvent(ids, times));
+        store.UpdateSpecialMechanisms(ids, times);
     }
 
     private static void ApplyEvent(TerminalStore store, Event m)
     {
         var eventId = m.HasEventId ? m.EventId : 0;
-        var param = m.HasParam ? m.Param : string.Empty;
-        var text = FormatEventText(eventId, param);
+        var param = m.HasParam ? m.Param.Trim() : string.Empty;
+        var (text, tone) = DescribeEvent(eventId, param);
         store.SetRobotMessage(text);
         store.AppendSystemEvent(text);
+        store.PushFloatingEvent(eventId, text, tone);
     }
 
     private static void ApplyRobotInjuryStat(TerminalStore store, RobotInjuryStat m)
     {
+        var cur = store.State.InjuryStat;
         var summary = new RobotInjurySummary(
-            (int)m.TotalDamage,
-            (int)m.CollisionDamage,
-            (int)m.SmallProjectileDamage,
-            (int)m.LargeProjectileDamage,
-            (int)m.DartSplashDamage,
-            (int)m.ModuleOfflineDamage,
-            (int)m.OfflineDamage,
-            (int)m.PenaltyDamage,
-            (int)m.ServerKillDamage,
-            (int)m.KillerId);
+            m.HasTotalDamage ? (int)m.TotalDamage : cur.TotalDamage,
+            m.HasCollisionDamage ? (int)m.CollisionDamage : cur.CollisionDamage,
+            m.HasSmallProjectileDamage ? (int)m.SmallProjectileDamage : cur.SmallProjectileDamage,
+            m.HasLargeProjectileDamage ? (int)m.LargeProjectileDamage : cur.LargeProjectileDamage,
+            m.HasDartSplashDamage ? (int)m.DartSplashDamage : cur.DartSplashDamage,
+            m.HasModuleOfflineDamage ? (int)m.ModuleOfflineDamage : cur.ModuleOfflineDamage,
+            m.HasOfflineDamage ? (int)m.OfflineDamage : cur.OfflineDamage,
+            m.HasPenaltyDamage ? (int)m.PenaltyDamage : cur.PenaltyDamage,
+            m.HasServerKillDamage ? (int)m.ServerKillDamage : cur.ServerKillDamage,
+            m.HasKillerId ? (int)m.KillerId : cur.KillerId);
         store.UpdateRobotInjuryStat(summary);
     }
 
@@ -272,13 +291,15 @@ public static class Rm2027DownlinkMapper
         var side = store.State.ActiveTeam;
         var robotId = store.State.ActiveRobotId;
 
-        if (m.HasRobotId && Rm2027Ids.TryParseProtocolRobotId((int)m.RobotId, out var parsedSide, out var parsedId))
+        if (m.HasRobotId)
         {
-            if (store.SelectRobot(parsedId, parsedSide))
+            if (!Rm2027Ids.TryParseProtocolRobotId((int)m.RobotId, out var parsedSide, out var parsedId)
+                || !store.SelectRobot(parsedId, parsedSide))
             {
-                side = parsedSide;
-                robotId = parsedId;
+                return;
             }
+            side = parsedSide;
+            robotId = parsedId;
         }
 
         var robot = store.State.GetTeam(side).FindRobot(robotId);
@@ -290,18 +311,37 @@ public static class Rm2027DownlinkMapper
         var level = m.HasLevel ? (int)m.Level : robot.Level;
         var maxHealth = m.HasMaxHealth ? (int)m.MaxHealth : robot.MaxHealth;
         var heatLimit = m.HasMaxHeat ? m.MaxHeat : robot.HeatLimit;
-        var cooldown = m.HasHeatCooldownRate ? m.HeatCooldownRate : robot.HeatCooldownRate;
+        var cooldown = m.HasHeatCooldownRate && float.IsFinite(m.HeatCooldownRate)
+            ? m.HeatCooldownRate
+            : robot.HeatCooldownRate;
         var powerLimit = m.HasMaxPower ? m.MaxPower : robot.PowerLimit;
         var bufferLimit = m.HasMaxBufferEnergy ? m.MaxBufferEnergy : robot.BufferEnergyLimit;
         var chassisLimit = m.HasMaxChassisEnergy ? m.MaxChassisEnergy : robot.ChassisEnergyLimit;
 
         store.UpdateRobotLimits(side, robotId, level, maxHealth, heatLimit, cooldown, powerLimit, bufferLimit, chassisLimit);
 
+        if (robotId is 3 or 4 or 5 && (m.HasPerformanceSystemShooter || m.HasPerformanceSystemChassis))
+        {
+            var perf = store.State.PerformanceSelection;
+            store.UpdatePerformanceSelection(
+                m.HasPerformanceSystemShooter ? (int)m.PerformanceSystemShooter : perf.Shooter,
+                m.HasPerformanceSystemChassis ? (int)m.PerformanceSystemChassis : perf.Chassis,
+                perf.SentryControl);
+        }
+
+        if (m.HasAliveState)
+        {
+            var aliveState = (int)m.AliveState;
+            store.UpdateRobotInvincibility(side, robotId, robot.IsInvincible, aliveState);
+        }
+
         if (m.HasConnectionState || m.HasAliveState)
         {
             var online = m.HasConnectionState ? m.ConnectionState == 1 : robot.Online;
-            var health = m.HasAliveState && m.AliveState == 2 ? 0 : robot.Health;
-            store.UpdateRobotHealth(side, robotId, health, maxHealth, online);
+            var dead = m.HasAliveState && m.AliveState == 2;
+            var revived = m.HasAliveState && m.AliveState == 1 && robot.IsDead;
+            store.UpdateRobotHealth(side, robotId, dead ? 0 : robot.Health, maxHealth, online,
+                hasHealthSample: dead || (robot.HasHealthSample && !revived));
         }
     }
 
@@ -318,13 +358,14 @@ public static class Rm2027DownlinkMapper
         if (m.HasCurrentHealth)
         {
             var maxHp = Math.Max(robot.MaxHealth, (int)m.CurrentHealth);
-            var nextOnline = m.CurrentHealth > 0 ? true : robot.Online;
-            store.UpdateRobotHealth(side, robotId, (int)m.CurrentHealth, maxHp, nextOnline);
+            store.UpdateRobotHealth(side, robotId, (int)m.CurrentHealth, maxHp);
         }
 
         // Note: RobotDynamicStatus.reserved (field 4) is reserved in RM2027 and must NOT be treated as chassis energy.
-        var heat = m.HasCurrentHeat ? m.CurrentHeat : robot.Heat;
-        store.UpdateRobotHeatAndPower(side, robotId, heat, robot.Power);
+        if (m.HasCurrentHeat && float.IsFinite(m.CurrentHeat))
+        {
+            store.UpdateRobotHeatAndPower(side, robotId, m.CurrentHeat, robot.Power);
+        }
 
         if (m.HasCurrentBufferEnergy)
         {
@@ -334,7 +375,9 @@ public static class Rm2027DownlinkMapper
         if (m.HasRemainingAmmo || m.HasLastProjectileFireRate)
         {
             var ammo = m.HasRemainingAmmo ? (int)m.RemainingAmmo : robot.Ammo;
-            var muzzleSpeed = m.HasLastProjectileFireRate ? m.LastProjectileFireRate : robot.MuzzleSpeed;
+            var muzzleSpeed = m.HasLastProjectileFireRate && float.IsFinite(m.LastProjectileFireRate)
+                ? m.LastProjectileFireRate
+                : robot.MuzzleSpeed;
             store.UpdateRobotAmmo(side, robotId, ammo, muzzleSpeed);
         }
 
@@ -373,18 +416,20 @@ public static class Rm2027DownlinkMapper
         if (m.HasSmallShooter)
         {
             store.SetModuleStatus("small_shooter", m.SmallShooter == 1);
+            store.SetModuleStatus("small_shooter_fault", m.SmallShooter == 2);
         }
         if (m.HasBigShooter)
         {
             store.SetModuleStatus("big_shooter", m.BigShooter == 1);
+            store.SetModuleStatus("big_shooter_fault", m.BigShooter == 2);
         }
         if (m.HasSmallShooter || m.HasBigShooter)
         {
-            var hasOnline = (m.HasSmallShooter && m.SmallShooter == 1)
-                            || (m.HasBigShooter && m.BigShooter == 1);
-            var hasFault = (m.HasSmallShooter && m.SmallShooter == 2)
-                           || (m.HasBigShooter && m.BigShooter == 2);
-            store.SetModuleStatus("shooter", hasOnline && !hasFault);
+            var smallOnline = store.State.Modules.TryGetValue("small_shooter", out var s) && s;
+            var bigOnline = store.State.Modules.TryGetValue("big_shooter", out var b) && b;
+            var smallFault = store.State.Modules.TryGetValue("small_shooter_fault", out var sf) && sf;
+            var bigFault = store.State.Modules.TryGetValue("big_shooter_fault", out var bf) && bf;
+            store.SetModuleStatus("shooter", (smallOnline || bigOnline) && !smallFault && !bigFault);
         }
         if (m.HasUwb)
         {
@@ -419,19 +464,31 @@ public static class Rm2027DownlinkMapper
         var side = store.State.ActiveTeam;
         var robotId = store.State.ActiveRobotId;
 
-        if (m.HasRobotId && m.RobotId > 0 && Rm2027Ids.TryParseProtocolRobotId((int)m.RobotId, out var parsedSide, out var parsedId))
+        if (m.HasRobotId && m.RobotId > 0)
         {
+            if (!Rm2027Ids.TryParseProtocolRobotId((int)m.RobotId, out var parsedSide, out var parsedId))
+            {
+                return;
+            }
             side = parsedSide;
             robotId = parsedId;
         }
 
         if (m.HasX || m.HasY)
         {
-            var pos = Rm2027Ids.WorldMetersToNormalized(m.X, m.Y);
+            if ((m.HasX && !float.IsFinite(m.X)) || (m.HasY && !float.IsFinite(m.Y)))
+            {
+                return;
+            }
+            var existing = store.State.GetTeam(side).FindRobot(robotId)?.MapPosition ?? NormalizedPoint.Zero;
+            var mapped = Rm2027Ids.WorldMetersToNormalized(m.X, m.Y);
+            var pos = new NormalizedPoint(
+                m.HasX ? mapped.X : existing.X,
+                m.HasY ? mapped.Y : existing.Y);
             store.UpdateRobotPosition(side, robotId, pos);
         }
 
-        if (m.HasYaw)
+        if (m.HasYaw && float.IsFinite(m.Yaw))
         {
             store.UpdateRobotYaw(side, robotId, m.Yaw);
         }
@@ -439,21 +496,29 @@ public static class Rm2027DownlinkMapper
 
     private static void ApplyBuff(TerminalStore store, Buff m)
     {
+        if (!m.HasBuffType)
+        {
+            return;
+        }
         var side = store.State.ActiveTeam;
         var robotId = store.State.ActiveRobotId;
-        if (m.HasRobotId && Rm2027Ids.TryParseProtocolRobotId((int)m.RobotId, out var parsedSide, out var parsedId))
+        if (m.HasRobotId && m.RobotId > 0)
         {
+            if (!Rm2027Ids.TryParseProtocolRobotId((int)m.RobotId, out var parsedSide, out var parsedId))
+            {
+                return;
+            }
             side = parsedSide;
             robotId = parsedId;
         }
 
-        store.Bus.Publish(new RobotBuffUpdatedEvent(
+        store.UpdateRobotBuff(
             side,
             robotId,
             (int)m.BuffType,
-            m.BuffLevel,
-            (int)m.BuffMaxTime,
-            (int)m.BuffLeftTime));
+            m.HasBuffLevel ? m.BuffLevel : 0,
+            m.HasBuffMaxTime ? (int)m.BuffMaxTime : 0,
+            m.HasBuffLeftTime ? (int)m.BuffLeftTime : 0);
     }
 
     private static void ApplyPenaltyInfo(TerminalStore store, PenaltyInfo m)
@@ -461,10 +526,7 @@ public static class Rm2027DownlinkMapper
         var text = $"判罚通知：类型 {m.PenaltyType}，时长 {m.PenaltyEffectSec}s（累计 {m.TotalPenaltyNum} 次）";
         store.SetRobotMessage(text);
         store.AppendSystemEvent(text);
-        store.Bus.Publish(new PenaltyReceivedEvent(
-            (int)m.PenaltyType,
-            (int)m.PenaltyEffectSec,
-            (int)m.TotalPenaltyNum));
+        store.UpdatePenalty((int)m.PenaltyType, (int)m.PenaltyEffectSec, (int)m.TotalPenaltyNum);
     }
 
     private static void ApplyRobotPathPlanInfo(TerminalStore store, RobotPathPlanInfo m)
@@ -479,17 +541,21 @@ public static class Rm2027DownlinkMapper
         {
             oy[i] = m.OffsetY[i];
         }
-        store.Bus.Publish(new RobotPathPlanReceivedEvent(
+        store.UpdateRobotPathPlan(
             (int)m.Intention,
             (int)m.StartPosX,
             (int)m.StartPosY,
             ox,
             oy,
-            (int)m.SenderId));
+            (int)m.SenderId);
     }
 
     private static void ApplyMapClickInfo(TerminalStore store, MapClickInfo m)
     {
+        if (!float.IsFinite(m.MapX) || !float.IsFinite(m.MapY))
+        {
+            return;
+        }
         var pos = Rm2027Ids.WorldMetersToNormalized(m.MapX, m.MapY);
         var kind = m.Mode switch
         {
@@ -533,13 +599,38 @@ public static class Rm2027DownlinkMapper
         store.Bus.Publish(new RadarPositionsUpdatedEvent(samples.ToArray()));
     }
 
-    private static string FormatEventText(int eventId, string param)
+    private static (string Text, FloatingEventTone Tone) DescribeEvent(int eventId, string param)
     {
-        var suffix = string.IsNullOrWhiteSpace(param) ? string.Empty : $"（{param}）";
-        return eventId switch
+        // Event codes are absolute team colors, unlike GlobalUnitStatus control values.
+        var control = (eventId, param) switch
+        {
+            (5 or 6, "1") or (8, "2") => ("红方临时控制", FloatingEventTone.Red),
+            (5 or 6, "2") or (7, "1") => ("红方完全控制", FloatingEventTone.Red),
+            (5 or 6, "3") or (7, "2") => ("蓝方临时控制", FloatingEventTone.Blue),
+            (5 or 6, "4") or (8, "1") => ("蓝方完全控制", FloatingEventTone.Blue),
+            _ => (string.Empty, FloatingEventTone.Neutral),
+        };
+        if (control.Item1.Length > 0)
+        {
+            var area = eventId switch { 5 => "R 前哨", 6 => "B 前哨", 7 => "R 基地", _ => "B 基地" };
+            return ($"{area}阵地 · {control.Item1}", control.Item2);
+        }
+
+        var suffix = param.Length == 0 ? string.Empty : $"（{param}）";
+        var tone = eventId switch
+        {
+            2 or 9 or 11 or 14 => FloatingEventTone.Negative,
+            4 or 16 => FloatingEventTone.Positive,
+            15 when param == "0" => FloatingEventTone.Positive,
+            15 when param is "1" or "2" or "3" or "4" or "5" or "6" or "7" or "8" => FloatingEventTone.Negative,
+            _ => FloatingEventTone.Neutral,
+        };
+        var text = eventId switch
         {
             1 => $"击杀事件{suffix}",
-            2 => $"前哨站被摧毁{suffix}",
+            2 when param == "11" => "R 前哨被摧毁",
+            2 when param == "111" => "B 前哨被摧毁",
+            2 => $"前哨被摧毁{suffix}",
             3 => $"大能量机关灯臂变化{suffix}",
             4 => $"能量机关已激活{suffix}",
             5 => $"R 前哨阵地控制变更{suffix}",
@@ -547,14 +638,27 @@ public static class Rm2027DownlinkMapper
             7 => $"R 基地阵地控制变更{suffix}",
             8 => $"B 基地阵地控制变更{suffix}",
             9 => $"飞镖命中事件{suffix}",
-            10 => $"飞镖闸门状态变化{suffix}",
+            10 => $"对方飞镖闸门状态变化{suffix}",
             11 => $"基地受到攻击{suffix}",
-            12 => $"前哨站停止旋转{suffix}",
-            13 => $"基地护甲展开{suffix}",
+            12 => $"对方前哨停止旋转{suffix}",
+            13 => $"对方基地护甲展开{suffix}",
             14 => $"重装战亡临时激活（强制退出缓冲期）{suffix}",
-            15 => $"装配结果{suffix}",
+            15 => param switch
+            {
+                "0" => "装配成功",
+                "1" => "装配结束 · 已拔出",
+                "2" => "装配超时",
+                "3" => "装配结束 · 离开装配区过久",
+                "4" => "装配结束 · 重装战亡",
+                "5" => "装配结束 · 四级难度协作超时",
+                "6" => "装配结束 · 主动退出",
+                "7" => "装配结算时未检测到能量单元",
+                "8" => "缓冲期到期 · 装配强制结束",
+                _ => $"装配结果{suffix}",
+            },
             16 => $"重装成功安装模块化 42mm 发射机构{suffix}",
             _ => $"比赛事件 #{eventId}{suffix}",
         };
+        return (text, tone);
     }
 }

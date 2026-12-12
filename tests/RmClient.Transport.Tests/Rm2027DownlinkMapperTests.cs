@@ -11,6 +11,58 @@ namespace RmClient.Transport.Tests;
 
 public sealed class Rm2027DownlinkMapperTests
 {
+    [Theory]
+    [InlineData(5, "4", "R 前哨阵地 · 蓝方完全控制", FloatingEventTone.Blue)]
+    [InlineData(6, "1", "B 前哨阵地 · 红方临时控制", FloatingEventTone.Red)]
+    [InlineData(7, "2", "R 基地阵地 · 蓝方临时控制", FloatingEventTone.Blue)]
+    [InlineData(8, "2", "B 基地阵地 · 红方临时控制", FloatingEventTone.Red)]
+    [InlineData(15, "0", "装配成功", FloatingEventTone.Positive)]
+    [InlineData(15, "2", "装配超时", FloatingEventTone.Negative)]
+    [InlineData(15, "99", "装配结果（99）", FloatingEventTone.Neutral)]
+    public void EventBannerUsesTheControllerAndActualOutcome(int id, string param, string text, FloatingEventTone tone)
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Blue));
+        Rm2027DownlinkMapper.Apply(store, new Event { EventId = id, Param = param });
+        var entry = Assert.Single(store.State.FloatingEvents);
+        Assert.Equal(text, entry.Text);
+        Assert.Equal(tone, entry.Tone);
+    }
+
+    [Fact]
+    public void UnknownHealthIsDistinctFromAnExplicitZero()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState());
+        var robot = store.State.GetActiveRobot()!;
+        Assert.False(robot.IsDead);
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { ConnectionState = 1, AliveState = 1 });
+        Assert.False(robot.HasHealthSample);
+        var changes = 0;
+        using var sub = store.Bus.Subscribe<RobotHealthUpdatedEvent>(_ => changes++);
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentHealth = 0 });
+        Assert.True(robot.IsDead);
+        Assert.Equal(1, changes);
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { AliveState = 1 });
+        Assert.False(robot.IsDead);
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { AliveState = 2 });
+        Assert.True(robot.IsDead);
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentHealth = 150 });
+        Assert.False(robot.IsDead);
+        Assert.True(robot.HasHealthSample);
+    }
+
+    [Fact]
+    public void HeavyIgnoresExperienceAndInfantrySelection()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Blue, 1));
+        var initial = store.State.PerformanceSelection;
+        Rm2027DownlinkMapper.Apply(store, new RobotPerformanceSelectionSync { Shooter = 2, Chassis = 1 });
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentExperience = 20, ExperienceForUpgrade = 80 });
+        var robot = store.State.GetActiveRobot()!;
+        Assert.Equal(0, robot.CurrentExperience);
+        Assert.Equal(0, robot.ExperienceForUpgrade);
+        Assert.Equal(initial, store.State.PerformanceSelection);
+    }
+
     [Fact]
     public void GlobalUnitStatusRespectsBaseRelativeAndOutpostAbsoluteAsymmetryForBlueTeam()
     {
@@ -59,6 +111,26 @@ public sealed class Rm2027DownlinkMapperTests
     }
 
     [Fact]
+    public void HealthUpdatesPreserveExplicitActiveRobotConnectionState()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var global = new GlobalUnitStatus();
+        global.RobotHealth.AddRange(new uint[] { 300, 125 });
+
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { RobotId = 3, ConnectionState = 0 });
+        Rm2027DownlinkMapper.Apply(store, global);
+        Assert.Equal(125, store.State.GetActiveRobot()!.Health);
+        Assert.False(store.State.GetActiveRobot()!.Online);
+        Assert.True(store.State.Red.FindRobot(1)!.Online);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentHealth = 120 });
+        Assert.False(store.State.GetActiveRobot()!.Online);
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { RobotId = 3, ConnectionState = 1 });
+        Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentHealth = 0 });
+        Assert.True(store.State.GetActiveRobot()!.Online);
+    }
+
+    [Fact]
     public void DynamicStatusIgnoresReservedField4AndMapsModuleAndInjuryStats()
     {
         var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
@@ -104,7 +176,7 @@ public sealed class Rm2027DownlinkMapperTests
         Assert.Equal(88f, robot.ChassisEnergy);
         Assert.Equal(45f, robot.BufferEnergy);
         Assert.Equal(210, robot.Ammo);
-        Assert.Equal(0.5f, robot.ExpRatio, 3);
+        Assert.Equal(1f / 3f, robot.ExpRatio, 3);
         Assert.False(store.State.IsOutOfCombat);
         Assert.Equal(4, store.State.OutOfCombatCountdown);
 
@@ -214,5 +286,105 @@ public sealed class Rm2027DownlinkMapperTests
         Rm2027DownlinkMapper.Apply(store, new CustomByteBlock { Data = ByteString.CopyFrom(new byte[] { 0xAA, 0xBB }) });
         Assert.NotNull(customBytes);
         Assert.Equal(new byte[] { 0xAA, 0xBB }, customBytes!.Data);
+
+        Rm2027DownlinkMapper.Apply(store, new Buff { RobotId = 3, BuffType = 2, BuffLevel = 1, BuffMaxTime = 30, BuffLeftTime = 12 });
+        Assert.Single(store.State.GetActiveRobot()!.Buffs);
+
+        Rm2027DownlinkMapper.Apply(store, new PenaltyInfo { PenaltyType = 1, PenaltyEffectSec = 5, TotalPenaltyNum = 1 });
+        Assert.True(store.State.HasPenalty);
+
+        Rm2027DownlinkMapper.Apply(store, new TechCoreMotionStateSync { MaximumDifficultyLevel = 3, BasicState = 2, RemainTimeAll = 30 });
+        Assert.Equal(3, store.State.TechCoreMotion.MaxDifficultyLevel);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotPerformanceSelectionSync { Shooter = 1, Chassis = 2, SentryControl = 1 });
+        Assert.Equal(2, store.State.PerformanceSelection.Chassis);
+
+        Rm2027DownlinkMapper.Apply(store, new RuneStatusSync { RuneStatus = 2, ActivatedArms = 4, AverageRings = 9.2f });
+        Assert.Equal(4, store.State.Rune.ActivatedArms);
+
+        Rm2027DownlinkMapper.Apply(store, new SentryStatusSync { PostureId = 2, IsWeakened = false, IsPowered = true });
+        Assert.Equal(2, store.State.Sentry.PostureId);
+
+        Rm2027DownlinkMapper.Apply(store, new DartSelectTargetStatusSync { TargetId = 1, Open = 1 });
+        Assert.True(store.State.Dart.IsOpen);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotPathPlanInfo { Intention = 1, StartPosX = 10, StartPosY = 20, OffsetX = { 5 }, OffsetY = { 5 }, SenderId = 7 });
+        Assert.Equal(7, store.State.SentryPathPlan.SenderId);
+        Assert.NotEmpty(store.State.FloatingEvents);
+    }
+
+    [Fact]
+    public void PositionIgnoresInvalidRobotIdPreservesPartialAxisAndStaticUpdatesAliveState()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus
+        {
+            RobotId = 3,
+            ConnectionState = 1,
+            AliveState = 1,
+            PerformanceSystemShooter = 2,
+            PerformanceSystemChassis = 1,
+        });
+        Assert.Equal(1, store.State.GetActiveRobot()!.AliveState);
+        Assert.Equal(2, store.State.PerformanceSelection.Shooter);
+        Assert.Equal(1, store.State.PerformanceSelection.Chassis);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 3, X = 14f, Y = 7.5f });
+        var before = store.State.GetActiveRobot()!.MapPosition;
+        Assert.Equal(0.5f, before.X, 3);
+        Assert.Equal(0.5f, before.Y, 3);
+
+        // Invalid RobotId must be ignored without overwriting active robot position.
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 200, X = 0f, Y = 0f });
+        Assert.Equal(before, store.State.GetActiveRobot()!.MapPosition);
+
+        // Partial X-only update preserves existing Y.
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 3, X = 7f });
+        Assert.Equal(0.25f, store.State.GetActiveRobot()!.MapPosition.X, 3);
+        Assert.Equal(0.5f, store.State.GetActiveRobot()!.MapPosition.Y, 3);
+
+        // Non-finite position must be ignored rather than mapped to (0, 0).
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 3, X = float.NaN, Y = 1f });
+        Assert.Equal(0.25f, store.State.GetActiveRobot()!.MapPosition.X, 3);
+
+        // Partial small_shooter=0 preserves shooter aggregate online when big_shooter is online.
+        Rm2027DownlinkMapper.Apply(store, new RobotModuleStatus { BigShooter = 1 });
+        Assert.True(store.State.Modules["shooter"]);
+        Rm2027DownlinkMapper.Apply(store, new RobotModuleStatus { SmallShooter = 0 });
+        Assert.True(store.State.Modules["shooter"]);
+
+        // DartSelectTargetStatusSync preserves 3-state GateState (0=Closed, 1=Opening, 2=Opened).
+        Rm2027DownlinkMapper.Apply(store, new DartSelectTargetStatusSync { TargetId = 2, Open = 1 });
+        Assert.Equal(1, store.State.Dart.GateState);
+        Assert.True(store.State.Dart.IsOpen);
+        Rm2027DownlinkMapper.Apply(store, new DartSelectTargetStatusSync { TargetId = 2, Open = 2 });
+        Assert.Equal(2, store.State.Dart.GateState);
+        Assert.True(store.State.Dart.IsOpen);
+
+        // Invalid or reserved (2 / 102) RobotStaticStatus.RobotId does not overwrite active robot.
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { RobotId = 200, RobotType = 1 });
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { RobotId = 2, RobotType = 2 });
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { RobotId = 102, RobotType = 2 });
+        Assert.Equal(3, store.State.ActiveRobotId);
+        Assert.Equal(TeamSide.Red, store.State.ActiveTeam);
+
+        // MapClickInfo with NaN coordinates is ignored.
+        var markerEvents = 0;
+        using var sub = store.Bus.Subscribe<RmClient.Core.Events.Tactical.RemoteMapMarkerReceivedEvent>(_ => markerEvents++);
+        Rm2027DownlinkMapper.Apply(store, new MapClickInfo { MapX = float.NaN, MapY = 5f, Mode = 4, Ascii = 'F' });
+        Assert.Equal(0, markerEvents);
+
+        // Non-infantry RobotStaticStatus must not overwrite Infantry PerformanceSelection (§2.2.24).
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus
+        {
+            RobotId = 1,
+            ConnectionState = 1,
+            AliveState = 1,
+            PerformanceSystemShooter = 0,
+            PerformanceSystemChassis = 0,
+        });
+        Assert.Equal(2, store.State.PerformanceSelection.Shooter);
+        Assert.Equal(1, store.State.PerformanceSelection.Chassis);
     }
 }

@@ -36,13 +36,27 @@ public sealed class TopicFreshnessTracker
 
     public bool RecordReceived(string topic, double ageSeconds = 0.0)
     {
-        var clampedAge = Math.Max(0.0, ageSeconds);
+        double clampedAge;
+        if (double.IsPositiveInfinity(ageSeconds))
+        {
+            clampedAge = double.PositiveInfinity;
+        }
+        else if (!double.IsFinite(ageSeconds) || ageSeconds < 0.0)
+        {
+            clampedAge = 0.0;
+        }
+        else
+        {
+            clampedAge = ageSeconds;
+        }
         var isStale = Rm2027Topics.TryGetMetadata(topic, out var meta)
             && meta.StaleTimeoutSeconds > 0
-            && clampedAge > meta.StaleTimeoutSeconds;
+            && (double.IsPositiveInfinity(clampedAge) || clampedAge > meta.StaleTimeoutSeconds);
         lock (_gate)
         {
-            _lastReceivedAt[topic] = _clockSeconds() - clampedAge;
+            _lastReceivedAt[topic] = double.IsPositiveInfinity(clampedAge)
+                ? double.NegativeInfinity
+                : _clockSeconds() - clampedAge;
             _staleStates[topic] = isStale;
         }
         return isStale;

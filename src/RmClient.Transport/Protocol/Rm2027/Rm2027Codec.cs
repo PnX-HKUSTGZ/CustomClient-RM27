@@ -56,6 +56,24 @@ public static class Rm2027Codec
         out IMessage? message,
         out string error)
     {
+        if (!TryParseDownlink(topic, payload, radarWireFormat, out message, out error) || message is null)
+        {
+            return false;
+        }
+        var validation = Rm2027Validator.Validate(message);
+        if (validation.IsValid)
+        {
+            return true;
+        }
+        error = validation.Error;
+        message = null;
+        return false;
+    }
+
+    private static bool TryParseDownlink(
+        string topic, ReadOnlySpan<byte> payload, RadarWireFormat radarWireFormat,
+        out IMessage? message, out string error)
+    {
         message = null;
         error = string.Empty;
 

@@ -1,7 +1,9 @@
 using System;
+using System.Threading;
 using RmClient.Core.Events.Tactical;
 using RmClient.Core.Settings;
 using RmClient.Core.State;
+using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.Transport.MultiClient;
 
@@ -17,7 +19,8 @@ public sealed class MapClickCoordinationTransport : ICoordinationTransport
     private readonly Action<TacticalMacroSignal>? _outboundSender;
     private IDisposable? _remoteSub;
     private long _lastPublishedClock;
-    private bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public MapClickCoordinationTransport(
         TerminalStore store,
@@ -30,12 +33,12 @@ public sealed class MapClickCoordinationTransport : ICoordinationTransport
     public TeamSyncMode Mode => TeamSyncMode.MapClickMacro;
     public bool IsActive { get; private set; }
     public string StatusText => IsActive
-        ? "地图宏协同已就绪（合规 · 零额外端口）"
+        ? "地图宏协同已就绪"
         : "地图宏协同未启动";
 
     public void Start()
     {
-        if (_disposed || IsActive)
+        if (IsDisposed || IsActive)
         {
             return;
         }
@@ -47,13 +50,14 @@ public sealed class MapClickCoordinationTransport : ICoordinationTransport
     {
         _remoteSub?.Dispose();
         _remoteSub = null;
+        _lastPublishedClock = 0;
         IsActive = false;
     }
 
     public void PublishMacro(TacticalMacroSignal signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        if (_disposed || !IsActive || _outboundSender is null)
+        if (IsDisposed || !IsActive || _outboundSender is null)
         {
             return;
         }
@@ -75,17 +79,16 @@ public sealed class MapClickCoordinationTransport : ICoordinationTransport
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
         Stop();
     }
 
     private void OnRemoteMapMarker(RemoteMapMarkerReceivedEvent e)
     {
-        if (_disposed || !IsActive || e.AsciiCode == 0)
+        if (IsDisposed || !IsActive || e.AsciiCode == 0 || e.Mode is not (0 or 4))
         {
             return;
         }
@@ -94,14 +97,32 @@ public sealed class MapClickCoordinationTransport : ICoordinationTransport
             return;
         }
 
+        var localEnemyId = Rm2027Ids.TryParseProtocolRobotId(e.EnemyId, out _, out var parsedId)
+            ? parsedId
+            : Math.Max(0, e.EnemyId);
+
         var now = _store.NowUnixSeconds();
+        var recent = _store.State.TeamCoordination.RecentMacros;
+        for (var i = recent.Count - 1; i >= 0; i--)
+        {
+            var existing = recent[i];
+            if (existing.Kind == kind
+                && existing.EnemyId == localEnemyId
+                && Math.Abs(existing.Position.X - e.Position.X) <= 0.02f
+                && Math.Abs(existing.Position.Y - e.Position.Y) <= 0.02f
+                && existing.ExpiresAtUnixSeconds - now > DefaultMacroTtlSeconds - 2.0)
+            {
+                return;
+            }
+        }
+
         var nextClock = _store.State.TeamCoordination.LogicalClock + 1;
         var label = TacticalMacroKinds.ToDisplayLabel(kind);
-        var note = e.EnemyId > 0 ? $"队友{label} #{e.EnemyId}" : $"队友{label}";
+        var note = localEnemyId > 0 ? $"队友{label} #{localEnemyId}" : $"队友{label}";
         var signal = new TacticalMacroSignal(
             Kind: kind,
             SenderRobotId: 0,
-            EnemyId: Math.Max(0, e.EnemyId),
+            EnemyId: localEnemyId,
             Position: e.Position,
             LogicalClock: nextClock,
             ExpiresAtUnixSeconds: now + DefaultMacroTtlSeconds,

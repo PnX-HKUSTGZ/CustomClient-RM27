@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Runtime;
 using RmClient.Transport.Abstractions;
@@ -36,7 +38,10 @@ public sealed class PeripheralHub : IDisposable
 {
     private readonly IEventBus _bus;
     private readonly IMainThreadDispatcher _dispatcher;
+    private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public PeripheralHub(IEventBus bus, IMainThreadDispatcher? dispatcher = null)
     {
@@ -46,91 +51,253 @@ public sealed class PeripheralHub : IDisposable
 
     public bool Register(IPeripheralSource source)
     {
-        if (source is null || string.IsNullOrWhiteSpace(source.PeripheralId))
+        if (IsDisposed || source is null || string.IsNullOrWhiteSpace(source.PeripheralId))
         {
             return false;
         }
         var id = source.PeripheralId;
-        if (_entries.ContainsKey(id))
+
+        Entry? entry = null;
+        Action<bool> onConnection = connected =>
+            _dispatcher.Post(() =>
+            {
+                if (!IsDisposed && entry is not null && !Volatile.Read(ref entry.Unregistered))
+                    _bus.Publish(new PeripheralConnectionChangedEvent(id, connected));
+            });
+        Action<string, object?> onInput = (channel, value) =>
+            _dispatcher.Post(() =>
+            {
+                if (!IsDisposed && entry is not null && !Volatile.Read(ref entry.Unregistered))
+                    _bus.Publish(new PeripheralInputReceivedEvent(id, channel, value));
+            });
+        Action<string> onFault = message =>
+            _dispatcher.Post(() =>
+            {
+                if (!IsDisposed && entry is not null && !Volatile.Read(ref entry.Unregistered))
+                    _bus.Publish(new PeripheralFaultEvent(id, message));
+            });
+
+        entry = new Entry(source, onConnection, onInput, onFault);
+
+        lock (_gate)
         {
+            if (IsDisposed || _entries.ContainsKey(id))
+            {
+                return false;
+            }
+            _entries[id] = entry;
+        }
+
+        try
+        {
+            source.ConnectionChanged += onConnection;
+            source.InputReceived += onInput;
+            source.FaultOccurred += onFault;
+        }
+        catch
+        {
+            Volatile.Write(ref entry.Unregistered, true);
+            lock (_gate)
+            {
+                if (_entries.TryGetValue(id, out var current) && ReferenceEquals(current, entry))
+                {
+                    _entries.Remove(id);
+                }
+            }
+            SafeDetach(entry);
+            throw;
+        }
+
+        var stillRegistered = false;
+        lock (_gate)
+        {
+            stillRegistered = !IsDisposed
+                && _entries.TryGetValue(id, out var current)
+                && ReferenceEquals(current, entry);
+        }
+
+        if (!stillRegistered)
+        {
+            Volatile.Write(ref entry.Unregistered, true);
+            SafeDetach(entry);
             return false;
         }
 
-        Action<bool> onConnection = connected =>
-            _dispatcher.Post(() => _bus.Publish(new PeripheralConnectionChangedEvent(id, connected)));
-        Action<string, object?> onInput = (channel, value) =>
-            _dispatcher.Post(() => _bus.Publish(new PeripheralInputReceivedEvent(id, channel, value)));
-        Action<string> onFault = message =>
-            _dispatcher.Post(() => _bus.Publish(new PeripheralFaultEvent(id, message)));
-
-        source.ConnectionChanged += onConnection;
-        source.InputReceived += onInput;
-        source.FaultOccurred += onFault;
-
-        _entries[id] = new Entry(source, onConnection, onInput, onFault);
         return true;
     }
 
     public void Unregister(string peripheralId)
     {
-        if (!_entries.Remove(peripheralId, out var entry))
+        if (string.IsNullOrWhiteSpace(peripheralId))
         {
             return;
+        }
+
+        Entry? entry;
+        lock (_gate)
+        {
+            if (!_entries.Remove(peripheralId, out entry))
+            {
+                return;
+            }
         }
         DetachAndStop(entry);
     }
 
     public IPeripheralSource? GetSource(string peripheralId)
     {
-        return _entries.TryGetValue(peripheralId, out var entry) ? entry.Source : null;
+        if (string.IsNullOrWhiteSpace(peripheralId))
+        {
+            return null;
+        }
+        lock (_gate)
+        {
+            return _entries.TryGetValue(peripheralId, out var entry) ? entry.Source : null;
+        }
     }
 
-    public IReadOnlyCollection<string> GetIds() => _entries.Keys;
+    public IReadOnlyCollection<string> GetIds()
+    {
+        lock (_gate)
+        {
+            return _entries.Keys.ToArray();
+        }
+    }
 
     public void StartAll()
     {
-        foreach (var entry in _entries.Values)
+        if (IsDisposed)
         {
+            return;
+        }
+
+        Entry[] snapshot;
+        lock (_gate)
+        {
+            snapshot = _entries.Values.ToArray();
+        }
+
+        foreach (var entry in snapshot)
+        {
+            if (Volatile.Read(ref entry.Unregistered))
+            {
+                continue;
+            }
             if (!entry.Source.Start())
             {
-                _dispatcher.Post(() => _bus.Publish(new PeripheralFaultEvent(entry.Source.PeripheralId, "外设启动失败")));
+                _dispatcher.Post(() =>
+                {
+                    if (!IsDisposed && !Volatile.Read(ref entry.Unregistered))
+                        _bus.Publish(new PeripheralFaultEvent(entry.Source.PeripheralId, "外设启动失败"));
+                });
             }
         }
     }
 
     public void StopAll()
     {
-        foreach (var entry in _entries.Values)
+        Entry[] snapshot;
+        lock (_gate)
         {
-            entry.Source.Stop();
+            snapshot = _entries.Values.ToArray();
+        }
+
+        List<Exception>? errors = null;
+        foreach (var entry in snapshot)
+        {
+            try
+            {
+                entry.Source.Stop();
+            }
+            catch (Exception ex)
+            {
+                (errors ??= new List<Exception>()).Add(ex);
+            }
+        }
+        if (errors is not null)
+        {
+            throw new AggregateException("One or more peripherals failed to stop.", errors);
         }
     }
 
     public bool Send(string peripheralId, string channel, object? value)
     {
-        return _entries.TryGetValue(peripheralId, out var entry) && entry.Source.Send(channel, value);
+        if (IsDisposed || string.IsNullOrWhiteSpace(peripheralId))
+        {
+            return false;
+        }
+
+        Entry? entry;
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(peripheralId, out entry) || entry is null || Volatile.Read(ref entry.Unregistered))
+            {
+                return false;
+            }
+        }
+
+        return entry.Source.Send(channel, value);
     }
 
     public void Dispose()
     {
-        foreach (var entry in _entries.Values)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
-            DetachAndStop(entry);
+            return;
         }
-        _entries.Clear();
+
+        Entry[] snapshot;
+        lock (_gate)
+        {
+            snapshot = _entries.Values.ToArray();
+            _entries.Clear();
+        }
+
+        List<Exception>? errors = null;
+        foreach (var entry in snapshot)
+        {
+            try
+            {
+                DetachAndStop(entry);
+            }
+            catch (Exception ex)
+            {
+                (errors ??= new List<Exception>()).Add(ex);
+            }
+        }
+
+        if (errors is not null)
+        {
+            throw new AggregateException("One or more peripherals failed during dispose.", errors);
+        }
     }
 
     private static void DetachAndStop(Entry entry)
     {
-        entry.Source.Stop();
-        entry.Source.ConnectionChanged -= entry.OnConnection;
-        entry.Source.InputReceived -= entry.OnInput;
-        entry.Source.FaultOccurred -= entry.OnFault;
+        try
+        {
+            entry.Source.Stop();
+        }
+        finally
+        {
+            Volatile.Write(ref entry.Unregistered, true);
+            SafeDetach(entry);
+        }
+    }
+
+    private static void SafeDetach(Entry entry)
+    {
+        try { entry.Source.ConnectionChanged -= entry.OnConnection; } catch { }
+        try { entry.Source.InputReceived -= entry.OnInput; } catch { }
+        try { entry.Source.FaultOccurred -= entry.OnFault; } catch { }
     }
 
     private sealed record Entry(
         IPeripheralSource Source,
         Action<bool> OnConnection,
         Action<string, object?> OnInput,
-        Action<string> OnFault);
+        Action<string> OnFault)
+    {
+        public bool Unregistered;
+    }
 }

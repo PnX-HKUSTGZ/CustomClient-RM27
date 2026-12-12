@@ -15,7 +15,7 @@ namespace RmClient.Transport.Mqtt;
 public sealed class MqttNetClientAdapter : IMqttClientAdapter
 {
     private readonly IMqttClient _client;
-    private bool _disposed;
+    private int _disposed;
 
     public bool IsConnected => _client.IsConnected;
 
@@ -31,7 +31,7 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     public async Task ConnectAsync(MqttTransportOptions options, CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ArgumentNullException.ThrowIfNull(options);
 
         var clientOptions = new MqttClientOptionsBuilder()
@@ -52,7 +52,7 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     public async Task DisconnectAsync(CancellationToken cancellationToken)
     {
-        if (_disposed || !_client.IsConnected)
+        if (Volatile.Read(ref _disposed) != 0 || !_client.IsConnected)
         {
             return;
         }
@@ -64,7 +64,7 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     public async Task SubscribeAllAsync(IReadOnlyList<string> topics, CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (topics.Count == 0)
         {
             return;
@@ -92,7 +92,7 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     public async Task PublishAsync(string topic, byte[] payload, CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var message = new MqttApplicationMessageBuilder()
             .WithTopic(topic)
             .WithPayload(payload)
@@ -109,6 +109,10 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     private Task OnApplicationMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs args)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return Task.CompletedTask;
+        }
         var topic = args.ApplicationMessage.Topic;
         var payload = args.ApplicationMessage.Payload.ToArray();
         MessageReceived?.Invoke(topic, payload);
@@ -117,6 +121,10 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     private Task OnDisconnectedAsync(MqttClientDisconnectedEventArgs args)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return Task.CompletedTask;
+        }
         var reason = string.IsNullOrWhiteSpace(args.ReasonString)
             ? args.Reason.ToString()
             : args.ReasonString;
@@ -130,11 +138,10 @@ public sealed class MqttNetClientAdapter : IMqttClientAdapter
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
         _client.ApplicationMessageReceivedAsync -= OnApplicationMessageReceivedAsync;
         _client.DisconnectedAsync -= OnDisconnectedAsync;
         _client.Dispose();

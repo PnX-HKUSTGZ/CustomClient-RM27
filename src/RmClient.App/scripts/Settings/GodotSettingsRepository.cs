@@ -21,12 +21,18 @@ public sealed class GodotSettingsRepository : ISettingsRepository
     };
 
     private readonly string _jsonPath;
+    private readonly bool _allowLegacyFallback;
 
     public string ConfigFilePath => _jsonPath;
 
     public GodotSettingsRepository(string? customPath = null)
     {
-        _jsonPath = string.IsNullOrWhiteSpace(customPath) ? ResolveDefaultJsonPath() : customPath;
+        _allowLegacyFallback = string.IsNullOrWhiteSpace(customPath);
+        _jsonPath = _allowLegacyFallback
+            ? ResolveDefaultJsonPath()
+            : (customPath!.StartsWith("user://", StringComparison.Ordinal) || customPath.StartsWith("res://", StringComparison.Ordinal)
+                ? ProjectSettings.GlobalizePath(customPath)
+                : customPath);
     }
 
     public static string ResolveDefaultJsonPath(string? profileSuffix = null)
@@ -65,6 +71,9 @@ public sealed class GodotSettingsRepository : ISettingsRepository
                     errorCode = 0;
                     return true;
                 }
+                GD.PushWarning($"Invalid JSON settings root in {_jsonPath}: expected Object, got {doc.RootElement.ValueKind}");
+                errorCode = -1;
+                return false;
             }
             catch (Exception ex)
             {
@@ -74,6 +83,11 @@ public sealed class GodotSettingsRepository : ISettingsRepository
             }
         }
 
+        if (!_allowLegacyFallback)
+        {
+            errorCode = (int)Error.FileNotFound;
+            return false;
+        }
         return TryLoadLegacyCfg(out values, out errorCode);
     }
 
@@ -124,12 +138,13 @@ public sealed class GodotSettingsRepository : ISettingsRepository
         {
             foreach (var key in config.GetSectionKeys(LegacySection))
             {
-                values[key] = config.GetValue(LegacySection, key).VariantType switch
+                var value = config.GetValue(LegacySection, key);
+                values[key] = value.VariantType switch
                 {
-                    Variant.Type.Bool => config.GetValue(LegacySection, key).AsBool(),
-                    Variant.Type.Int => (int)config.GetValue(LegacySection, key).AsInt64(),
-                    Variant.Type.Float => (float)config.GetValue(LegacySection, key).AsDouble(),
-                    Variant.Type.String => config.GetValue(LegacySection, key).AsString(),
+                    Variant.Type.Bool => value.AsBool(),
+                    Variant.Type.Int => (int)value.AsInt64(),
+                    Variant.Type.Float => (float)value.AsDouble(),
+                    Variant.Type.String => value.AsString(),
                     _ => null,
                 };
             }

@@ -101,6 +101,7 @@ public partial class VideoLink : Node
         }
         surface.MouseFilter = Control.MouseFilterEnum.Ignore;
         surface.Call("set_session", _session);
+        _surfaces.RemoveAll(s => !IsInstanceValid(s));
         _surfaces.Add(surface);
         return surface;
     }
@@ -114,7 +115,6 @@ public partial class VideoLink : Node
         }
         if (_running || _stoppingSince >= 0)
         {
-            Publish(CreateIdleStatus("上一次接收仍在停止"));
             return false;
         }
         var native = BuildNativeConfig(config, out var validationError);
@@ -158,6 +158,7 @@ public partial class VideoLink : Node
                 surface.Call("clear");
             }
         }
+        _surfaces.RemoveAll(s => !IsInstanceValid(s));
         _session.Call("request_stop");
         _running = false;
         _stoppingSince = (long)Time.GetTicksMsec();
@@ -184,37 +185,51 @@ public partial class VideoLink : Node
 
     public override void _ExitTree()
     {
-        RequestNativeStop();
+        RequestNativeStop(releaseSession: false);
     }
 
     public override void _Notification(int what)
     {
         if (what == NotificationPredelete)
         {
-            RequestNativeStop();
+            RequestNativeStop(releaseSession: true);
         }
     }
 
-    private void RequestNativeStop()
+    private void RequestNativeStop(bool releaseSession)
     {
         if (_session is null || !IsInstanceValid(_session))
         {
-            return;
-        }
-        if (!_running && _stoppingSince < 0)
-        {
-            return;
-        }
-        foreach (var surface in _surfaces)
-        {
-            if (IsInstanceValid(surface))
+            if (releaseSession)
             {
-                surface.Call("clear");
+                _surfaces.Clear();
+                _session = null;
             }
+            return;
         }
-        _session.Call("request_stop");
-        _running = false;
-        _stoppingSince = -1;
+        if (_running || _stoppingSince >= 0)
+        {
+            foreach (var surface in _surfaces)
+            {
+                if (IsInstanceValid(surface))
+                {
+                    surface.Call("clear");
+                }
+            }
+            _surfaces.RemoveAll(s => !IsInstanceValid(s));
+            _session.Call("request_stop");
+            _running = false;
+            _stoppingSince = -1;
+        }
+        if (releaseSession)
+        {
+            _surfaces.Clear();
+            if (_session is not RefCounted)
+            {
+                _session.Free();
+            }
+            _session = null;
+        }
     }
 
     private void Poll()
@@ -255,6 +270,10 @@ public partial class VideoLink : Node
         {
             label = "正在停止";
         }
+        else if (!_running)
+        {
+            label = string.IsNullOrEmpty(error) ? "未启动" : "故障";
+        }
         else if (state == "Faulted" || (!string.IsNullOrEmpty(error) && !live))
         {
             label = "故障";
@@ -294,7 +313,7 @@ public partial class VideoLink : Node
             Fps: _submitFps,
             FrameAgeMs: age,
             Packets: packets,
-            Port: GetInt(data, "bound_port")));
+            Port: boundPort));
     }
 
     private void UpdateRates(GodotDict data)
@@ -495,7 +514,7 @@ public partial class VideoLink : Node
         var learned = _session.Call("hevc_parameters").AsGodotDictionary();
         var bytes = learned.TryGetValue("parameters", out var rawVar) ? rawVar.AsByteArray() : Array.Empty<byte>();
         var source = GetString(learned, "source_address");
-        if (bytes.Length == 0 || string.IsNullOrEmpty(source) || source == "0.0.0.0")
+        if (bytes.Length == 0 || !UserSettingsData.IsValidIpv4(source) || source == "0.0.0.0")
         {
             return;
         }
@@ -513,7 +532,7 @@ public partial class VideoLink : Node
             ["saved_at_utc"] = Time.GetDatetimeStringFromSystem(utc: true),
         };
 
-        var tempPath = ParameterCachePath + ".tmp";
+        var tempPath = $"{ParameterCachePath}.{System.Environment.ProcessId}.tmp";
         using (var file = FileAccess.Open(tempPath, FileAccess.ModeFlags.Write))
         {
             if (file is null)
@@ -533,6 +552,16 @@ public partial class VideoLink : Node
         }
         catch (Exception ex)
         {
+            try
+            {
+                if (System.IO.File.Exists(src))
+                {
+                    System.IO.File.Delete(src);
+                }
+            }
+            catch
+            {
+            }
             _parameterNote = $"视频参数未保存：{ex.Message}";
         }
     }

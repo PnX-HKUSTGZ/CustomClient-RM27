@@ -25,8 +25,21 @@ internal sealed class RelayOutboundQueue
 
     public RelayOutboundQueue(int controlCapacity, int streamCapacity)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(controlCapacity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(streamCapacity);
         _controlCapacity = controlCapacity;
         _streamCapacity = streamCapacity;
+    }
+
+    public bool IsCompleted
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _completed;
+            }
+        }
     }
 
     public bool TryWriteControl(byte[] frame, Func<bool>? tryBeginSend = null)
@@ -57,6 +70,21 @@ internal sealed class RelayOutboundQueue
             {
                 _stream.Dequeue();
             }
+            _stream.Enqueue(frame);
+            _ready.Writer.TryWrite(true);
+            return true;
+        }
+    }
+
+    public bool TryWriteBestEffort(byte[] frame)
+    {
+        lock (_gate)
+        {
+            if (_completed || _stream.Count >= _streamCapacity)
+            {
+                return false;
+            }
+
             _stream.Enqueue(frame);
             _ready.Writer.TryWrite(true);
             return true;

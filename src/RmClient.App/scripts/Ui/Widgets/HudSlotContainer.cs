@@ -16,6 +16,7 @@ public partial class HudSlotContainer : Control
 
     private string? _mountedWidgetId;
     private IHudWidget? _mountedWidget;
+    private TerminalStore? _boundStore;
 
     public string? MountedWidgetId => _mountedWidgetId;
     public IHudWidget? MountedWidget => _mountedWidget;
@@ -37,6 +38,11 @@ public partial class HudSlotContainer : Control
 
         if (_mountedWidgetId == widgetId && _mountedWidget is not null)
         {
+            if (!ReferenceEquals(_boundStore, store))
+            {
+                _mountedWidget.Bind(store);
+                _boundStore = store;
+            }
             Visible = true;
             return;
         }
@@ -55,6 +61,7 @@ public partial class HudSlotContainer : Control
         widget.Bind(store);
         _mountedWidgetId = widgetId;
         _mountedWidget = widget;
+        _boundStore = store;
         Visible = true;
     }
 
@@ -66,6 +73,7 @@ public partial class HudSlotContainer : Control
             _mountedWidget = null;
         }
         _mountedWidgetId = null;
+        _boundStore = null;
 
         foreach (var child in GetChildren())
         {

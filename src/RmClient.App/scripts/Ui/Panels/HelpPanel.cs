@@ -1,31 +1,35 @@
 using Godot;
 using RmClient.App.Theme;
+using RmClient.App.Ui.Panels.Settings;
 
 namespace RmClient.App.Ui.Panels;
 
 public partial class HelpPanel : TerminalPanel
 {
+    private readonly Label[] _keyLabels = new Label[12];
+    private Label? _footerLabel;
+
     protected override void BuildContent()
     {
         var section = Body.GetNode<Control>("Shortcuts");
         string[] keys =
         {
             "P", "Tab（按住）", "~（按住）", "O / I", "M", "A / B / I",
-            "H", "F", "K", "F12", "Esc", "右键",
+            "H / Ctrl+1..3", "U / J", "Y / F1", "F12", "Esc", "右键",
         };
         string[] descriptions =
         {
-            "设置面板：登录、图传、硬件、UI",
-            "双方六机器人状态与总览",
+            "设置面板：比赛绑定、操控界面、图传、网络多端、布局、热键",
+            "双方五机器人状态与总览",
             "模块状态与伤害统计",
             "17 mm / 42 mm 补弹，二次确认",
-            "展开 / 收起战术地图",
-            "仅地图激活时：进攻 / 防守 / 警戒",
-            "远程兑换：弹量 / 血量 / 支援 / 能量",
-            "能量机关面板（实时模式下发送激活请求）",
-            "部署面板（RM2027 实时模式已移除）",
+            "战术地图与哨兵战术支援",
+            "地图激活时：进攻 / 防守 / 警戒（其他字母自定义）",
+            "远程兑换 / 重装装配（1-4 难度 / Enter / L）",
+            "能量机关 / 指挥手飞镖操控（J 切换目标）",
+            "待复活时：免费复活 (Y) / 金币立即复活 (F1)",
             "显示帮助，松开后关闭",
-            "关闭当前面板",
+            "关闭当前面板或取消确认弹窗",
             "地图内撤回最近标记（仅本地显示）",
         };
 
@@ -35,11 +39,40 @@ public partial class HelpPanel : TerminalPanel
             var row = i < 6 ? i : i - 6;
             var x = 16f + col * 505f;
             var y = 8f + row * 54f;
-            TextAt(section, keys[i], new Rect2(x, y, 144f, 38f), 19, UiKit.Cyan);
-            var desc = TextAt(section, descriptions[i], new Rect2(x + 145f, y, 335f, 42f), 16);
+            _keyLabels[i] = TextAt(section, keys[i], new Rect2(x, y, 164f, 38f), 17, UiKit.Cyan);
+            var desc = TextAt(section, descriptions[i], new Rect2(x + 166f, y, 316f, 42f), 15);
             desc.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         }
 
-        TextAt(Body, "扩展快捷键：F8 查看比赛结算   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 438f, 1012f, 24f), 17, UiKit.Muted);
+        _footerLabel = TextAt(Body, "扩展快捷键：F7 战术集火   /   F8 比赛结算   /   F11 全屏   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 438f, 1012f, 24f), 16, UiKit.Muted);
+    }
+
+    protected override void RegisterEventSubscriptions()
+    {
+        SubscribeRefresh<RmClient.Core.Events.Runtime.SettingsChangedEvent>();
+    }
+
+    public override void Refresh()
+    {
+        if (Settings is null)
+        {
+            return;
+        }
+        var cfg = Settings.Current;
+        string K(string action, string fallback) =>
+            HotkeyFormatter.ToDisplayLabel(cfg.GetHotkey(action)) is { Length: > 0 } label ? label : fallback;
+
+        _keyLabels[0].Text = K("settings", "P");
+        _keyLabels[1].Text = $"{K("scoreboard", "Tab")}（按住）";
+        _keyLabels[2].Text = $"{K("modules", "~")}（按住）";
+        _keyLabels[3].Text = $"{K("supply17", "O")} / {K("supply42", "I")}";
+        _keyLabels[4].Text = K("map", "M");
+        _keyLabels[6].Text = $"{K("exchange", "H")} / Ctrl+1..3";
+        _keyLabels[7].Text = $"{K("rune", "U")} / J";
+        _keyLabels[9].Text = K("help", "F12");
+        if (_footerLabel is not null)
+        {
+            _footerLabel.Text = $"扩展快捷键：{K("focus_macro", "F7")} 战术集火   /   {K("settlement", "F8")} 比赛结算   /   {K("fullscreen", "F11")} 全屏   /   F5 重置状态、F6 暂停计时";
+        }
     }
 }

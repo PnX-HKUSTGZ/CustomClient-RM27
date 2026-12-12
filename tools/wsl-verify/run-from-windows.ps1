@@ -13,7 +13,8 @@ $ErrorActionPreference = "Stop"
 $env:WSL_UTF8 = "1"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$wslRepoRoot = (& wsl.exe -d $Distro -- wslpath -a $repoRoot).Trim()
+$wslPathRaw = & wsl.exe -d $Distro -- wslpath -a $repoRoot
+$wslRepoRoot = ($wslPathRaw | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($wslRepoRoot)) {
     throw "Failed to resolve WSL path for repository: $repoRoot"
 }

@@ -14,7 +14,7 @@ public static class HudWidgetRegistry
         [VehicleProfileRegistry.WidgetChassisTelemetry] = () => new VehicleTelemetryWidget(VehicleProfileRegistry.WidgetChassisTelemetry),
         [VehicleProfileRegistry.WidgetCombatTelemetry] = () => new VehicleTelemetryWidget(VehicleProfileRegistry.WidgetCombatTelemetry),
         [VehicleProfileRegistry.WidgetSuperCapCompass] = () => new SuperCapCompassWidget(),
-        [VehicleProfileRegistry.WidgetHeroLob] = () => new HeroLobWidget(),
+        [VehicleProfileRegistry.WidgetHeavyLob] = () => new HeavyLobWidget(),
         [VehicleProfileRegistry.WidgetInfantrySpinRune] = () => new InfantrySpinRuneWidget(),
         [VehicleProfileRegistry.WidgetSentryNav] = () => new SentryNavWidget(),
         [VehicleProfileRegistry.OverlayAimBox] = () => new AimOverlayWidget(),

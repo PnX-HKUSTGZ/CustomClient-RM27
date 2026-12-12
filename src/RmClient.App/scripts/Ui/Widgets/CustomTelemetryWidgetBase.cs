@@ -39,6 +39,7 @@ public abstract partial class CustomTelemetryWidgetBase : Control, IHudWidget
     public override void _Ready()
     {
         EnsureBuilt();
+        SetProcess(false);
     }
 
     public override void _ExitTree()
@@ -57,8 +58,13 @@ public abstract partial class CustomTelemetryWidgetBase : Control, IHudWidget
             _secondsSinceCustomUpdate += delta;
             if (_secondsSinceCustomUpdate >= PrivateStreamTimeoutSeconds)
             {
+                SetProcess(false);
                 Refresh();
             }
+        }
+        else
+        {
+            SetProcess(false);
         }
     }
 
@@ -68,24 +74,34 @@ public abstract partial class CustomTelemetryWidgetBase : Control, IHudWidget
         Unbind();
         _store = store;
         var custom = store.State.VehicleCustom;
-        _secondsSinceCustomUpdate = custom.HasData && HasSectionData(custom)
-            && (custom.LastUpdatedUnixSeconds <= 0.0 || (store.NowUnixSeconds() - custom.LastUpdatedUnixSeconds) < PrivateStreamTimeoutSeconds)
-            ? 0.0
-            : PrivateStreamTimeoutSeconds + 1.0;
+        if (custom.HasData && HasSectionData(custom))
+        {
+            _secondsSinceCustomUpdate = custom.LastUpdatedUnixSeconds > 0.0
+                ? Math.Max(0.0, store.NowUnixSeconds() - custom.LastUpdatedUnixSeconds)
+                : 0.0;
+        }
+        else
+        {
+            _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
+        }
+        SetProcess(_secondsSinceCustomUpdate < PrivateStreamTimeoutSeconds);
 
         var bus = store.Bus;
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<RobotLimitsUpdatedEvent>(_ => Refresh()));
         _subscriptions.Add(bus.Subscribe<VehicleCustomStateUpdatedEvent>(e =>
         {
             if (HasSectionData(e.State))
             {
                 _secondsSinceCustomUpdate = 0.0;
+                SetProcess(true);
             }
             Refresh();
         }));
         _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
         {
             _secondsSinceCustomUpdate = PrivateStreamTimeoutSeconds + 1.0;
+            SetProcess(false);
             Refresh();
         }));
         RegisterExtraSubscriptions(bus);
@@ -99,6 +115,8 @@ public abstract partial class CustomTelemetryWidgetBase : Control, IHudWidget
             sub.Dispose();
         }
         _subscriptions.Clear();
+        _store = null;
+        SetProcess(false);
     }
 
     protected virtual void RegisterExtraSubscriptions(IEventBus bus)

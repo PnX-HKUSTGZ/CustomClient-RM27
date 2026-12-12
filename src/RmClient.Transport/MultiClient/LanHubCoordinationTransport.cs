@@ -20,7 +20,7 @@ namespace RmClient.Transport.MultiClient;
 /// Disabled by default (TeamSyncMode.Off); explicitly started only when TeamSyncMode == LanHub.
 /// Wire layout: [int32 big-endian bodyLen][byte msgType: 0x01=Macro, 0x02=PeerAim][payload].
 /// </summary>
-public sealed class LanHubCoordinationTransport : ICoordinationTransport
+public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsyncDisposable
 {
     public const byte MsgTypeMacro = 0x01;
     public const byte MsgTypePeerAim = 0x02;
@@ -50,39 +50,49 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
     }
 
     private readonly TerminalStore _store;
-    private readonly IMainThreadDispatcher? _dispatcher;
+    private readonly IMainThreadDispatcher _dispatcher;
     private readonly string _host;
     private readonly int _port;
     private readonly bool _isHost;
 
     private readonly object _gate = new();
     private readonly List<ClientConnection> _clients = new();
+    private readonly HashSet<Task> _activeHostTasks = new();
 
     private CancellationTokenSource? _cts;
     private TcpListener? _listener;
     private Task? _workerTask;
-    private Channel<byte[]>? _clientOutbound;
+    private volatile Channel<byte[]>? _clientOutbound;
     private long _nextClientId;
+    private long _sessionId;
     private volatile bool _isConnected;
-    private volatile bool _disposed;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public LanHubCoordinationTransport(
         TerminalStore store,
-        IMainThreadDispatcher? dispatcher,
+        IMainThreadDispatcher dispatcher,
         string host,
         int port,
         bool isHost)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _dispatcher = dispatcher;
+        _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _host = string.IsNullOrWhiteSpace(host) ? "127.0.0.1" : host.Trim();
         _port = port;
         _isHost = isHost;
     }
 
+    private volatile bool _isActive;
+
     public TeamSyncMode Mode => TeamSyncMode.LanHub;
-    public bool IsActive { get; private set; }
+    public bool IsActive
+    {
+        get => _isActive;
+        private set => _isActive = value;
+    }
     public int BoundPort { get; private set; }
+    public string BoundAddress { get; private set; } = string.Empty;
     public int ConnectedClientsCount
     {
         get
@@ -97,32 +107,46 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
     public string StatusText => !IsActive
         ? "LAN Hub 未启动"
         : (_isHost
-            ? $"LAN Hub 主机监听 {_host}:{BoundPort} · 连接 {ConnectedClientsCount}"
+            ? $"LAN Hub 主机监听 {(string.IsNullOrEmpty(BoundAddress) ? _host : BoundAddress)}:{BoundPort} · 连接 {ConnectedClientsCount}"
             : (_isConnected ? $"LAN Hub 已连接 {_host}:{_port}" : $"LAN Hub 连接中 {_host}:{_port}"));
 
     public void Start()
     {
         lock (_gate)
         {
-            if (_disposed || IsActive)
+            if (IsDisposed || IsActive)
             {
                 return;
             }
 
-            _cts = new CancellationTokenSource();
-            var ct = _cts.Token;
-
             if (_isHost)
             {
-                var bindIp = IPAddress.TryParse(_host, out var parsedIp) ? parsedIp : IPAddress.Any;
-                _listener = new TcpListener(bindIp, _port);
-                _listener.Start();
-                BoundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+                if (_port is < 0 or > 65535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(_port), _port, "Port must be between 0 and 65535.");
+                }
+
+                var bindIp = ResolveBindAddress(_host);
+                var listener = new TcpListener(bindIp, _port);
+                listener.Start();
+                _listener = listener;
+                var endpoint = (IPEndPoint)listener.LocalEndpoint;
+                BoundAddress = endpoint.Address.ToString();
+                BoundPort = endpoint.Port;
+                _cts = new CancellationTokenSource();
+                var ct = _cts.Token;
+                var sessionId = Interlocked.Increment(ref _sessionId);
                 IsActive = true;
-                _workerTask = Task.Run(() => AcceptLoopAsync(_listener, ct), ct);
+                _workerTask = Task.Run(() => AcceptLoopAsync(listener, sessionId, ct), ct);
             }
             else
             {
+                if (_port is <= 0 or > 65535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(_port), _port, "Port must be between 1 and 65535.");
+                }
+
+                BoundAddress = _host;
                 BoundPort = _port;
                 _clientOutbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(ChannelCapacity)
                 {
@@ -130,16 +154,49 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
                     SingleWriter = false,
                     FullMode = BoundedChannelFullMode.DropOldest,
                 });
+                _cts = new CancellationTokenSource();
+                var ct = _cts.Token;
+                var sessionId = Interlocked.Increment(ref _sessionId);
                 IsActive = true;
-                _workerTask = Task.Run(() => ClientConnectLoopAsync(ct), ct);
+                _workerTask = Task.Run(() => ClientConnectLoopAsync(sessionId, ct), ct);
             }
         }
     }
 
     public void Stop()
     {
+        if (!BeginStopCore(out var cts, out var shutdownTask))
+        {
+            return;
+        }
+
+        var exitedInTime = false;
+        try
+        {
+            exitedInTime = shutdownTask.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
+
+        if (exitedInTime)
+        {
+            cts?.Dispose();
+        }
+        else if (cts is not null)
+        {
+            _ = shutdownTask.ContinueWith(
+                _ => cts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+    }
+
+    private bool BeginStopCore(out CancellationTokenSource? cts, out Task shutdownTask)
+    {
         TcpListener? listener;
-        CancellationTokenSource? cts;
+        Task? workerTask;
         List<ClientConnection> clients;
         Channel<byte[]>? clientOutbound;
 
@@ -147,14 +204,21 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
         {
             if (!IsActive && _cts is null)
             {
-                return;
+                cts = null;
+                shutdownTask = Task.CompletedTask;
+                return false;
             }
             IsActive = false;
             _isConnected = false;
+            BoundPort = 0;
+            BoundAddress = string.Empty;
+            Interlocked.Increment(ref _sessionId);
             listener = _listener;
             _listener = null;
             cts = _cts;
             _cts = null;
+            workerTask = _workerTask;
+            _workerTask = null;
             clientOutbound = _clientOutbound;
             _clientOutbound = null;
             clients = new List<ClientConnection>(_clients);
@@ -170,16 +234,28 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
             conn.Outbound.Writer.TryComplete();
             try { conn.Cts.Cancel(); } catch { }
             try { conn.Client.Close(); } catch { }
-            conn.Cts.Dispose();
         }
 
-        cts?.Dispose();
+        Task[] hostTasks;
+        lock (_gate)
+        {
+            hostTasks = new Task[_activeHostTasks.Count];
+            _activeHostTasks.CopyTo(hostTasks);
+        }
+
+        var allTasks = new List<Task>(hostTasks.Length + 1)
+        {
+            workerTask ?? Task.CompletedTask,
+        };
+        allTasks.AddRange(hostTasks);
+        shutdownTask = Task.WhenAll(allTasks);
+        return true;
     }
 
     public void PublishMacro(TacticalMacroSignal signal)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        if (_disposed || !IsActive)
+        if (IsDisposed || !IsActive)
         {
             return;
         }
@@ -190,7 +266,7 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
     public void PublishLocalAim(PeerAimSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
-        if (_disposed || !IsActive)
+        if (IsDisposed || !IsActive)
         {
             return;
         }
@@ -200,12 +276,37 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
         Stop();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+        if (!BeginStopCore(out var cts, out var shutdownTask))
+        {
+            return;
+        }
+
+        var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        if (ReferenceEquals(completed, shutdownTask))
+        {
+            cts?.Dispose();
+        }
+        else if (cts is not null)
+        {
+            _ = shutdownTask.ContinueWith(
+                _ => cts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 
     private void EnqueueOutbound(byte[] frame, long excludeClientId)
@@ -230,9 +331,9 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
         }
     }
 
-    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
+    private async Task AcceptLoopAsync(TcpListener listener, long sessionId, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && IsActive)
         {
             TcpClient tcpClient;
             try
@@ -253,7 +354,14 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
                 {
                     break;
                 }
-                await Task.Delay(100, ct).ConfigureAwait(false);
+                try
+                {
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
                 continue;
             }
 
@@ -269,12 +377,35 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
                     break;
                 }
                 _clients.Add(conn);
+                TrackHostConnection(conn, sessionId);
             }
-            _ = Task.Run(() => RunHostConnectionAsync(conn), conn.Cts.Token);
         }
     }
 
-    private async Task RunHostConnectionAsync(ClientConnection conn)
+    private void TrackHostConnection(ClientConnection conn, long sessionId)
+    {
+        Task? task = null;
+        task = Task.Run(async () =>
+        {
+            try
+            {
+                await RunHostConnectionAsync(conn, sessionId).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (task is not null)
+                    {
+                        _activeHostTasks.Remove(task);
+                    }
+                }
+            }
+        }, CancellationToken.None);
+        _activeHostTasks.Add(task);
+    }
+
+    private async Task RunHostConnectionAsync(ClientConnection conn, long sessionId)
     {
         try
         {
@@ -282,10 +413,16 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
             var writeTask = WriteLoopAsync(stream, conn.Outbound.Reader, conn.Cts.Token);
             var readTask = ReadLoopAsync(stream, (msgType, payload) =>
             {
-                ApplyIncoming(msgType, payload);
-                EnqueueOutbound(BuildFrame(msgType, payload), excludeClientId: conn.Id);
+                if (ApplyIncoming(msgType, payload, sessionId))
+                {
+                    EnqueueOutbound(BuildFrame(msgType, payload), excludeClientId: conn.Id);
+                }
             }, conn.Cts.Token);
             await Task.WhenAny(writeTask, readTask).ConfigureAwait(false);
+            conn.Outbound.Writer.TryComplete();
+            try { conn.Cts.Cancel(); } catch { }
+            try { conn.Client.Close(); } catch { }
+            try { await Task.WhenAll(writeTask, readTask).ConfigureAwait(false); } catch { }
         }
         catch
         {
@@ -299,11 +436,11 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
             conn.Outbound.Writer.TryComplete();
             try { conn.Cts.Cancel(); } catch { }
             try { conn.Client.Close(); } catch { }
-            conn.Cts.Dispose();
+            try { conn.Cts.Dispose(); } catch (ObjectDisposedException) { }
         }
     }
 
-    private async Task ClientConnectLoopAsync(CancellationToken ct)
+    private async Task ClientConnectLoopAsync(long sessionId, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && IsActive)
         {
@@ -320,12 +457,17 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
                 {
                     break;
                 }
+                while (outbound.Reader.TryRead(out _))
+                {
+                }
 
                 using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var writeTask = WriteLoopAsync(stream, outbound.Reader, sessionCts.Token);
-                var readTask = ReadLoopAsync(stream, (msgType, payload) => ApplyIncoming(msgType, payload), sessionCts.Token);
+                var readTask = ReadLoopAsync(stream, (msgType, payload) => ApplyIncoming(msgType, payload, sessionId), sessionCts.Token);
                 await Task.WhenAny(writeTask, readTask).ConfigureAwait(false);
                 sessionCts.Cancel();
+                try { tcp.Close(); } catch { }
+                try { await Task.WhenAll(writeTask, readTask).ConfigureAwait(false); } catch { }
             }
             catch (OperationCanceledException)
             {
@@ -397,45 +539,37 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
         return true;
     }
 
-    private void ApplyIncoming(byte msgType, byte[] payload)
+    private bool ApplyIncoming(byte msgType, byte[] payload, long sessionId)
     {
         if (msgType == MsgTypeMacro && TryDecodeMacro(payload, out var signal))
         {
-            void Apply()
+            PostToMainThread(() =>
             {
-                if (_disposed || !IsActive)
+                if (IsDisposed || !IsActive || Volatile.Read(ref _sessionId) != sessionId)
                 {
                     return;
                 }
                 _store.ApplyTacticalMacro(signal);
                 _store.Bus.Publish(new TacticalMacroReceivedEvent(signal));
-            }
-            PostToMainThread(Apply);
+            });
+            return true;
         }
-        else if (msgType == MsgTypePeerAim && TryDecodePeerAim(payload, out var summary))
+        if (msgType == MsgTypePeerAim && TryDecodePeerAim(payload, out var summary))
         {
             PostToMainThread(() =>
             {
-                if (_disposed || !IsActive)
+                if (IsDisposed || !IsActive || Volatile.Read(ref _sessionId) != sessionId)
                 {
                     return;
                 }
                 _store.UpdatePeerAimSummary(summary);
             });
+            return true;
         }
+        return false;
     }
 
-    private void PostToMainThread(Action action)
-    {
-        if (_dispatcher is not null)
-        {
-            _dispatcher.Post(action);
-        }
-        else
-        {
-            action();
-        }
-    }
+    private void PostToMainThread(Action action) => _dispatcher.Post(action);
 
     private static byte[] BuildFrame(byte msgType, ReadOnlySpan<byte> payload)
     {
@@ -452,9 +586,22 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
 
     public static byte[] EncodeMacro(TacticalMacroSignal s)
     {
-        var noteBytes = Encoding.UTF8.GetBytes(s.Note ?? string.Empty);
+        var note = s.Note ?? string.Empty;
+        // Carry spin in the note so both legacy and current peers can receive the macro.
+        if (s.IsHighSpeedSpin && (!note.Contains("陀螺", StringComparison.Ordinal) || Encoding.UTF8.GetByteCount(note) > 255))
+        {
+            note = $"[陀螺] {note}";
+        }
+        var noteBytes = Encoding.UTF8.GetBytes(note);
         var noteLen = Math.Min(noteBytes.Length, 255);
-        // 1 (Kind) + 4 (Sender) + 4 (Enemy) + 4 (X) + 4 (Y) + 8 (Clock) + 8 (Expires) + 1 (NoteLen) + noteLen = 34 + noteLen
+        if (noteLen < noteBytes.Length)
+        {
+            while (noteLen > 0 && (noteBytes[noteLen] & 0xC0) == 0x80)
+            {
+                noteLen--;
+            }
+        }
+        // 1 (Kind) + 4 (Sender) + 4 (Enemy) + 4 (X) + 4 (Y) + 8 (Clock) + 8 (Expires) + 1 (NoteLen) + noteLen
         var buf = new byte[34 + noteLen];
         buf[0] = (byte)s.Kind;
         BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(1, 4), s.SenderRobotId);
@@ -479,7 +626,7 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
             return false;
         }
         var kind = (TacticalMacroKind)data[0];
-        if (!Enum.IsDefined(kind))
+        if (!Enum.IsDefined(kind) || kind == TacticalMacroKind.None)
         {
             return false;
         }
@@ -489,12 +636,18 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
         var y = BinaryPrimitives.ReadSingleBigEndian(data.Slice(13, 4));
         var clock = BinaryPrimitives.ReadInt64BigEndian(data.Slice(17, 8));
         var expires = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(25, 8));
+        if (!float.IsFinite(x) || !float.IsFinite(y) || !double.IsFinite(expires))
+        {
+            return false;
+        }
         var noteLen = data[33];
-        if (data.Length != 34 + noteLen)
+        if (data.Length != 34 + noteLen && data.Length != 35 + noteLen)
         {
             return false;
         }
         var note = noteLen > 0 ? Encoding.UTF8.GetString(data.Slice(34, noteLen)) : string.Empty;
+        var isSpin = (data.Length == 35 + noteLen && (data[34 + noteLen] & 1) != 0)
+            || note.Contains("陀螺", StringComparison.Ordinal);
         signal = new TacticalMacroSignal(
             kind,
             sender,
@@ -502,7 +655,8 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
             new NormalizedPoint(x, y),
             clock,
             expires,
-            note);
+            note,
+            isSpin);
         return true;
     }
 
@@ -530,7 +684,24 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport
         var omega = BinaryPrimitives.ReadSingleBigEndian(data.Slice(5, 4));
         var firing = data[9] != 0;
         var updated = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(10, 8));
+        if (!float.IsFinite(omega) || !double.IsFinite(updated))
+        {
+            return false;
+        }
         summary = new PeerAimSummary(robotId, locked, omega, firing, updated);
         return true;
+    }
+
+    private static IPAddress ResolveBindAddress(string host)
+    {
+        if (IPAddress.TryParse(host, out var parsedIp))
+        {
+            return parsedIp;
+        }
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return IPAddress.Loopback;
+        }
+        return IPAddress.Any;
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using Godot;
 using RmClient.App.Theme;
+using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
 using RmClient.Core.Profiles;
 using RmClient.Core.State;
@@ -19,6 +20,7 @@ public partial class AimOverlayWidget : Control, IHudWidget
     public string WidgetId => VehicleProfileRegistry.OverlayAimBox;
 
     private IDisposable? _subscription;
+    private IDisposable? _resetSubscription;
     private AimOverlayFrame? _latestFrame;
     private double _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
 
@@ -27,10 +29,12 @@ public partial class AimOverlayWidget : Control, IHudWidget
         MouseFilter = MouseFilterEnum.Ignore;
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         Resized += QueueRedraw;
+        SetProcess(false);
     }
 
     public override void _ExitTree()
     {
+        Resized -= QueueRedraw;
         Unbind();
     }
 
@@ -39,18 +43,30 @@ public partial class AimOverlayWidget : Control, IHudWidget
         Unbind();
         MouseFilter = MouseFilterEnum.Ignore;
         _subscription = store.Bus.Subscribe<AimOverlayFrameReceivedEvent>(OnAimFrame);
+        _resetSubscription = store.Bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _latestFrame = null;
+            _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
+            SetProcess(false);
+            QueueRedraw();
+        });
     }
 
     public void Unbind()
     {
         _subscription?.Dispose();
         _subscription = null;
+        _resetSubscription?.Dispose();
+        _resetSubscription = null;
+        _latestFrame = null;
+        SetProcess(false);
     }
 
     public override void _Process(double delta)
     {
         if (_latestFrame is null)
         {
+            SetProcess(false);
             return;
         }
 
@@ -58,6 +74,7 @@ public partial class AimOverlayWidget : Control, IHudWidget
         if (_elapsedSinceFrame >= FrameTimeoutSeconds)
         {
             _latestFrame = null;
+            SetProcess(false);
             QueueRedraw();
             return;
         }
@@ -74,12 +91,14 @@ public partial class AimOverlayWidget : Control, IHudWidget
         {
             _latestFrame = null;
             _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
+            SetProcess(false);
             QueueRedraw();
             return;
         }
 
         _latestFrame = e.Frame;
         _elapsedSinceFrame = 0.0;
+        SetProcess(true);
         QueueRedraw();
     }
 
@@ -101,10 +120,14 @@ public partial class AimOverlayWidget : Control, IHudWidget
             return;
         }
 
-        var cx = Math.Clamp(_latestFrame.CenterXNormalized, 0f, 1f) * Size.X;
-        var cy = Math.Clamp(_latestFrame.CenterYNormalized, 0f, 1f) * Size.Y;
-        var w = MathF.Max(26f, Math.Clamp(_latestFrame.WidthNormalized, 0.01f, 1f) * Size.X);
-        var h = MathF.Max(26f, Math.Clamp(_latestFrame.HeightNormalized, 0.01f, 1f) * Size.Y);
+        var cxNorm = float.IsFinite(_latestFrame.CenterXNormalized) ? Math.Clamp(_latestFrame.CenterXNormalized, 0f, 1f) : 0.5f;
+        var cyNorm = float.IsFinite(_latestFrame.CenterYNormalized) ? Math.Clamp(_latestFrame.CenterYNormalized, 0f, 1f) : 0.5f;
+        var wNorm = float.IsFinite(_latestFrame.WidthNormalized) ? Math.Clamp(_latestFrame.WidthNormalized, 0.01f, 1f) : 0.05f;
+        var hNorm = float.IsFinite(_latestFrame.HeightNormalized) ? Math.Clamp(_latestFrame.HeightNormalized, 0.01f, 1f) : 0.05f;
+        var cx = cxNorm * Size.X;
+        var cy = cyNorm * Size.Y;
+        var w = MathF.Max(26f, wNorm * Size.X);
+        var h = MathF.Max(26f, hNorm * Size.Y);
 
         var rect = new Rect2(cx - w * 0.5f, cy - h * 0.5f, w, h);
         var baseColor = _latestFrame.AimState >= 2 ? UiKit.Red : UiKit.Cyan;
@@ -116,20 +139,26 @@ public partial class AimOverlayWidget : Control, IHudWidget
         DrawCircle(new Vector2(cx, cy), 3.0f, stroke);
 
         var targetTag = _latestFrame.TargetId > 0 ? $"#{_latestFrame.TargetId} · " : string.Empty;
-        var label = $"{targetTag}{_latestFrame.DistanceMeters:0.0} m";
-        if (_latestFrame.Mpc is { } mpc)
+        var distMeters = float.IsFinite(_latestFrame.DistanceMeters) ? _latestFrame.DistanceMeters : 0f;
+        var label = $"{targetTag}{distMeters:0.0} m";
+        if (_latestFrame.Mpc is { } mpc && float.IsFinite(mpc.PredXNormalized) && float.IsFinite(mpc.PredYNormalized))
         {
             var px = Math.Clamp(mpc.PredXNormalized, 0f, 1f) * Size.X;
             var py = Math.Clamp(mpc.PredYNormalized, 0f, 1f) * Size.Y;
             var predColor = new Color(mpc.CanFire ? UiKit.Red : UiKit.Cyan, 0.95f * alpha);
             var linkColor = new Color(mpc.CanFire ? UiKit.Gold : UiKit.Cyan, 0.55f * alpha);
-            DrawDashedLine(new Vector2(cx, cy), new Vector2(px, py), linkColor, width: 1.5f, dash: 5.0f);
+            var aimPt = new Vector2(cx, cy);
+            var predPt = new Vector2(px, py);
+            if (aimPt.DistanceTo(predPt) >= 1.0f)
+            {
+                DrawDashedLine(aimPt, predPt, linkColor, width: 1.5f, dash: 5.0f);
+            }
             const float crossSize = 8.0f;
             DrawLine(new Vector2(px - crossSize, py), new Vector2(px + crossSize, py), predColor, 2.0f);
             DrawLine(new Vector2(px, py - crossSize), new Vector2(px, py + crossSize), predColor, 2.0f);
             DrawArc(new Vector2(px, py), 4.5f, 0f, Mathf.Tau, 16, predColor, 1.5f);
 
-            var absOmega = MathF.Abs(mpc.TargetOmegaRadPerSec);
+            var absOmega = float.IsFinite(mpc.TargetOmegaRadPerSec) ? MathF.Abs(mpc.TargetOmegaRadPerSec) : 0f;
             if (absOmega >= 1.0f)
             {
                 label += $" · {absOmega:0.0} rad/s";

@@ -39,3 +39,5 @@ public sealed record SentryControlResultEvent(
     int ResultCode) : IDomainEvent;
 
 public sealed record CustomByteBlockReceivedEvent(byte[] Data) : IDomainEvent;
+
+public sealed record FloatingEventReceivedEvent(FloatingEventEntry Entry) : IDomainEvent;

@@ -18,6 +18,7 @@ namespace RmClient.App.Bootstrap;
 public sealed class InputUplinkBridge : IDisposable
 {
     private const int MaxPendingPeripheralFrames = 8;
+    private const int ReleaseBurstFrames = 3;
 
     private readonly TerminalCommands _commands;
     private readonly UserSettingsService _settings;
@@ -31,9 +32,14 @@ public sealed class InputUplinkBridge : IDisposable
     private bool _rightDown;
     private bool _midDown;
     private bool _heldInputSent;
-    private bool _releasePending;
+    private int _releaseFramesRemaining;
     private byte _uplinkSeq;
     private bool _disposed;
+    private bool _lastSummaryLeft;
+    private bool _lastSummaryRight;
+    private bool _lastSummaryMid;
+    private uint _lastSummaryKeys;
+    private bool _hasLastSummary;
     private readonly Func<uint> _sampleKeyboard;
 
     public InputUplinkBridge(TerminalCommands commands, UserSettingsService settings)
@@ -51,6 +57,12 @@ public sealed class InputUplinkBridge : IDisposable
     public bool IsSuppressed { get; private set; }
     public long KeyboardFramesSent { get; private set; }
     public long PeripheralFramesSent { get; private set; }
+    public float ActiveTriggerRatio { get; private set; }
+    public float ActiveControlRatio { get; private set; }
+    public string ActiveKeySummary { get; private set; } = "—";
+
+    public static float ComputeSensitivityScale(float sensitivity) =>
+        Math.Clamp(sensitivity, 0f, 100f) / 50f;
 
     public void OnInputEvent(InputEvent @event, bool combatInputAllowed)
     {
@@ -62,8 +74,15 @@ public sealed class InputUplinkBridge : IDisposable
         switch (@event)
         {
             case InputEventMouseMotion motion:
-                _pendingMouseDx += motion.Relative.X;
-                _pendingMouseDy += motion.Relative.Y;
+                var scale = ComputeSensitivityScale(_settings.Current.Sensitivity);
+                if (float.IsFinite(motion.Relative.X))
+                {
+                    _pendingMouseDx += motion.Relative.X * scale;
+                }
+                if (float.IsFinite(motion.Relative.Y))
+                {
+                    _pendingMouseDy += motion.Relative.Y * scale;
+                }
                 break;
 
             case InputEventMouseButton button:
@@ -93,8 +112,21 @@ public sealed class InputUplinkBridge : IDisposable
 
     public void EnqueuePeripheralInput(PeripheralInputReceivedEvent e)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(e.Channel))
+        if (_disposed || IsSuppressed || !_commands.IsLiveTransport || string.IsNullOrWhiteSpace(e.Channel))
         {
+            return;
+        }
+
+        if (e.Value is byte[] rawBytes)
+        {
+            if (rawBytes.Length <= PnxBinCodec.UplinkMaxPayloadBytes)
+            {
+                if (_peripheralQueue.Count >= MaxPendingPeripheralFrames)
+                {
+                    _peripheralQueue.Dequeue();
+                }
+                _peripheralQueue.Enqueue((PnxBinCodec.SchemaCommon, rawBytes));
+            }
             return;
         }
 
@@ -103,18 +135,9 @@ public sealed class InputUplinkBridge : IDisposable
             _peripheralQueue.Dequeue();
         }
 
-        if (e.Value is byte[] rawBytes)
-        {
-            if (rawBytes.Length <= PnxBinCodec.UplinkMaxPayloadBytes)
-            {
-                _peripheralQueue.Enqueue((PnxBinCodec.SchemaCommon, rawBytes));
-            }
-            return;
-        }
-
         // Pack standardized numeric / boolean peripheral channel values into compact little-endian payload.
         var payload = new byte[12];
-        var hash = (ushort)(StringComparer.Ordinal.GetHashCode(e.Channel) & 0xFFFF);
+        var hash = ComputeStableChannelHash16(e.Channel);
         BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0, 2), hash);
         var numeric = e.Value switch
         {
@@ -141,12 +164,16 @@ public sealed class InputUplinkBridge : IDisposable
         if (IsSuppressed)
         {
             ClearPendingMouseAndButtons();
-            _releasePending |= _heldInputSent;
+            _peripheralQueue.Clear();
+            if (_heldInputSent && _releaseFramesRemaining == 0)
+            {
+                _releaseFramesRemaining = ReleaseBurstFrames;
+            }
         }
         if (!isLive)
         {
             _heldInputSent = false;
-            _releasePending = false;
+            _releaseFramesRemaining = 0;
         }
 
         var hz = Math.Clamp(_settings.Current.InputUplinkHz, UserSettingsData.MinInputUplinkHz, UserSettingsData.MaxInputUplinkHz);
@@ -160,15 +187,18 @@ public sealed class InputUplinkBridge : IDisposable
         // Cap catch-up to one frame per tick to avoid burst storms after focus recovery.
         _accumulatedSeconds %= interval;
 
-        if (_releasePending)
+        if (IsSuppressed)
         {
-            SendKeyboardMouse(0, 0, 0, false, false, 0, false);
+            if (_releaseFramesRemaining > 0)
+            {
+                SendReleaseFrame();
+            }
         }
-        else if (!IsSuppressed)
+        else
         {
             FlushKeyboardMouse();
+            FlushPeripheralQueue();
         }
-        FlushPeripheralQueue();
     }
 
     public void Dispose()
@@ -184,14 +214,15 @@ public sealed class InputUplinkBridge : IDisposable
 
     private void FlushKeyboardMouse()
     {
-        var mouseX = (int)MathF.Round(_pendingMouseDx);
-        var mouseY = (int)MathF.Round(_pendingMouseDy);
+        var mouseX = (int)MathF.Truncate(_pendingMouseDx);
+        var mouseY = (int)MathF.Truncate(_pendingMouseDy);
         var mouseZ = _pendingWheelZ;
-        _pendingMouseDx = 0f;
-        _pendingMouseDy = 0f;
+        _pendingMouseDx -= mouseX;
+        _pendingMouseDy -= mouseY;
         _pendingWheelZ = 0;
 
         var keyMask = _sampleKeyboard();
+        UpdateInputSnapshot(_leftDown, _rightDown, _midDown, keyMask, mouseX, mouseY);
         if (!_heldInputSent && mouseX == 0 && mouseY == 0 && mouseZ == 0
             && !_leftDown && !_rightDown && !_midDown && keyMask == 0)
         {
@@ -201,12 +232,97 @@ public sealed class InputUplinkBridge : IDisposable
         SendKeyboardMouse(mouseX, mouseY, mouseZ, _leftDown, _rightDown, keyMask, _midDown);
     }
 
+    private static readonly (uint Mask, string Name)[] KeyLabelEntries =
+    {
+        (1u << 0, "W"),
+        (1u << 1, "S"),
+        (1u << 2, "A"),
+        (1u << 3, "D"),
+        (1u << 4, "Shift"),
+        (1u << 5, "Ctrl"),
+        (1u << 6, "Q"),
+        (1u << 7, "E"),
+        (1u << 8, "R"),
+        (1u << 9, "F"),
+        (1u << 10, "G"),
+        (1u << 11, "Z"),
+        (1u << 12, "X"),
+        (1u << 13, "C"),
+        (1u << 14, "V"),
+        (1u << 15, "B"),
+    };
+
+    private static ushort ComputeStableChannelHash16(string channel)
+    {
+        uint hash = 2166136261u;
+        foreach (var ch in channel)
+        {
+            hash ^= ch;
+            hash *= 16777619u;
+        }
+        return (ushort)((hash ^ (hash >> 16)) & 0xFFFFu);
+    }
+
+    private void UpdateInputSnapshot(bool left, bool right, bool middle, uint keyMask, int dx, int dy)
+    {
+        var triggerCount = (left ? 1f : 0f) + (right ? 1f : 0f) + (middle ? 0.5f : 0f);
+        ActiveTriggerRatio = Math.Clamp(triggerCount / 2f, 0f, 1f);
+        var keyActivity = keyMask != 0 ? 0.7f : 0f;
+        var mouseActivity = (dx != 0 || dy != 0) ? 0.3f : 0f;
+        ActiveControlRatio = Math.Clamp(keyActivity + mouseActivity, 0f, 1f);
+
+        if (_hasLastSummary
+            && _lastSummaryLeft == left
+            && _lastSummaryRight == right
+            && _lastSummaryMid == middle
+            && _lastSummaryKeys == keyMask)
+        {
+            return;
+        }
+
+        _hasLastSummary = true;
+        _lastSummaryLeft = left;
+        _lastSummaryRight = right;
+        _lastSummaryMid = middle;
+        _lastSummaryKeys = keyMask;
+
+        var parts = new List<string>(4);
+        if (left) parts.Add("LMB");
+        if (right) parts.Add("RMB");
+        if (middle) parts.Add("MMB");
+        foreach (var (mask, name) in KeyLabelEntries)
+        {
+            if ((keyMask & mask) != 0)
+            {
+                parts.Add(name);
+                if (parts.Count >= 4)
+                {
+                    break;
+                }
+            }
+        }
+        ActiveKeySummary = parts.Count > 0 ? string.Join("+", parts) : "—";
+    }
+
+    private void SendReleaseFrame()
+    {
+        if (_commands.SendKeyboardMouse(0, 0, 0, false, false, 0, false, reportFeedback: false))
+        {
+            _releaseFramesRemaining = Math.Max(0, _releaseFramesRemaining - 1);
+            if (_releaseFramesRemaining == 0)
+            {
+                _heldInputSent = false;
+            }
+            KeyboardFramesSent++;
+        }
+    }
+
     private void SendKeyboardMouse(int x, int y, int z, bool left, bool right, uint keys, bool middle)
     {
         if (_commands.SendKeyboardMouse(x, y, z, left, right, keys, middle, reportFeedback: false))
         {
             _heldInputSent = left || right || middle || keys != 0;
-            _releasePending = false;
+            _releaseFramesRemaining = 0;
             KeyboardFramesSent++;
         }
     }
@@ -219,16 +335,14 @@ public sealed class InputUplinkBridge : IDisposable
             return;
         }
 
-        while (_peripheralQueue.Count > 0)
+        if (_peripheralQueue.Count > 0)
         {
             var (schemaId, payload) = _peripheralQueue.Dequeue();
-            if (PnxBinCodec.TryEncodeUplink(schemaId, _uplinkSeq, payload, out var frame, out _))
+            if (PnxBinCodec.TryEncodeUplink(schemaId, _uplinkSeq, payload, out var frame, out _)
+                && _commands.SendCustomControl(frame, reportFeedback: false))
             {
                 _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));
-                if (_commands.SendCustomControl(frame, reportFeedback: false))
-                {
-                    PeripheralFramesSent++;
-                }
+                PeripheralFramesSent++;
             }
         }
     }
@@ -241,6 +355,10 @@ public sealed class InputUplinkBridge : IDisposable
         _leftDown = false;
         _rightDown = false;
         _midDown = false;
+        ActiveTriggerRatio = 0f;
+        ActiveControlRatio = 0f;
+        ActiveKeySummary = "—";
+        _hasLastSummary = false;
     }
 
     private static uint SampleKeyboardBitmask()

@@ -19,7 +19,7 @@ config/icon="res://assets/icon.svg"
 
 window/size/viewport_width=2560
 window/size/viewport_height=1440
-window/size/mode=4
+window/size/mode=0
 window/size/window_width_override=1536
 window/size/window_height_override=864
 window/stretch/mode="canvas_items"
@@ -30,14 +30,15 @@ window/size/min_height=540
 [dotnet]
 
 project/assembly_name="RmClient.App"
+project/solution_directory="../.."
 
 [gui]
 
-theme/default_font_multichannel_signed_distance_field=true
+theme/default_font_multichannel_signed_distance_field=false
 theme/custom="res://assets/theme/official_theme.tres"
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-environment/defaults/default_clear_color=Color(0.039, 0.051, 0.075, 1)
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)

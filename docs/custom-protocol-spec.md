@@ -26,7 +26,7 @@ Total frame length: `9 + payload_len <= 300` bytes (minimum `9` bytes when `payl
 | :--- | :--- | :--- | :--- | :--- |
 | `0` | `2` | `uint16_t` | `magic` | `0x5850` little-endian (wire bytes `0x50, 0x58`, `"PX"`) |
 | `2` | `1` | `uint8_t` | `version` | `0x01` (PNX-Bin v1) |
-| `3` | `1` | `uint8_t` | `schema_id` | `0x00` Common, `0x01` Hero, `0x02` Engineer, `0x03` Infantry, `0x07` Sentry, `0x08` Dart |
+| `3` | `1` | `uint8_t` | `schema_id` | `0x00` Common, `0x01` Heavy, `0x02` Reserved (RM2027), `0x03` Infantry, `0x07` Sentry, `0x08` Dart |
 | `4` | `1` | `uint8_t` | `flags` | `bit0 (0x01)` Common 12 B, `bit1 (0x02)` Aim Visual 10 B, `bit2 (0x04)` Vehicle-specific, `bit3 (0x08)` Aim MPC 8 B |
 | `5` | `1` | `uint8_t` | `seq` | Monotonic wrapping sequence `0..255` |
 | `6` | `2` | `uint16_t` | `payload_len` | Byte length `N` of `payload` (`0..291`) |
@@ -35,7 +35,7 @@ Total frame length: `9 + payload_len <= 300` bytes (minimum `9` bytes when `payl
 
 ### 2.2 Payload Sections (Ordered by `flags` bit0 -> bit1 -> bit2 -> bit3)
 
-> **2.0 s Private Stream Timeout Degradation**: Vehicle HUD widgets (`SuperCapCompassWidget`, `HeroLobWidget`, `InfantrySpinRuneWidget`, `SentryNavWidget`) automatically fall back to official referee telemetry and display `"私有流超时/未接入 · ..."` if no fresh `VehicleCustomStateUpdatedEvent` arrives within `2.0 s`.
+> **2.0 s Private Stream Timeout Degradation**: Vehicle HUD widgets (`SuperCapCompassWidget`, `HeavyLobWidget`, `InfantrySpinRuneWidget`, `SentryNavWidget`) automatically fall back to official referee telemetry and display `"私有流超时/未接入 · ..."` if no fresh `VehicleCustomStateUpdatedEvent` arrives within `2.0 s`.
 
 #### A. Common Extension Section (`flags & 0x01`, `12` bytes)
 
@@ -43,7 +43,7 @@ Total frame length: `9 + payload_len <= 300` bytes (minimum `9` bytes when `payl
 | :--- | :--- | :--- | :--- | :--- |
 | `0` | `2` | `uint16_t` | `cap_voltage_mv` | Supercapacitor voltage in millivolts |
 | `2` | `1` | `uint8_t` | `cap_energy_pct` | Supercapacitor remaining percentage (`0..100`) |
-| `3` | `1` | `uint8_t` | `chassis_mode` | `0=Unknown, 1=Follow, 2=Spin, 3=Lob/Deploy, 4=Auto` |
+| `3` | `1` | `uint8_t` | `chassis_mode` | `0=Unknown, 1=Follow, 2=Spin, 3=Lob, 4=Auto` |
 | `4` | `2` | `int16_t` | `chassis_rel_yaw_cdeg` | Chassis yaw relative to gimbal (`0.01 deg`, signed) |
 | `6` | `2` | `int16_t` | `gimbal_pitch_cdeg` | Gimbal pitch angle (`0.01 deg`, signed) |
 | `8` | `4` | `uint32_t` | `status_bits` | Vehicle-defined bitfield |
@@ -62,21 +62,9 @@ Total frame length: `9 + payload_len <= 300` bytes (minimum `9` bytes when `payl
 
 #### C. Vehicle-Specific Section (`flags & 0x04`)
 
-- **Hero (`schema_id = 0x01`, `12` bytes)**:
+- **Heavy (`schema_id = 0x01`, `12` bytes)**:
   - `lob_pitch_cdeg (int16)`, `fric_left_rpm (uint16)`, `fric_right_rpm (uint16)`, `feeder_jammed (uint8)`, `zoom_level (uint8)`, `ballistic_offset_x (int16)`, `ballistic_offset_y (int16)`
-- **Engineer (`schema_id = 0x02`, `16` bytes)**:
-  | Offset | Size | Type | Field | Unit / Semantics |
-  | :--- | :--- | :--- | :--- | :--- |
-  | `0` | `2` | `int16_t` | `joint1_cdeg` | Robotic arm joint 1 angle (`0.01 deg`) |
-  | `2` | `2` | `int16_t` | `joint2_cdeg` | Robotic arm joint 2 angle (`0.01 deg`) |
-  | `4` | `2` | `int16_t` | `joint3_cdeg` | Robotic arm joint 3 angle (`0.01 deg`) |
-  | `6` | `2` | `int16_t` | `joint4_cdeg` | Robotic arm joint 4 angle (`0.01 deg`) |
-  | `8` | `2` | `int16_t` | `joint5_cdeg` | Robotic arm joint 5 angle (`0.01 deg`) |
-  | `10` | `2` | `int16_t` | `joint6_cdeg` | Robotic arm joint 6 angle (`0.01 deg`) |
-  | `12` | `1` | `uint8_t` | `limit_alarm_bits` | Joint limit switch alarm bitmask |
-  | `13` | `1` | `uint8_t` | `pump_vacuum_kpa` | Vacuum pump negative pressure (`kPa`) |
-  | `14` | `1` | `uint8_t` | `ore_slot_bits` | Onboard ore storage slot occupancy bitmask |
-  | `15` | `1` | `uint8_t` | `exchange_fsm_stage` | Exchange station FSM stage |
+- **`schema_id = 0x02`**: Reserved in RM2027 (robot ID `2/102` reserved).
 - **Infantry (`schema_id = 0x03`, `8` bytes)**:
   - `spin_rpm (int16)`, `rune_confidence (uint8)`, `shoot_freq_hz (uint8)`, `booster_temp_c (uint8)`, `reserved[3]`
 - **Sentry (`schema_id = 0x07`, `12` bytes)**:
@@ -102,7 +90,7 @@ Total frame length: `9 + payload_len <= 300` bytes (minimum `9` bytes when `payl
 
 ---
 
-## 3. PNX-Bin v1 Uplink Format (`CustomControl`, `0x0302`)
+## 3. PNX-Bin v1 Uplink Format (`CustomControl`, `0x0311`)
 
 Total frame length: `5 + payload_len <= 60` bytes (`payload_len <= 55`, up to `75 Hz`).
 
@@ -117,7 +105,7 @@ Total frame length: `5 + payload_len <= 60` bytes (`payload_len <= 55`, up to `7
 
 ### 3.1 Tactical Focus & Invincible Mask Uplink (`schema_id = 0x10`, `10` bytes, `10 Hz` / On-Change)
 
-Sent via `CustomControl` (`0x0302`) by `InputUplinkBridge` whenever live transport is connected (even outside combat focus when tactical state changes).
+Sent via `CustomControl` (`0x0311`) by `InputUplinkBridge` whenever live transport is connected (even outside combat focus when tactical state changes).
 
 | Offset | Size | Type | Field | Unit / Semantics |
 | :--- | :--- | :--- | :--- | :--- |
@@ -133,14 +121,14 @@ Sent via `CustomControl` (`0x0302`) by `InputUplinkBridge` whenever live transpo
 
 | `auto-aim-27` `ArmorName` | Enum Value | RM2027 Robot ID | Role |
 | :--- | :---: | :---: | :--- |
-| `one` | `0` | `1` | Hero |
-| `two` | `1` | `2` | Engineer |
+| `one` | `0` | `1` | Heavy |
+| `two` | `1` | `2` | Reserved (unused in RM2027) |
 | `three` | `2` | `3` | Standard Infantry 3 |
 | `four` | `3` | `4` | Standard Infantry 4 |
 | `five` | `4` | `5` | Standard Infantry 5 |
 | `sentry` | `5` | `7` | Sentry |
-| `outpost` | `6` | `10` | Outpost |
-| `base` | `7` | `11` | Base |
+| `outpost` | `6` | `11` | Outpost |
+| `base` | `7` | `10` | Base |
 
 ---
 
@@ -164,8 +152,8 @@ extern "C" {
 
 enum pnx_schema_id {
     PNX_SCHEMA_COMMON           = 0x00,
-    PNX_SCHEMA_HERO             = 0x01,
-    PNX_SCHEMA_ENGINEER         = 0x02,
+    PNX_SCHEMA_HEAVY            = 0x01,
+    /* 0x02 reserved in RM2027 */
     PNX_SCHEMA_INFANTRY         = 0x03,
     PNX_SCHEMA_SENTRY           = 0x07,
     PNX_SCHEMA_DART             = 0x08,
@@ -229,7 +217,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  zoom_level;
     int16_t  ballistic_offset_x;
     int16_t  ballistic_offset_y;
-} pnx_hero_ext_t;
+} pnx_heavy_ext_t;
 
 typedef struct __attribute__((packed)) {
     int16_t spin_rpm;
@@ -249,19 +237,6 @@ typedef struct __attribute__((packed)) {
 } pnx_sentry_ext_t;
 
 typedef struct __attribute__((packed)) {
-    int16_t joint1_cdeg;
-    int16_t joint2_cdeg;
-    int16_t joint3_cdeg;
-    int16_t joint4_cdeg;
-    int16_t joint5_cdeg;
-    int16_t joint6_cdeg;
-    uint8_t limit_alarm_bits;
-    uint8_t pump_vacuum_kpa;
-    uint8_t ore_slot_bits;
-    uint8_t exchange_fsm_stage;
-} pnx_engineer_ext_t;
-
-typedef struct __attribute__((packed)) {
     uint16_t tension_pos_mm;
     uint8_t  dart_remaining;
     int16_t  guide_offset_px;
@@ -278,7 +253,7 @@ typedef struct __attribute__((packed)) {
 
 /*
  * Integration note for auto-aim-27 Decider:
- * - On receiving CustomControl (0x0302) with magic=0xA5 and schema_id=PNX_SCHEMA_TACTICAL_UPLINK:
+ * - On receiving CustomControl (0x0311) with magic=0xA5 and schema_id=PNX_SCHEMA_TACTICAL_UPLINK:
  *   1. Validate length (15 bytes total) and CRC-8/MAXIM.
  *   2. Map invincible_mask bit N (1u << robot_id) via Section 3.2 ArmorName <-> Robot ID table
  *      to suppress firing / target selection against recently respawned invincible enemies.
@@ -328,7 +303,7 @@ Primary (`ClientRole.Primary`) hosts `LocalRelayServer` on `127.0.0.1:13333` (co
 - **Command Arbitration (`CommandArbiter`)**:
   - The loopback relay binds each replica ID to one live connection. Duplicate IDs and the reserved primary ID are rejected at registration. Command and lease IDs must match the registered connection; only the registered owner can release its lease on disconnect. This is connection isolation, not OS-user authentication.
   - Discrete high-value actions (`PurchaseAmmo`, `RemoteExchange`, `RequestRespawn`, `SendDartCommand`) enforce a **`1.5 s`** idempotency deduplication window across Primary and forwarded Secondary commands.
-  - `CustomControl` (`0x0302`) uses exclusive ownership with a **`3.0 s`** TTL lease (`LeaseRequest` / `LeaseNotice`), while `KeyboardMouseControl` (`75 Hz`) remains exclusively bound to `PrimaryInstanceId`.
+  - `CustomControl` (`0x0311`) uses exclusive ownership with a **`3.0 s`** TTL lease (`LeaseRequest` / `LeaseNotice`), while `KeyboardMouseControl` (`75 Hz`) remains exclusively bound to `PrimaryInstanceId`.
   - `SubmitMapMarker` relay payload supports both legacy `14 B` (`x[4], y[4], kind[1], receiverId[4], team[1]`) and M4 extended `18 B` (appending big-endian `uint16 enemyId`, `uint16 ascii`).
 
 ### 5.2 M4 Cross-Vehicle Tactical Coordination (`TeamSyncMode`)
@@ -337,6 +312,6 @@ Default configuration is **`TeamSyncMode.Off`**, which opens **zero** additional
 
 | Mode (`team_sync_mode`) | Transport | Competition Legality | Capabilities |
 | :--- | :--- | :--- | :--- |
-| `off` (`TeamSyncMode.Off`) | None | 100% Compliant | Local state & `0x0302 schema=0x10` robot uplink only (e.g. local F7 focus & enemy respawn invincibility mask). |
-| `map_click` (`TeamSyncMode.MapClickMacro`) | `MapClickCoordinationTransport` over official `MapClickCmd`/`MapClickInfo` | **100% Competition Compliant** (zero extra ports) | Encodes tactical macros in `MapClickCmd.ascii` & `MapClickCmd.enemy_id`: `'F'` FocusTarget (`Attack`), `'E'` NeedEconomy (`Alert`), `'B'` EnemyLowOrEmpty (`Attack`), `'H'` NeedSupport (`Defend`); `ascii == 0` preserves native map markers. |
+| `off` (`TeamSyncMode.Off`) | None | 100% Compliant | Local state & `0x0311 schema=0x10` robot uplink only (e.g. local F7 focus & enemy respawn invincibility mask). |
+| `map_click` (`TeamSyncMode.MapClickMacro`) | `MapClickCoordinationTransport` over official `MapClickCmd`/`MapClickInfo` | **100% Competition Compliant** (zero extra ports) | Encodes tactical macros in `MapClickCmd.ascii` & `MapClickCmd.enemy_id`: `'F'` FocusTarget (`Attack`), `'E'` NeedEconomy (`Alert`), `'L'` EnemyLowOrEmpty (`Attack`), `'H'` NeedSupport (`Defend`); `ascii == 0` preserves native map markers. |
 | `lan_hub` (`TeamSyncMode.LanHub`) | `LanHubCoordinationTransport` (`System.Net.Sockets` TCP, default `127.0.0.1:13334`) | Training ground / LAN only (disabled by default) | Length-prefixed TCP `[int32 BE body_len][uint8 type: 0x01=Macro, 0x02=PeerAim][payload]` with per-client bounded `Channel<byte[]>` (`64`, `DropOldest`), syncing LWW tactical macros (`10.0 s` TTL) and `PeerAimSummary` (`2.0 s` TTL). |

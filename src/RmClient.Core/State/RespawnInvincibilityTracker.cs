@@ -18,18 +18,29 @@ public sealed class RespawnInvincibilityTracker
 
     public void TrackRespawn(int robotId, double nowUnixSeconds)
     {
-        if (robotId is < 1 or > 15)
+        if (robotId is < 1 or > 15 || !double.IsFinite(nowUnixSeconds))
         {
             return;
         }
         _untilUnixSeconds[robotId] = nowUnixSeconds + _windowSeconds;
     }
 
+    public bool Untrack(int robotId) => _untilUnixSeconds.Remove(robotId);
+
     public ushort ComputeActiveMaskAndPrune(double nowUnixSeconds)
     {
         if (_untilUnixSeconds.Count == 0)
         {
             return 0;
+        }
+        if (!double.IsFinite(nowUnixSeconds))
+        {
+            ushort current = 0;
+            foreach (var key in _untilUnixSeconds.Keys)
+            {
+                current |= TeamCoordinationState.RobotIdToMaskBit(key);
+            }
+            return current;
         }
 
         ushort mask = 0;

@@ -38,7 +38,16 @@ public sealed class HudLayoutController
     }
 
     private readonly Dictionary<string, ZoneEntry> _zones = new(StringComparer.Ordinal);
+    private readonly HashSet<Control> _dynamicVisibilityNodes = new();
     private Control? _host;
+
+    public void MarkDynamicVisibility(Control? node)
+    {
+        if (node is not null)
+        {
+            _dynamicVisibilityNodes.Add(node);
+        }
+    }
 
     public void BindHost(Control host)
     {
@@ -231,15 +240,31 @@ public sealed class HudLayoutController
 
             var memberRect = ComputeMemberBaseRect(m, parentSize);
             var rel = memberRect.Position - baseRect.Position;
+            var targetPos = baseRect.Position + rel * layout.Scale + delta;
 
-            m.Node.PivotOffset = Vector2.Zero;
-            m.Node.Scale = scale;
-            m.Node.Position = baseRect.Position + rel * layout.Scale + delta;
-            m.Node.Size = memberRect.Size;
+            if (!m.Node.PivotOffset.IsEqualApprox(Vector2.Zero))
+            {
+                m.Node.PivotOffset = Vector2.Zero;
+            }
+            if (!m.Node.Scale.IsEqualApprox(scale))
+            {
+                m.Node.Scale = scale;
+            }
+            if (!m.Node.Position.IsEqualApprox(targetPos))
+            {
+                m.Node.Position = targetPos;
+            }
+            if (!m.Node.Size.IsEqualApprox(memberRect.Size))
+            {
+                m.Node.Size = memberRect.Size;
+            }
 
             var mod = m.Node.Modulate;
-            mod.A = layout.Opacity;
-            m.Node.Modulate = mod;
+            if (MathF.Abs(mod.A - layout.Opacity) > 0.001f)
+            {
+                mod.A = layout.Opacity;
+                m.Node.Modulate = mod;
+            }
 
             if (isPanel)
             {
@@ -253,6 +278,13 @@ public sealed class HudLayoutController
             {
                 var mounted = m.Node is not HudSlotContainer slot || slot.HasMountedWidget;
                 m.Node.Visible = mounted && layout.Visible;
+            }
+            else if (_dynamicVisibilityNodes.Contains(m.Node))
+            {
+                if (!layout.Visible)
+                {
+                    m.Node.Visible = false;
+                }
             }
             else
             {
@@ -268,7 +300,7 @@ public sealed class HudLayoutController
         var right = m.AnchorRight * parentSize.X + m.OffsetRight;
         var bottom = m.AnchorBottom * parentSize.Y + m.OffsetBottom;
         Vector2 size;
-        if (m.Node is MinimapDock dock)
+        if (m.Node is MinimapDock dock && GodotObject.IsInstanceValid(dock))
         {
             size = dock.EffectiveSize;
         }
@@ -294,7 +326,7 @@ public sealed class HudLayoutController
 
         // Expand bounds for visible child labels anchored outside parent edges (e.g. button captions)
         // without scaling or moving those children separately.
-        if (m.Node is not MinimapDock && m.Node is not HudSlotContainer)
+        if (GodotObject.IsInstanceValid(m.Node) && m.Node is not MinimapDock && m.Node is not HudSlotContainer)
         {
             foreach (var child in m.Node.GetChildren())
             {

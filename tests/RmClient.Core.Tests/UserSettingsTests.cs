@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Runtime;
 using RmClient.Core.Settings;
@@ -8,6 +9,27 @@ namespace RmClient.Core.Tests;
 
 public sealed class UserSettingsTests
 {
+    [Theory]
+    [InlineData("2")]
+    [InlineData("102")]
+    [InlineData("+2")]
+    [InlineData("0x0166")]
+    [InlineData("10")]
+    [InlineData("111")]
+    [InlineData("003")]
+    [InlineData("test-client")]
+    public void InvalidProfileCannotAutoConnectWithFallbackIdentity(string id)
+    {
+        var data = new UserSettingsData { MqttClientId = "103" };
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["mqtt_enabled"] = true,
+            ["mqtt_client_id"] = id,
+        });
+        Assert.False(data.MqttEnabled);
+        Assert.Equal("103", data.MqttClientId);
+    }
+
     [Fact]
     public void ApplyRawValuesClampsAndSanitizesInvalidEntries()
     {
@@ -83,7 +105,7 @@ public sealed class UserSettingsTests
         Assert.Equal("103", data.MqttClientId);
         Assert.Equal("flat", data.MqttRadarWireFormat);
 
-        // Invalid entries fall back to prior valid values (ports clamp to 1..65535 like VideoPort).
+        // Invalid entries and RM2027 reserved IDs (2 / 102) fall back to prior valid values.
         data.ApplyRawValues(new Dictionary<string, object?>
         {
             ["mqtt_host"] = "bad host:123",
@@ -93,9 +115,14 @@ public sealed class UserSettingsTests
         });
 
         Assert.Equal("localhost", data.MqttHost);
-        Assert.Equal(65535, data.MqttPort);
+        Assert.Equal(13333, data.MqttPort);
         Assert.Equal("103", data.MqttClientId);
         Assert.Equal("flat", data.MqttRadarWireFormat);
+
+        data.ApplyRawValues(new Dictionary<string, object?> { ["mqtt_client_id"] = "2" });
+        Assert.Equal("103", data.MqttClientId);
+        data.ApplyRawValues(new Dictionary<string, object?> { ["mqtt_client_id"] = "102" });
+        Assert.Equal("103", data.MqttClientId);
 
         // Linux VAAPI decoder persists cleanly and gpu transfer still falls back to auto unless decoder is cuda.
         data.ApplyRawValues(new Dictionary<string, object?>
@@ -130,9 +157,9 @@ public sealed class UserSettingsTests
     public void HudLayoutsPersistClampAndResetCleanly()
     {
         var data = new UserSettingsData();
-        Assert.Equal(10, HudElementIds.HudZones.Length);
-        Assert.Equal(11, HudElementIds.PanelZones.Length);
-        Assert.Equal(21, HudElementIds.All.Length);
+        Assert.Equal(12, HudElementIds.HudZones.Length);
+        Assert.Equal(10, HudElementIds.PanelZones.Length);
+        Assert.Equal(22, HudElementIds.All.Length);
         Assert.Equal(HudElementIds.PanelMap, HudElementIds.PanelIdToLayoutId("map"));
         Assert.True(HudElementIds.IsPanelZone(HudElementIds.PanelMap));
         Assert.False(HudElementIds.IsPanelZone(HudElementIds.TopBar));
@@ -234,14 +261,14 @@ public sealed class UserSettingsTests
             ["custom_stream_show_drop_stats"] = true,
             ["input_uplink_hz"] = 120,
             ["vehicle_slot_override.3.upper_left"] = "vehicle.chassis_telemetry",
-            ["vehicle_slot_override.1.upper_right"] = "vehicle.hero_lob",
+            ["vehicle_slot_override.1.upper_right"] = "vehicle.heavy_lob",
         });
 
         Assert.False(data.CustomStreamEnabled);
         Assert.True(data.CustomStreamShowDropStats);
         Assert.Equal(UserSettingsData.MaxInputUplinkHz, data.InputUplinkHz);
         Assert.Equal("vehicle.chassis_telemetry", data.VehicleSlotOverrides["3.upper_left"]);
-        Assert.Equal("vehicle.hero_lob", data.VehicleSlotOverrides["1.upper_right"]);
+        Assert.Equal("vehicle.heavy_lob", data.VehicleSlotOverrides["1.upper_right"]);
 
         data.ApplyRawValues(new Dictionary<string, object?>
         {
@@ -327,5 +354,346 @@ public sealed class UserSettingsTests
         Assert.Equal("127.0.0.1", cfg.RelayHost);
         Assert.Equal(15555, cfg.RelayPort);
         Assert.Equal(TeamSyncMode.MapClickMacro, cfg.TeamSyncMode);
+    }
+
+    [Fact]
+    public void CrosshairHeatRingDefaultsTrueAndRoundTrips()
+    {
+        var data = new UserSettingsData();
+        Assert.True(data.ShowCrosshairHeatRing);
+
+        data.ShowCrosshairHeatRing = false;
+        var raw = data.ToRawValues();
+        Assert.Equal(false, raw["show_crosshair_heat_ring"]);
+
+        var restored = new UserSettingsData();
+        var nullableRaw = new Dictionary<string, object?>(raw.Count);
+        foreach (var kv in raw)
+        {
+            nullableRaw[kv.Key] = kv.Value;
+        }
+        restored.ApplyRawValues(nullableRaw);
+        Assert.False(restored.ShowCrosshairHeatRing);
+
+        restored.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["show_crosshair_heat_ring"] = true,
+        });
+        Assert.True(restored.ShowCrosshairHeatRing);
+    }
+
+    [Fact]
+    public void VideoSourceSwitchPreservesCustomStandardPortAcrossReloads()
+    {
+        var settings = new UserSettingsData();
+        settings.ApplyRawValues(new Dictionary<string, object?> { ["video_port"] = 4200 });
+        Assert.Equal(3335, settings.ToggleCommanderVideo());
+
+        var restored = new UserSettingsData();
+        restored.ApplyRawValues(settings.ToRawValues().ToDictionary(x => x.Key, x => (object?)x.Value));
+        Assert.True(restored.UseCommanderVideo);
+        Assert.Equal(3335, restored.VideoPort);
+        Assert.Equal(4200, restored.ToggleCommanderVideo());
+        Assert.False(restored.UseCommanderVideo);
+
+        restored.CommanderVideoPort = 4200;
+        restored.ApplyRawValues(restored.ToRawValues().ToDictionary(x => x.Key, x => (object?)x.Value));
+        Assert.False(restored.UseCommanderVideo); // Equal ports do not imply the commander source.
+        Assert.Equal(4200, restored.VideoPort);
+    }
+
+    [Fact]
+    public void CustomHotkeysQuickMacrosAndCommanderSettingsPersistAndFallbackSafely()
+    {
+        var data = new UserSettingsData();
+
+        // Verify default hotkeys.
+        Assert.Equal("P", data.GetHotkey("settings"));
+        Assert.Equal("M", data.GetHotkey("map"));
+        Assert.Equal("O", data.GetHotkey("supply17"));
+        Assert.Equal("I", data.GetHotkey("supply42"));
+        Assert.Equal("H", data.GetHotkey("exchange"));
+        Assert.Equal("U", data.GetHotkey("rune"));
+        Assert.Equal(string.Empty, data.GetHotkey("deployment"));
+        Assert.Equal("Tab", data.GetHotkey("scoreboard"));
+        Assert.Equal("Quoteleft", data.GetHotkey("modules"));
+        Assert.Equal("F12", data.GetHotkey("help"));
+        Assert.Equal("F11", data.GetHotkey("fullscreen"));
+        Assert.Equal("F7", data.GetHotkey("focus_macro"));
+        Assert.Equal("F8", data.GetHotkey("settlement"));
+
+        // Verify default quick macros.
+        Assert.Equal(5, data.QuickMacros.Count);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F2" && m.ActionType == "purchase_ammo" && m.Param1 == 50 && m.Param2 == 17);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F3" && m.ActionType == "purchase_ammo" && m.Param1 == 100 && m.Param2 == 17);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F4" && m.ActionType == "purchase_ammo" && m.Param1 == 10 && m.Param2 == 42);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "Alt+1" && m.ActionType == "remote_exchange" && m.Param1 == 1);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "Alt+2" && m.ActionType == "remote_exchange" && m.Param1 == 0);
+
+        // Verify commander defaults.
+        Assert.False(data.IsCommanderClient);
+        Assert.False(data.CommanderOnlyBroadcast);
+        Assert.Equal(3335, data.CommanderVideoPort);
+
+        // Mutate and round-trip via ToDictionary + JSON string simulation.
+        data.CustomHotkeys["settings"] = "Ctrl+P";
+        data.CustomHotkeys["focus_macro"] = "Alt+F";
+        data.IsCommanderClient = true;
+        data.CommanderOnlyBroadcast = true;
+        data.CommanderVideoPort = 3336;
+        data.QuickMacros[0].Hotkey = "Ctrl+Shift+1";
+        data.QuickMacros[0].Enabled = false;
+        data.QuickMacros.Add(new QuickMacroBinding
+        {
+            Id = "macro_focus",
+            Name = "一键集火",
+            Hotkey = "Alt+3",
+            Enabled = true,
+            ActionType = "tactical_macro",
+            Param1 = (int)'F',
+            Param2 = 3,
+        });
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.ApplyRawValues(data.ToRawValues().ToDictionary(kv => kv.Key, kv => (object?)kv.Value));
+        Assert.Equal(0, service.Save());
+
+        var reloaded = new UserSettingsService(bus, repo);
+        Assert.Equal(0, reloaded.Load());
+        Assert.Equal("Ctrl+P", reloaded.Current.GetHotkey("settings"));
+        Assert.Equal("Alt+F", reloaded.Current.GetHotkey("focus_macro"));
+        Assert.True(reloaded.Current.IsCommanderClient);
+        Assert.True(reloaded.Current.CommanderOnlyBroadcast);
+        Assert.Equal(3336, reloaded.Current.CommanderVideoPort);
+        Assert.Equal(6, reloaded.Current.QuickMacros.Count);
+        Assert.Equal("Ctrl+Shift+1", reloaded.Current.QuickMacros[0].Hotkey);
+        Assert.False(reloaded.Current.QuickMacros[0].Enabled);
+        Assert.Equal("tactical_macro", reloaded.Current.QuickMacros[5].ActionType);
+        Assert.Equal(3, reloaded.Current.QuickMacros[5].Param2);
+
+        // Invalid entries fall back safely without corrupting valid state.
+        reloaded.Current.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["commander_video_port"] = 70000,
+            ["custom_hotkey.settings"] = "   ",
+            ["custom_hotkey.unknown_action"] = "X",
+            ["quick_macros"] = "{not valid json",
+        });
+        Assert.Equal(3336, reloaded.Current.CommanderVideoPort);
+        Assert.Equal("Ctrl+P", reloaded.Current.GetHotkey("settings"));
+        Assert.False(reloaded.Current.CustomHotkeys.ContainsKey("unknown_action"));
+        Assert.Equal(6, reloaded.Current.QuickMacros.Count);
+
+        // Invalid macro items inside valid JSON are filtered out, while valid ones remain.
+        reloaded.Current.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["quick_macros"] = "[{\"Id\":\"bad_caliber\",\"Name\":\"Bad\",\"Hotkey\":\"F9\",\"Enabled\":true,\"ActionType\":\"purchase_ammo\",\"Param1\":10,\"Param2\":99},{\"Id\":\"ok_ammo\",\"Name\":\"Good\",\"Hotkey\":\"F2\",\"Enabled\":true,\"ActionType\":\"purchase_ammo\",\"Param1\":999,\"Param2\":17}]",
+        });
+        var only = Assert.Single(reloaded.Current.QuickMacros);
+        Assert.Equal("ok_ammo", only.Id);
+        Assert.Equal(500, only.Param1);
+
+        // Out-of-range tactical macro param1 (e.g. 326 wraps modulo 256 to 'F') must be rejected, and NaN layout clamps safely.
+        reloaded.Current.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["quick_macros"] = "[{\"Id\":\"overflow_macro\",\"Name\":\"Bad\",\"Hotkey\":\"F9\",\"Enabled\":true,\"ActionType\":\"tactical_macro\",\"Param1\":326,\"Param2\":1}]",
+        });
+        Assert.Empty(reloaded.Current.QuickMacros);
+
+        var nanLayout = new HudElementLayout
+        {
+            OffsetX = float.NaN,
+            OffsetY = float.PositiveInfinity,
+            Scale = float.NaN,
+            Opacity = float.NegativeInfinity,
+        };
+        nanLayout.Clamp();
+        Assert.Equal(0f, nanLayout.OffsetX);
+        Assert.Equal(0f, nanLayout.OffsetY);
+        Assert.Equal(1f, nanLayout.Scale);
+        Assert.Equal(1f, nanLayout.Opacity);
+    }
+
+    [Fact]
+    public void ApplyQuickMacrosIgnoresNullAndLoadClearsStaleVehicleSlotOverrides()
+    {
+        var data = new UserSettingsData();
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["quick_macros"] = new QuickMacroBinding[]
+            {
+                null!,
+                new() { Id = "m1", Name = "Valid", Hotkey = "F2", Enabled = true, ActionType = "purchase_ammo", Param1 = 20, Param2 = 17 },
+            },
+        });
+        Assert.Single(data.QuickMacros);
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.VehicleSlotOverrides["3.upper_left"] = "vehicle.chassis_telemetry";
+        Assert.Equal(0, service.Save());
+
+        service.Current.VehicleSlotOverrides["9.upper_right"] = "stale";
+        Assert.Equal(0, service.Load());
+        Assert.False(service.Current.VehicleSlotOverrides.ContainsKey("9.upper_right"));
+        Assert.Equal("vehicle.chassis_telemetry", service.Current.VehicleSlotOverrides["3.upper_left"]);
+    }
+
+    [Fact]
+    public void LegacyZeroVideoPortDoesNotClobberStandardPortAndLoadResetsOmittedSettings()
+    {
+        var data = new UserSettingsData();
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["standard_video_port"] = 4444,
+            ["video_port"] = 0,
+        });
+        Assert.Equal(4444, data.StandardVideoPort);
+
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.StandardVideoPort = 4567;
+        Assert.Equal(0, service.Save());
+
+        // Mutate in-memory settings not present in the saved snapshot.
+        service.Current.ShowCrosshair = false;
+        service.Current.CustomHotkeys["map"] = "N";
+        service.Current.QuickMacros.Clear();
+        service.Current.MqttPort = 9999;
+
+        Assert.Equal(0, service.Load());
+        Assert.Equal(4567, service.Current.StandardVideoPort);
+        Assert.True(service.Current.ShowCrosshair);
+        Assert.Equal("M", service.Current.CustomHotkeys["map"]);
+        Assert.NotEmpty(service.Current.QuickMacros);
+        Assert.Equal(3333, service.Current.MqttPort);
+    }
+
+    [Fact]
+    public void DefaultHotkeysAndMacrosDoNotConflictWithCombatControlKeys()
+    {
+        var data = new UserSettingsData();
+        foreach (var (actionId, defaultKey, _) in UserSettingsData.DefaultHotkeyDefinitions)
+        {
+            Assert.False(
+                UserSettingsData.IsCombatControlKey(defaultKey),
+                $"Default hotkey '{defaultKey}' for '{actionId}' conflicts with combat control key.");
+        }
+
+        foreach (var macro in data.QuickMacros)
+        {
+            Assert.False(
+                UserSettingsData.IsCombatControlKey(macro.Hotkey),
+                $"Default macro '{macro.Name}' hotkey '{macro.Hotkey}' conflicts with combat control key.");
+        }
+
+        Assert.True(UserSettingsData.IsCombatControlKey("F"));
+        Assert.True(UserSettingsData.IsCombatControlKey("w"));
+        Assert.False(UserSettingsData.IsCombatControlKey("Alt+F"));
+        Assert.False(UserSettingsData.IsCombatControlKey("Ctrl+W"));
+        Assert.False(UserSettingsData.IsCombatControlKey("U"));
+    }
+
+    [Fact]
+    public void OctalIpv4CombatHotkeyRejectionNanSafetyAndResetUiDefaultsWork()
+    {
+        Assert.False(UserSettingsData.IsValidIpv4("010.0.0.1"));
+        Assert.False(UserSettingsData.IsValidHost("010.0.0.1"));
+        Assert.True(UserSettingsData.IsValidIpv4("192.168.1.10"));
+
+        var data = new UserSettingsData();
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["hotkey.map"] = "W",
+            ["sensitivity"] = float.NaN,
+            ["mqtt_host"] = "10.0.0.2",
+        });
+        Assert.Equal("M", data.GetHotkey("map"));
+        Assert.True(float.IsFinite(data.Sensitivity));
+
+        var raw = data.ToRawValues();
+        Assert.Equal("10.0.0.2", raw["mqtt_host"]);
+
+        data.FpsLimit = 144;
+        data.Sensitivity = 80f;
+        data.ResetUiAndControlDefaults();
+        Assert.Equal(60, data.FpsLimit);
+        Assert.Equal(36f, data.Sensitivity);
+        Assert.Equal("10.0.0.2", data.MqttHost);
+    }
+
+    [Theory]
+    [InlineData("F5")]
+    [InlineData("f5")]
+    [InlineData("F6")]
+    [InlineData("Y")]
+    [InlineData("F1")]
+    [InlineData("Escape")]
+    [InlineData("esc")]
+    [InlineData("F12")]
+    public void ApplyRawValuesRejectsReservedAndConflictingPanelHotkeys(string key)
+    {
+        var data = new UserSettingsData();
+        Assert.NotNull(HotkeyRules.FindConflict(data, key, excludeActionId: "settings"));
+
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            [UserSettingsData.CustomHotkeyPrefix + "settings"] = key,
+        });
+
+        Assert.Equal("P", data.GetHotkey("settings"));
+    }
+
+    [Fact]
+    public void ApplyRawValuesAllowsExplicitPanelHotkeySwapAndDisablesConflictingMacro()
+    {
+        var data = new UserSettingsData();
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            [UserSettingsData.CustomHotkeyPrefix + "settings"] = "m",
+            [UserSettingsData.CustomHotkeyPrefix + "map"] = "p",
+            [UserSettingsData.CustomHotkeyPrefix + "rune"] = "F2", // Conflicts with default macro_ammo17_50 (F2).
+        });
+
+        Assert.Equal("M", data.GetHotkey("settings"));
+        Assert.Equal("P", data.GetHotkey("map"));
+        Assert.Equal("F2", data.GetHotkey("rune"));
+        var f2Macro = Assert.Single(data.QuickMacros, m => m.Id == "macro_ammo17_50");
+        Assert.False(f2Macro.Enabled);
+
+        // Quick macro referencing reserved system key has its hotkey cleared.
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            [UserSettingsData.QuickMacrosRawKey] =
+                "[{\"Id\":\"m_res\",\"Name\":\"Res\",\"Hotkey\":\"F5\",\"Enabled\":true,\"ActionType\":\"purchase_ammo\",\"Param1\":20,\"Param2\":17}]",
+        });
+        var only = Assert.Single(data.QuickMacros);
+        Assert.Equal(string.Empty, only.Hotkey);
+    }
+
+    private sealed class ZeroErrorMissingRepo : ISettingsRepository
+    {
+        public bool TryLoad(out Dictionary<string, object?> values, out int errorCode)
+        {
+            values = new Dictionary<string, object?>();
+            errorCode = 0;
+            return false;
+        }
+
+        public int Save(IReadOnlyDictionary<string, object> values) => 0;
+    }
+
+    [Fact]
+    public void SettingsServiceLoadNeverReturnsZeroWhenRepositoryLoadFails()
+    {
+        var service = new UserSettingsService(new EventBus(), new ZeroErrorMissingRepo());
+        service.Current.FpsLimit = 144;
+
+        Assert.NotEqual(0, service.Load());
+        Assert.Equal(144, service.Current.FpsLimit);
     }
 }

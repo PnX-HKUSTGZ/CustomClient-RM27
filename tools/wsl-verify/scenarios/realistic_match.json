@@ -12,7 +12,7 @@
         "stage_elapsed_sec": 120,
         "is_paused": false,
         "game_result": 255,
-        "end_reason": 0
+        "end_reason": 255
       }
     },
     {
@@ -20,15 +20,15 @@
       "data": {
         "base_health": 5000,
         "base_status": 1,
-        "base_shield": 1000,
+        "base_shield": 1,
         "outpost_R_health": 1500,
         "outpost_R_status": 1,
         "enemy_base_health": 4650,
         "enemy_base_status": 1,
-        "enemy_base_shield": 800,
+        "enemy_base_shield": 1,
         "outpost_B_health": 1200,
         "outpost_B_status": 1,
-        "robot_health": [450, 200, 185, 600, 400, 190, 200, 580],
+        "robot_health": [450, 185, 200, 600, 400, 190, 200, 580],
         "robot_bullets": [240, 210],
         "total_damage_ally": 1820,
         "total_damage_enemy": 1490,
@@ -77,7 +77,7 @@
         "current_health": 185,
         "current_heat": 48.5,
         "last_projectile_fire_rate": 28.4,
-        "reserved": 18500,
+        "reserved": 0,
         "current_buffer_energy": 55,
         "current_experience": 120,
         "experience_for_upgrade": 300,

@@ -81,58 +81,49 @@ public sealed class CommandArbiter
 
     public bool AcquireCustomControlLease(string instanceId)
     {
-        if (string.IsNullOrWhiteSpace(instanceId))
-        {
-            return false;
-        }
-
-        string? changedTo = null;
-        var now = _clockSeconds();
-        lock (_gate)
-        {
-            var previous = _customControlOwnerId;
-            _customControlOwnerId = instanceId;
-            _leaseExpiresAt = instanceId == PrimaryInstanceId
-                ? double.PositiveInfinity
-                : now + _leaseTtlSeconds;
-            if (!string.Equals(previous, _customControlOwnerId, StringComparison.Ordinal))
-            {
-                changedTo = _customControlOwnerId;
-            }
-        }
-
-        if (changedTo is not null)
-        {
-            OwnerChanged?.Invoke(changedTo);
-        }
+        if (string.IsNullOrWhiteSpace(instanceId)) return false;
+        PublishOwnerChange(ChangeCustomControlLease(instanceId, acquire: true, out _));
         return true;
     }
 
     public bool ReleaseCustomControlLease(string instanceId)
     {
-        if (string.IsNullOrWhiteSpace(instanceId))
-        {
-            return false;
-        }
+        if (string.IsNullOrWhiteSpace(instanceId)) return false;
+        var changedTo = ChangeCustomControlLease(instanceId, acquire: false, out _);
+        PublishOwnerChange(changedTo);
+        return changedTo is not null;
+    }
 
-        string? changedTo = null;
-        var released = false;
+    // Relay callers commit the session and lease changes together, then publish outside their lock.
+    internal string? ChangeCustomControlLease(string instanceId, bool acquire, out string owner)
+    {
+        var now = acquire ? _clockSeconds() : 0;
         lock (_gate)
         {
-            if (_customControlOwnerId == instanceId && instanceId != PrimaryInstanceId)
+            var previous = _customControlOwnerId;
+            if (acquire)
+            {
+                _customControlOwnerId = instanceId;
+                _leaseExpiresAt = instanceId == PrimaryInstanceId ? double.PositiveInfinity : now + _leaseTtlSeconds;
+            }
+            else if (_customControlOwnerId == instanceId && instanceId != PrimaryInstanceId)
             {
                 _customControlOwnerId = PrimaryInstanceId;
                 _leaseExpiresAt = double.PositiveInfinity;
-                changedTo = _customControlOwnerId;
-                released = true;
             }
+            owner = _customControlOwnerId;
+            return previous != owner ? owner : null;
         }
+    }
 
-        if (changedTo is not null)
-        {
-            OwnerChanged?.Invoke(changedTo);
-        }
-        return released;
+    internal string ReadLeaseOwner()
+    {
+        lock (_gate) return _customControlOwnerId;
+    }
+
+    internal void PublishOwnerChange(string? owner)
+    {
+        if (owner is not null) OwnerChanged?.Invoke(owner);
     }
 
     public static string BuildPurchaseAmmoKey(int amount, int caliber) => $"ammo:{caliber}:{amount}";
@@ -196,23 +187,38 @@ public sealed class CommandArbiter
         bool leftDown,
         bool rightDown,
         uint keyboardValue,
+        bool midDown) =>
+        SendKeyboardMouse(_innerTransport, senderInstanceId, mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
+
+    private CommandDispatchResult SendKeyboardMouse(
+        ICommandTransport transport,
+        string senderInstanceId,
+        int mouseX,
+        int mouseY,
+        int mouseZ,
+        bool leftDown,
+        bool rightDown,
+        uint keyboardValue,
         bool midDown)
     {
         if (!string.Equals(senderInstanceId, PrimaryInstanceId, StringComparison.Ordinal))
         {
             return new CommandDispatchResult(false, "仅主端允许发送键鼠控制流");
         }
-        return _innerTransport.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
+        return transport.SendKeyboardMouse(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown);
     }
 
-    public CommandDispatchResult SendCustomControl(string senderInstanceId, byte[] data)
+    public CommandDispatchResult SendCustomControl(string senderInstanceId, byte[] data) =>
+        SendCustomControl(_innerTransport, senderInstanceId, data);
+
+    private CommandDispatchResult SendCustomControl(ICommandTransport transport, string senderInstanceId, byte[] data)
     {
         var currentOwner = EvaluateLeaseExpiration();
         if (!string.Equals(senderInstanceId, currentOwner, StringComparison.Ordinal))
         {
             return new CommandDispatchResult(false, $"自定义控制权归属于实例 {currentOwner}");
         }
-        return _innerTransport.SendCustomControl(data);
+        return transport.SendCustomControl(data);
     }
 
     public CommandDispatchResult DispatchEnvelope(CommandEnvelope envelope) =>
@@ -297,11 +303,11 @@ public sealed class CommandArbiter
                         out var right,
                         out var kbd,
                         out var mid)
-                    ? SendKeyboardMouse(envelope.SenderInstanceId, mx, my, mz, left, right, kbd, mid)
+                    ? SendKeyboardMouse(transport, envelope.SenderInstanceId, mx, my, mz, left, right, kbd, mid)
                     : new CommandDispatchResult(false, "无效的键鼠控制载荷");
 
             case RelayCommandKind.SendCustomControl:
-                return SendCustomControl(envelope.SenderInstanceId, envelope.Payload);
+                return SendCustomControl(transport, envelope.SenderInstanceId, envelope.Payload);
 
             default:
                 return new CommandDispatchResult(false, $"不支持的中继指令类型: {envelope.Kind}");

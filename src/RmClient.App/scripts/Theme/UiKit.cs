@@ -27,19 +27,58 @@ public static class UiKit
     public static readonly Color Track = new(1f, 1f, 1f, 0.12f);
 
     private static SystemFont? _font;
+    private static Godot.Theme? _panelTheme;
 
     public static SystemFont Font()
     {
-        if (_font is null)
+        if (_font is null || !GodotObject.IsInstanceValid(_font))
         {
-            _font = new SystemFont
+            var officialTheme = ResourceLoader.Load<Godot.Theme>("res://assets/theme/official_theme.tres");
+            if (officialTheme?.DefaultFont is SystemFont themeFont)
             {
-                FontNames = new[] { "Bahnschrift", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "sans-serif" },
-                FontWeight = 600,
-                AllowSystemFallback = true,
-            };
+                _font = themeFont;
+            }
+            else
+            {
+                _font = new SystemFont
+                {
+                    FontNames = new[] { "Bahnschrift", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "sans-serif" },
+                    FontWeight = 600,
+                    AllowSystemFallback = true,
+                };
+            }
         }
         return _font;
+    }
+
+    public static Godot.Theme PanelTheme()
+    {
+        if (_panelTheme is null || !GodotObject.IsInstanceValid(_panelTheme))
+        {
+            var baseTheme = ResourceLoader.Load<Godot.Theme>("res://assets/theme/official_theme.tres");
+            _panelTheme = baseTheme?.Duplicate() as Godot.Theme ?? new Godot.Theme { DefaultFont = Font(), DefaultFontSize = 18 };
+            _panelTheme.SetConstant("outline_size", "Label", 0);
+            _panelTheme.SetConstant("shadow_offset_x", "Label", 0);
+            _panelTheme.SetConstant("shadow_offset_y", "Label", 0);
+            _panelTheme.SetConstant("shadow_outline_size", "Label", 0);
+        }
+        return _panelTheme;
+    }
+
+    public static void SetLabelText(Label label, string text)
+    {
+        if (label.Text != text)
+        {
+            label.Text = text;
+        }
+    }
+
+    public static void SelectOption(OptionButton option, int index)
+    {
+        if (option.Selected != index)
+        {
+            option.Select(index);
+        }
     }
 
     public static Control SetRect(Control node, float x, float y, float width, float height)
@@ -162,7 +201,7 @@ public static class UiKit
         node.AddThemeStyleboxOverride("focus", CreateFocusStyle());
         if (callback is not null)
         {
-            node.ItemSelected += index => callback(index);
+            node.ItemSelected += callback.Invoke;
         }
         parent.AddChild(node);
         SetRect(node, bounds.Position.X, bounds.Position.Y, bounds.Size.X, bounds.Size.Y);
@@ -196,14 +235,22 @@ public static class UiKit
 
     public static void DrawBrackets(CanvasItem canvas, Rect2 bounds, Color? color = null, float length = 12f, float width = 1.5f)
     {
+        if (bounds.Size.X <= 0f || bounds.Size.Y <= 0f)
+        {
+            return;
+        }
         var stroke = color ?? LineStrong;
         var a = bounds.Position;
         var b = bounds.End;
         var len = MathF.Min(length, MathF.Min(bounds.Size.X, bounds.Size.Y) * 0.4f);
-        canvas.DrawPolyline(new[] { a + new Vector2(0, len), a, a + new Vector2(len, 0) }, stroke, width);
-        canvas.DrawPolyline(new[] { new Vector2(b.X - len, a.Y), new Vector2(b.X, a.Y), new Vector2(b.X, a.Y + len) }, stroke, width);
-        canvas.DrawPolyline(new[] { new Vector2(a.X, b.Y - len), new Vector2(a.X, b.Y), new Vector2(a.X + len, b.Y) }, stroke, width);
-        canvas.DrawPolyline(new[] { new Vector2(b.X - len, b.Y), b, new Vector2(b.X, b.Y - len) }, stroke, width);
+        canvas.DrawLine(a, a + new Vector2(len, 0), stroke, width);
+        canvas.DrawLine(a, a + new Vector2(0, len), stroke, width);
+        canvas.DrawLine(new Vector2(b.X - len, a.Y), new Vector2(b.X, a.Y), stroke, width);
+        canvas.DrawLine(new Vector2(b.X, a.Y), new Vector2(b.X, a.Y + len), stroke, width);
+        canvas.DrawLine(new Vector2(a.X, b.Y), new Vector2(a.X + len, b.Y), stroke, width);
+        canvas.DrawLine(new Vector2(a.X, b.Y - len), new Vector2(a.X, b.Y), stroke, width);
+        canvas.DrawLine(new Vector2(b.X - len, b.Y), b, stroke, width);
+        canvas.DrawLine(new Vector2(b.X, b.Y - len), b, stroke, width);
     }
 
     public static void DrawHexBadge(CanvasItem canvas, Vector2 center, float radius, Color color, string text, int fontSize)

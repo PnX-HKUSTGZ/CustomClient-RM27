@@ -48,7 +48,7 @@ public sealed class TerminalCommandsTests
     }
 
     [Fact]
-    public void RemoteExchangeValidatesAllFourKinds()
+    public void RemoteExchangeValidatesRm2027KindsAndRejectsRemovedKinds()
     {
         var store = new TerminalStore();
         var commands = new TerminalCommands(store);
@@ -64,22 +64,14 @@ public sealed class TerminalCommandsTests
         Assert.Equal(225, store.State.GetActiveRobot()!.Health);
         Assert.Equal(1800, store.State.Credits);
 
-        // Energy +25 clamped to 100, then rejected when full.
-        Assert.True(commands.RemoteExchange(RemoteExchangeKind.Energy));
-        Assert.Equal(100f, store.State.GetActiveRobot()!.ChassisEnergy);
-        Assert.False(commands.RemoteExchange(RemoteExchangeKind.Energy));
-
-        // Air support allowed once.
-        Assert.True(commands.RemoteExchange(RemoteExchangeKind.AirSupport));
-        Assert.True(store.State.Modules["air_support"]);
-        Assert.False(commands.RemoteExchange(RemoteExchangeKind.AirSupport));
-
         // Ammo +50.
         var ammoBefore = store.State.GetActiveRobot()!.Ammo;
         Assert.True(commands.RemoteExchange("ammo"));
         Assert.Equal(ammoBefore + 50, store.State.GetActiveRobot()!.Ammo);
 
-        // Invalid kind rejected.
+        // Removed RM2026 kinds and invalid kind rejected.
+        Assert.False(commands.RemoteExchange("air_support"));
+        Assert.False(commands.RemoteExchange("energy"));
         Assert.False(commands.RemoteExchange("unknown"));
     }
 
@@ -107,19 +99,18 @@ public sealed class TerminalCommandsTests
     }
 
     [Fact]
-    public void LoginDeploymentRuneAndResetCommandsWork()
+    public void LoginRuneAndResetCommandsWorkAndRejectReservedRobotId2()
     {
         var store = new TerminalStore();
         var commands = new TerminalCommands(store);
 
+        Assert.False(commands.SelectLogin(2, "red"));
+        Assert.False(commands.SelectLogin(2, "blue"));
         Assert.False(commands.SelectLogin(99, "red"));
         Assert.False(commands.SelectLogin(3, "green"));
         Assert.True(commands.SelectLogin(6, "blue"));
         Assert.Equal(TeamSide.Blue, store.State.ActiveTeam);
         Assert.Equal(6, store.State.ActiveRobotId);
-
-        Assert.True(commands.TriggerDeployment());
-        Assert.True(store.State.Modules["deployment"]);
 
         Assert.True(commands.TriggerRune());
         Assert.True(store.State.Modules["rune"]);
@@ -160,7 +151,6 @@ public sealed class TerminalCommandsTests
         Assert.True(commands.TriggerRune());
         Assert.Equal("TriggerRune", fakeTransport.Calls[^1]);
 
-        Assert.False(commands.TriggerDeployment());
         Assert.False(commands.ResetDemo());
         Assert.False(commands.SelectLogin(4, TeamSide.Red));
         Assert.Equal(3, store.State.ActiveRobotId);
@@ -204,11 +194,98 @@ public sealed class TerminalCommandsTests
         Assert.Equal(operatorLog.Length + 1, store.State.Events.Count);
     }
 
+    [Fact]
+    public void Official176DemoCommandsWorkAndValidateBounds()
+    {
+        var store = new TerminalStore();
+        var commands = new TerminalCommands(store);
+        var robot = store.State.GetActiveRobot()!;
+
+        store.UpdateRobotHealth(TeamSide.Red, robot.Id, 0, robot.MaxHealth, online: true);
+        store.UpdateRobotRespawnStatus(true, 10, 10, true, 100, true);
+        Assert.True(commands.RequestRespawn(paid: true));
+        Assert.Equal(550, store.State.Credits);
+        Assert.Equal(robot.MaxHealth, store.State.GetActiveRobot()!.Health);
+        Assert.True(store.State.GetActiveRobot()!.IsInvincible);
+        Assert.False(store.State.IsPendingRespawn);
+
+        Assert.False(commands.SendAssembly(9, 1));
+        Assert.True(commands.SendAssembly(1, 4));
+        Assert.Equal(2, store.State.TechCoreMotion.BasicState);
+        Assert.Equal(45, store.State.TechCoreMotion.RemainTimeAllSeconds);
+        Assert.True(commands.SendAssembly(2, 4));
+        Assert.Equal(1, store.State.TechCoreMotion.BasicState);
+        Assert.Equal(0, store.State.TechCoreMotion.RemainTimeAllSeconds);
+        Assert.Equal(0, store.State.TechCoreMotion.RemainTimeStepSeconds);
+
+        Assert.True(commands.SendPerformanceSelection(2, 1, 1));
+        Assert.Equal(2, store.State.PerformanceSelection.Shooter);
+
+        Assert.False(commands.SendSentryControl(2));
+        Assert.True(commands.SendSentryControl(8));
+        Assert.Equal(2, store.State.Sentry.PostureId);
+        Assert.False(store.State.Sentry.IsPowered);
+        Assert.True(commands.SendSentryControl(10));
+        Assert.Equal(1, store.State.Sentry.PostureId);
+        Assert.True(store.State.Sentry.IsPowered);
+
+        Assert.False(commands.SendDartCommand(0, open: true, launchConfirm: false));
+        Assert.False(commands.SendDartCommand(6, open: true, launchConfirm: false));
+        Assert.True(commands.SendDartCommand(3, open: true, launchConfirm: false));
+        Assert.True(store.State.Dart.IsOpen);
+        Assert.Equal(3, store.State.Dart.TargetId);
+    }
+
+    [Fact]
+    public void QuickMacroCommandsExecuteDirectlyInDemoAndLiveTransport()
+    {
+        var store = new TerminalStore();
+        var commands = new TerminalCommands(store);
+        var feedbacks = new List<CommandFeedbackEvent>();
+        TacticalMacroReceivedEvent? tactical = null;
+        using var sub1 = store.Bus.Subscribe<CommandFeedbackEvent>(feedbacks.Add);
+        using var sub2 = store.Bus.Subscribe<TacticalMacroReceivedEvent>(e => tactical = e);
+
+        store.UpdateCredits(1000);
+        store.UpdateRobotHealth(TeamSide.Red, 3, 150);
+
+        Assert.True(commands.PurchaseAmmo(50, 17));
+        Assert.Equal(200, store.State.GetActiveRobot()!.Ammo);
+        Assert.True(commands.RemoteExchange(RemoteExchangeKind.Health));
+        Assert.Equal(225, store.State.GetActiveRobot()!.Health);
+        Assert.True(commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, new NormalizedPoint(0.5f, 0.5f), enemyId: 4));
+        Assert.NotNull(tactical);
+        Assert.Equal(TacticalMacroKind.FocusTarget, tactical!.Signal.Kind);
+        Assert.Equal(4, tactical.Signal.EnemyId);
+        Assert.True(feedbacks.Count >= 3);
+
+        var liveTransport = new FakeCommandTransport();
+        var liveCommands = new TerminalCommands(store, liveTransport);
+        Assert.True(liveCommands.PurchaseAmmo(100, 17));
+        Assert.Equal("PurchaseAmmo:100:17", liveTransport.Calls[^1]);
+        Assert.True(liveCommands.RemoteExchange(RemoteExchangeKind.Ammo));
+        Assert.Equal("RemoteExchange:Ammo", liveTransport.Calls[^1]);
+        Assert.True(liveCommands.SendTacticalMacro(TacticalMacroKind.NeedSupport, new NormalizedPoint(0.5f, 0.5f)));
+        Assert.Equal("SubmitMapMarker:defend:-1", liveTransport.Calls[^1]);
+
+        // Live macro rejection must be atomic: no TeamCoordination mutation or TacticalMacroReceivedEvent.
+        liveTransport.AcceptMarkerCommands = false;
+        var prevClock = store.State.TeamCoordination.LogicalClock;
+        var prevMacroCount = store.State.TeamCoordination.RecentMacros.Count;
+        TacticalMacroReceivedEvent? rejectedTactical = null;
+        using var sub3 = store.Bus.Subscribe<TacticalMacroReceivedEvent>(e => rejectedTactical = e);
+        Assert.False(liveCommands.SendTacticalMacro(TacticalMacroKind.FocusTarget, new NormalizedPoint(0.4f, 0.4f), enemyId: 4));
+        Assert.Null(rejectedTactical);
+        Assert.Equal(prevClock, store.State.TeamCoordination.LogicalClock);
+        Assert.Equal(prevMacroCount, store.State.TeamCoordination.RecentMacros.Count);
+    }
+
     private sealed class FakeCommandTransport : ICommandTransport
     {
         public bool IsLive => true;
         public List<string> Calls { get; } = new();
         public bool AcceptStreamFrames { get; set; } = true;
+        public bool AcceptMarkerCommands { get; set; } = true;
         public int CustomControlAttempts { get; private set; }
 
         public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
@@ -226,7 +303,9 @@ public sealed class TerminalCommandsTests
         public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam)
         {
             Calls.Add($"SubmitMapMarker:{kind.ToCode()}:{receiverId}");
-            return new CommandDispatchResult(true, "sent marker");
+            return AcceptMarkerCommands
+                ? new CommandDispatchResult(true, "sent marker")
+                : new CommandDispatchResult(false, "disconnected");
         }
 
         public CommandDispatchResult TriggerRune()
@@ -251,5 +330,104 @@ public sealed class TerminalCommandsTests
 
         private CommandDispatchResult StreamResult() =>
             AcceptStreamFrames ? new(true, "ok") : new(false, "rate limited");
+    }
+
+    [Fact]
+    public void LiveModeValidatesBoundsAndDefersTacticalMacroUntilAccepted()
+    {
+        var store = new TerminalStore();
+        var transport = new DeferredMarkerTransport();
+        var commands = new TerminalCommands(store, transport);
+
+        Assert.False(commands.SendAssembly(9, 1));
+        Assert.False(commands.SendAssembly(1, 9));
+        Assert.False(commands.SendPerformanceSelection(3, 0, 0));
+        Assert.False(commands.SendSentryControl(2));
+        Assert.False(commands.SendDartCommand(0, open: true, launchConfirm: false));
+        Assert.False(commands.SendDartCommand(6, open: true, launchConfirm: false));
+        Assert.False(commands.SendDartCommand(9, open: true, launchConfirm: false));
+        Assert.Empty(transport.Calls);
+
+        var received = new List<TacticalMacroSignal>();
+        using var sub = store.Bus.Subscribe<TacticalMacroReceivedEvent>(e => received.Add(e.Signal));
+        var position = new NormalizedPoint(0.5f, 0.5f);
+        Assert.True(commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, position, enemyId: 3));
+        Assert.True(commands.SendTacticalMacro(TacticalMacroKind.NeedSupport, position));
+        Assert.Contains("SubmitMapMarker:Attack:3:70", transport.Calls);
+        Assert.Contains("SubmitMapMarker:Defend:0:72", transport.Calls);
+        Assert.Empty(store.State.TeamCoordination.RecentMacros);
+        Assert.Empty(received);
+
+        transport.FlushAccepted(index: 1);
+        transport.FlushAccepted();
+        Assert.Equal(2, store.State.TeamCoordination.RecentMacros.Count);
+        Assert.Equal(2, received.Count);
+        Assert.Equal(TacticalMacroKind.NeedSupport, received[0].Kind);
+        Assert.Equal(TacticalMacroKind.FocusTarget, received[1].Kind);
+        Assert.True(received[1].LogicalClock > received[0].LogicalClock);
+    }
+
+    [Fact]
+    public void DemoRequestRespawnRejectsAliveRobot()
+    {
+        var store = new TerminalStore();
+        var commands = new TerminalCommands(store);
+        Assert.False(commands.RequestRespawn(paid: false));
+    }
+
+    [Fact]
+    public void CustomControlEnforces60ByteLimitAndPerformanceSelectionEnforcesInfantryAnd1Or2()
+    {
+        var store = new TerminalStore();
+        var transport = new DeferredMarkerTransport();
+        var commands = new TerminalCommands(store, transport);
+
+        Assert.False(commands.SendCustomControl(System.Array.Empty<byte>()));
+        Assert.False(commands.SendCustomControl(new byte[TerminalCommands.MaxCustomControlBytes + 1]));
+        Assert.True(commands.SendCustomControl(new byte[TerminalCommands.MaxCustomControlBytes]));
+
+        // Performance selection requires {1, 2} for shooter/chassis and Infantry active robot (3/4/5).
+        Assert.False(commands.SendPerformanceSelection(0, 1, 0));
+        Assert.False(commands.SendPerformanceSelection(1, 0, 0));
+        Assert.False(commands.SendPerformanceSelection(3, 1, 0));
+        Assert.True(commands.SendPerformanceSelection(1, 2, 1));
+
+        store.SelectRobot(1, TeamSide.Red); // Heavy
+        Assert.False(commands.SendPerformanceSelection(1, 2, 0));
+        store.SelectRobot(7, TeamSide.Red); // Sentry
+        Assert.False(commands.SendPerformanceSelection(1, 2, 1));
+    }
+
+    private sealed class DeferredMarkerTransport : ICommandTransport
+    {
+        public bool IsLive => true;
+        public List<string> Calls { get; } = new();
+        private readonly List<System.Action> _pendingOnAccepted = new();
+
+        public void FlushAccepted(int index = 0)
+        {
+            var callback = _pendingOnAccepted[index];
+            _pendingOnAccepted.RemoveAt(index);
+            callback();
+        }
+
+        public CommandDispatchResult PurchaseAmmo(int amount, int caliber) => new(true, "ok");
+        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind) => new(true, "ok");
+        public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) =>
+            SubmitMapMarker(position, kind, receiverId, activeTeam, 0, 0, null);
+        public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam, int enemyId, int ascii, System.Action? onAccepted = null)
+        {
+            Calls.Add($"SubmitMapMarker:{kind}:{enemyId}:{ascii}");
+            if (onAccepted is not null) _pendingOnAccepted.Add(onAccepted);
+            return new(true, "queued");
+        }
+        public CommandDispatchResult TriggerRune() => new(true, "ok");
+        public CommandDispatchResult RequestRespawn(bool paid) => new(true, "ok");
+        public CommandDispatchResult SendAssembly(int operation, int difficulty) => new(true, "ok");
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
+        public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
+        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
+        public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");
+        public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
     }
 }

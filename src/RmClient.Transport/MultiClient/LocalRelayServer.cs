@@ -14,7 +14,7 @@ namespace RmClient.Transport.MultiClient;
 /// Caches latest valid downlink frames per topic for first-frame alignment on replica handshake,
 /// isolates per-replica backpressure with separate bounded control and telemetry queues, and routes commands/leases through CommandArbiter.
 /// </summary>
-public sealed class LocalRelayServer : IDisposable
+public sealed class LocalRelayServer : IDisposable, IAsyncDisposable
 {
     private const int ControlQueueCapacity = 64;
     private const int TelemetryQueueCapacity = 128;
@@ -37,6 +37,11 @@ public sealed class LocalRelayServer : IDisposable
 
         public void SendControl(byte[] frame)
         {
+            if (Outbound.IsCompleted)
+            {
+                return;
+            }
+
             if (!Outbound.TryWriteControl(frame))
             {
                 // The replica will resolve pending commands when it observes the disconnect.
@@ -55,15 +60,22 @@ public sealed class LocalRelayServer : IDisposable
     private readonly RelayGraphicSnapshot _graphics = new();
     private readonly object _sessionsGate = new();
 
-    private readonly RelayTelemetrySnapshot _telemetry = new();
+    private readonly RelayTelemetrySnapshot _telemetry;
     private readonly Dictionary<string, ReplicaSession> _sessions = new(StringComparer.Ordinal);
+    private readonly HashSet<Task> _activeClientTasks = new();
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _acceptTask;
     private Task? _leaseWatchTask;
-    private volatile bool _disposed;
+    private volatile bool _isRunning;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    public bool IsRunning { get; private set; }
+    public bool IsRunning
+    {
+        get => _isRunning;
+        private set => _isRunning = value;
+    }
     public int BoundPort { get; private set; }
 
     public int ConnectedReplicaCount
@@ -84,7 +96,8 @@ public sealed class LocalRelayServer : IDisposable
         int port = 13333,
         IPAddress? bindAddress = null,
         Action<int, string>? onTopologyChanged = null,
-        int leaseCheckIntervalMs = 250)
+        int leaseCheckIntervalMs = 250,
+        uint initialActiveRobot = 3)
     {
         _arbiter = arbiter ?? throw new ArgumentNullException(nameof(arbiter));
         if (port is < 0 or > 65535)
@@ -95,6 +108,7 @@ public sealed class LocalRelayServer : IDisposable
         _bindAddress = bindAddress ?? IPAddress.Loopback;
         _onTopologyChanged = onTopologyChanged;
         _leaseCheckIntervalMs = Math.Max(50, leaseCheckIntervalMs);
+        _telemetry = new RelayTelemetrySnapshot(initialActiveRobot);
         _arbiter.OwnerChanged += OnArbiterOwnerChanged;
     }
 
@@ -102,7 +116,7 @@ public sealed class LocalRelayServer : IDisposable
     {
         lock (_lifecycleGate)
         {
-            if (_disposed || IsRunning)
+            if (IsDisposed || IsRunning)
             {
                 return;
             }
@@ -125,17 +139,49 @@ public sealed class LocalRelayServer : IDisposable
 
     public void Stop()
     {
+        if (!BeginStopCore(out var cts, out var shutdownTask))
+        {
+            return;
+        }
+
+        var exitedInTime = false;
+        try
+        {
+            exitedInTime = shutdownTask.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
+
+        if (exitedInTime)
+        {
+            cts?.Dispose();
+        }
+        else if (cts is not null)
+        {
+            _ = shutdownTask.ContinueWith(
+                _ => cts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+    }
+
+    private bool BeginStopCore(out CancellationTokenSource? cts, out Task shutdownTask)
+    {
         TcpListener? listener;
-        CancellationTokenSource? cts;
         Task? acceptTask;
         Task? leaseWatchTask;
         List<ReplicaSession> sessions;
+        string? changedOwner = null;
 
         lock (_lifecycleGate)
         {
             if (!IsRunning)
             {
-                return;
+                cts = null;
+                shutdownTask = Task.CompletedTask;
+                return false;
             }
 
             IsRunning = false;
@@ -148,54 +194,62 @@ public sealed class LocalRelayServer : IDisposable
             _cts = null;
             _acceptTask = null;
             _leaseWatchTask = null;
+
+            lock (_sessionsGate)
+            {
+                sessions = new List<ReplicaSession>(_sessions.Values);
+                _sessions.Clear();
+                foreach (var session in sessions)
+                {
+                    changedOwner = _arbiter.ChangeCustomControlLease(session.InstanceId, acquire: false, out _) ?? changedOwner;
+                }
+            }
+
+            try { listener?.Stop(); } catch { }
+            try { cts?.Cancel(); } catch (ObjectDisposedException) { }
         }
 
-        try
+        _arbiter.PublishOwnerChange(changedOwner);
+        if (sessions.Count > 0 && changedOwner is null)
         {
-            listener?.Stop();
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            cts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-
-        lock (_sessionsGate)
-        {
-            sessions = new List<ReplicaSession>(_sessions.Values);
-            _sessions.Clear();
-            foreach (var session in sessions)
-                _arbiter.ReleaseCustomControlLease(session.InstanceId);
+            NotifyTopologyChanged(_arbiter.CustomControlOwnerId);
         }
 
         foreach (var session in sessions)
         {
-            CloseSessionResources(session);
+            CancelSessionResources(session);
         }
 
-        try
+        Task[] clientTasks;
+        lock (_sessionsGate)
         {
-            Task.WhenAll(
-                acceptTask ?? Task.CompletedTask,
-                leaseWatchTask ?? Task.CompletedTask)
-                .Wait(TimeSpan.FromSeconds(2));
-        }
-        catch
-        {
+            clientTasks = new Task[_activeClientTasks.Count];
+            _activeClientTasks.CopyTo(clientTasks);
         }
 
-        cts?.Dispose();
+        var allTasks = new List<Task>(clientTasks.Length + 2)
+        {
+            acceptTask ?? Task.CompletedTask,
+            leaseWatchTask ?? Task.CompletedTask,
+        };
+        allTasks.AddRange(clientTasks);
+        shutdownTask = Task.WhenAll(allTasks);
+        return true;
     }
 
     public void BroadcastDownlink(string topic, byte[] payload)
     {
-        if (_disposed || string.IsNullOrEmpty(topic) || payload is null)
+        if (IsDisposed || string.IsNullOrEmpty(topic) || payload is null)
+        {
+            return;
+        }
+
+        byte[] frame;
+        try
+        {
+            frame = Downlink(topic, payload);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException)
         {
             return;
         }
@@ -214,7 +268,6 @@ public sealed class LocalRelayServer : IDisposable
             }
 
             if (!IsRunning || _sessions.Count == 0) return;
-            var frame = Downlink(topic, payload);
             foreach (var session in _sessions.Values)
             {
                 if (persistentGraphic) session.SendControl(frame);
@@ -232,7 +285,7 @@ public sealed class LocalRelayServer : IDisposable
             {
                 client = await listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
                 client.NoDelay = true;
-                _ = Task.Run(() => HandleClientAsync(client, token), CancellationToken.None);
+                TrackClientTask(client, token);
             }
             catch (OperationCanceledException)
             {
@@ -251,10 +304,14 @@ public sealed class LocalRelayServer : IDisposable
                 {
                     break;
                 }
+                try { await Task.Delay(50, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
             catch
             {
                 client?.Dispose();
+                try { await Task.Delay(50, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
             }
         }
     }
@@ -283,7 +340,7 @@ public sealed class LocalRelayServer : IDisposable
             InitialSnapshot snapshot;
             lock (_sessionsGate)
             {
-                if (!IsRunning || _disposed || serverToken.IsCancellationRequested || _sessions.ContainsKey(instanceId))
+                if (!IsRunning || IsDisposed || serverToken.IsCancellationRequested || _sessions.ContainsKey(instanceId))
                 {
                     return;
                 }
@@ -295,12 +352,10 @@ public sealed class LocalRelayServer : IDisposable
 
             var writeTask = RunSessionWriteLoopAsync(session, stream, snapshot);
             var readTask = RunSessionReadLoopAsync(session, stream);
-            var first = await Task.WhenAny(readTask, writeTask).ConfigureAwait(false);
-            if (first != readTask || !readTask.IsCompletedSuccessfully)
-            {
-                client.Dispose();
-            }
+            await Task.WhenAny(readTask, writeTask).ConfigureAwait(false);
             session.Outbound.Complete();
+            try { session.Cts.Cancel(); } catch (ObjectDisposedException) { }
+            client.Dispose();
             await Task.WhenAll(readTask, writeTask).ConfigureAwait(false);
         }
         catch
@@ -312,19 +367,28 @@ public sealed class LocalRelayServer : IDisposable
             if (session is not null)
             {
                 var removed = false;
+                string? changedOwner = null;
                 lock (_sessionsGate)
                 {
                     if (IsRegisteredLocked(session))
                     {
                         _sessions.Remove(session.InstanceId);
-                        _arbiter.ReleaseCustomControlLease(session.InstanceId);
+                        changedOwner = _arbiter.ChangeCustomControlLease(session.InstanceId, acquire: false, out _);
                         removed = true;
                     }
                 }
 
-                CloseSessionResources(session);
+                _arbiter.PublishOwnerChange(changedOwner);
+                CancelSessionResources(session);
+                try
+                {
+                    session.Cts.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
 
-                if (removed && IsRunning && !_disposed)
+                if (removed && changedOwner is null && IsRunning && !IsDisposed)
                 {
                     NotifyTopologyChanged(_arbiter.CustomControlOwnerId);
                 }
@@ -339,6 +403,33 @@ public sealed class LocalRelayServer : IDisposable
                 {
                 }
             }
+        }
+    }
+
+    private void TrackClientTask(TcpClient client, CancellationToken serverToken)
+    {
+        lock (_sessionsGate)
+        {
+            Task? task = null;
+            task = Task.Run(async () =>
+            {
+                try
+                {
+                    await HandleClientAsync(client, serverToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_sessionsGate)
+                    {
+                        if (task is not null)
+                        {
+                            _activeClientTasks.Remove(task);
+                        }
+                    }
+                }
+            }, CancellationToken.None);
+
+            _activeClientTasks.Add(task);
         }
     }
 
@@ -395,7 +486,7 @@ public sealed class LocalRelayServer : IDisposable
 
                 case RelayMessageType.Ping:
                     var pongFrame = RelayProtocol.BuildFrameBytes(RelayMessageType.Pong, ReadOnlySpan<byte>.Empty);
-                    session.Outbound.TryWriteStream(pongFrame);
+                    session.Outbound.TryWriteBestEffort(pongFrame);
                     break;
             }
         }
@@ -403,22 +494,27 @@ public sealed class LocalRelayServer : IDisposable
 
     private void HandleLeaseRequest(ReplicaSession session, string requestedId, bool acquire)
     {
+        string? changedOwner = null;
         lock (_sessionsGate)
         {
             if (!IsRunning || !IsRegisteredLocked(session)) return;
-            var ownerBefore = _arbiter.CustomControlOwnerId;
+
+            string owner;
             if (string.Equals(requestedId, session.InstanceId, StringComparison.Ordinal))
             {
-                if (acquire) _arbiter.AcquireCustomControlLease(session.InstanceId);
-                else _arbiter.ReleaseCustomControlLease(session.InstanceId);
+                changedOwner = _arbiter.ChangeCustomControlLease(session.InstanceId, acquire, out owner);
             }
-            var ownerAfter = _arbiter.CustomControlOwnerId;
-            if (string.Equals(ownerBefore, ownerAfter, StringComparison.Ordinal))
+            else
+            {
+                owner = _arbiter.ReadLeaseOwner();
+            }
+            if (changedOwner is null)
             {
                 session.SendControl(RelayProtocol.BuildFrameBytes(RelayMessageType.LeaseNotice,
-                    RelayProtocol.EncodeLeaseNotice(ownerAfter)));
+                    RelayProtocol.EncodeLeaseNotice(owner)));
             }
         }
+        _arbiter.PublishOwnerChange(changedOwner);
     }
 
     private CommandDispatchResult DispatchCommand(ReplicaSession session, CommandEnvelope envelope, out RelayCommandPublication? publication)
@@ -436,8 +532,8 @@ public sealed class LocalRelayServer : IDisposable
                 publication = null;
                 return new CommandDispatchResult(false, "仅主端允许发送键鼠控制流");
             }
-            return DispatchBoundCommand(envelope with { SenderInstanceId = session.InstanceId }, out publication);
         }
+        return DispatchBoundCommand(envelope with { SenderInstanceId = session.InstanceId }, out publication);
     }
 
     private CommandDispatchResult DispatchBoundCommand(CommandEnvelope envelope, out RelayCommandPublication? publication)
@@ -467,9 +563,9 @@ public sealed class LocalRelayServer : IDisposable
             var result = await publication.Completion.WaitAsync(token).ConfigureAwait(false);
             SendCommandResponse(session, RelayMessageType.CommandResponse, publication.CorrelationId, result);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (Exception)
         {
-            // A closed replica connection cannot receive the terminal result.
+            // Isolate response-forwarding faults from the relay server.
         }
     }
 
@@ -521,19 +617,26 @@ public sealed class LocalRelayServer : IDisposable
 
     private void OnArbiterOwnerChanged(string ownerInstanceId)
     {
-        List<ReplicaSession> targets;
-        lock (_sessionsGate)
+        if (IsDisposed || !IsRunning) return;
+        // A snapshot or dispatch can discover lease expiry while holding the session lock.
+        if (Monitor.IsEntered(_sessionsGate))
         {
-            targets = new List<ReplicaSession>(_sessions.Values);
+            _ = Task.Run(() => OnArbiterOwnerChanged(ownerInstanceId));
+            return;
         }
 
-        if (targets.Count > 0)
+        lock (_sessionsGate)
         {
-            var noticePayload = RelayProtocol.EncodeLeaseNotice(ownerInstanceId);
-            var noticeFrame = RelayProtocol.BuildFrameBytes(RelayMessageType.LeaseNotice, noticePayload);
-            foreach (var session in targets)
+            // An older notification may arrive after a newer lease has been committed.
+            ownerInstanceId = _arbiter.ReadLeaseOwner();
+            if (_sessions.Count > 0)
             {
-                session.SendControl(noticeFrame);
+                var noticePayload = RelayProtocol.EncodeLeaseNotice(ownerInstanceId);
+                var noticeFrame = RelayProtocol.BuildFrameBytes(RelayMessageType.LeaseNotice, noticePayload);
+                foreach (var session in _sessions.Values)
+                {
+                    session.SendControl(noticeFrame);
+                }
             }
         }
 
@@ -551,7 +654,7 @@ public sealed class LocalRelayServer : IDisposable
         }
     }
 
-    private static void CloseSessionResources(ReplicaSession session)
+    private static void CancelSessionResources(ReplicaSession session)
     {
         session.Outbound.Complete();
         try
@@ -568,17 +671,42 @@ public sealed class LocalRelayServer : IDisposable
         catch
         {
         }
-        session.Cts.Dispose();
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
         _arbiter.OwnerChanged -= OnArbiterOwnerChanged;
         Stop();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+        _arbiter.OwnerChanged -= OnArbiterOwnerChanged;
+        if (!BeginStopCore(out var cts, out var shutdownTask))
+        {
+            return;
+        }
+
+        var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        if (ReferenceEquals(completed, shutdownTask))
+        {
+            cts?.Dispose();
+        }
+        else if (cts is not null)
+        {
+            _ = shutdownTask.ContinueWith(
+                _ => cts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 }

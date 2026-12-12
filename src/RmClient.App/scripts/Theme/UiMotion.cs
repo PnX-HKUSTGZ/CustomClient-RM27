@@ -43,7 +43,8 @@ public static class UiMotion
     public static Tween? Animate(Node target, NodePath property, Variant value, float duration = ValueTime, string channel = "value")
     {
         Cancel(target, channel);
-        if (!IsEnabled() || !target.IsInsideTree() || target.GetIndexed(property).Equals(value))
+        using var current = target.GetIndexed(property);
+        if (!IsEnabled() || duration <= 0f || !target.IsInsideTree() || object.Equals(current.Obj, value.Obj))
         {
             target.SetIndexed(property, value);
             return null;
@@ -89,27 +90,6 @@ public static class UiMotion
         }
     }
 
-    public static int ActiveCount(Node target)
-    {
-        var targetId = target.GetInstanceId();
-        if (!ActiveTweens.TryGetValue(targetId, out var channels))
-        {
-            return 0;
-        }
-        var count = 0;
-        foreach (var entry in channels.Values)
-        {
-            if (entry.TryGetTarget(out var tween)
-                && GodotObject.IsInstanceValid(tween)
-                && tween.IsValid()
-                && tween.IsRunning())
-            {
-                count++;
-            }
-        }
-        return count;
-    }
-
     public static void Present(Control control)
     {
         var mod = control.Modulate;
@@ -134,6 +114,14 @@ public static class UiMotion
         }
         control.SelfModulate = new Color(1.10f, 1.10f, 1.10f, 1.0f);
         Animate(control, new NodePath("self_modulate"), Variant.From(Colors.White), FeedbackTime, "feedback");
+    }
+
+    public static void SkipButtonFeedback(BaseButton button)
+    {
+        if (GodotObject.IsInstanceValid(button))
+        {
+            button.SetMeta(FeedbackMeta, true);
+        }
     }
 
     public static void AttachButtons(Node root)

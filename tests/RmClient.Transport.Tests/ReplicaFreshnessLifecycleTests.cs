@@ -109,6 +109,28 @@ public sealed class ReplicaFreshnessLifecycleTests
         await AssertGameAsync(true, inlineAgeMs: 60_000);
     }
 
+    [Fact]
+    public async Task ReplicaCountsMainThreadDispatchDelayTowardFreshnessImmediately()
+    {
+        using var rig = new RelayRig();
+        rig.Replica.Start();
+        using var peer = await rig.AcceptReadyAsync();
+        await rig.SendGameAsync(peer, 22);
+        var frame = await rig.NextAsync();
+
+        // Advance the clock past GameStatus stale timeout before main-thread dispatch runs.
+        rig.AdvanceClock(10);
+        frame();
+        Assert.Equal(22, rig.Store.State.Red.Score);
+        Assert.True(rig.IsStale(Game));
+
+        // A timely subsequent frame clears staleness immediately.
+        await rig.SendGameAsync(peer, 23);
+        (await rig.NextAsync())();
+        Assert.Equal(23, rig.Store.State.Red.Score);
+        Assert.False(rig.IsStale(Game));
+    }
+
     private sealed class RelayRig : IMainThreadDispatcher, IDisposable
     {
         private readonly Channel<Action> _callbacks = Channel.CreateUnbounded<Action>();

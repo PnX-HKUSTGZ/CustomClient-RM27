@@ -5,7 +5,6 @@ using RmClient.App.Theme;
 using RmClient.App.Ui.Components;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
-using RmClient.Core.Events.Runtime;
 using RmClient.Core.Profiles;
 using RmClient.Core.State;
 
@@ -57,6 +56,7 @@ public partial class VehicleTelemetryWidget : Control, IHudWidget
         _subscriptions.Add(bus.Subscribe<RobotCombatStateUpdatedEvent>(_ => Refresh()));
         _subscriptions.Add(bus.Subscribe<RobotAmmoUpdatedEvent>(_ => Refresh()));
         _subscriptions.Add(bus.Subscribe<RobotHeatPowerUpdatedEvent>(_ => Refresh()));
+        _subscriptions.Add(bus.Subscribe<RobotLimitsUpdatedEvent>(_ => Refresh()));
         _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => Refresh()));
         Refresh();
     }
@@ -68,6 +68,7 @@ public partial class VehicleTelemetryWidget : Control, IHudWidget
             sub.Dispose();
         }
         _subscriptions.Clear();
+        _store = null;
     }
 
     private void EnsureBuilt()
@@ -142,25 +143,16 @@ public partial class VehicleTelemetryWidget : Control, IHudWidget
             return;
         }
 
-        var kindLabel = VehicleProfileRegistry.ResolveVehicleKind(robot.Id) switch
-        {
-            VehicleKind.Hero => "英雄",
-            VehicleKind.Engineer => "工程",
-            VehicleKind.Infantry => "步兵",
-            VehicleKind.Aerial => "空中",
-            VehicleKind.Sentry => "哨兵",
-            VehicleKind.Dart => "飞镖",
-            _ => "机体",
-        };
+        var kindLabel = MatchTextFormatter.FormatVehicleKind(robot.Id);
 
         if (WidgetId == VehicleProfileRegistry.WidgetChassisTelemetry)
         {
             var bufLimit = Math.Max(1f, robot.BufferEnergyLimit);
-            var chassisLimit = Math.Max(1f, robot.ChassisEnergyLimit);
+            var powerLimit = Math.Max(1f, robot.PowerLimit);
             _titleLabel.Text = $"{kindLabel} #{robot.Id} · 底盘与缓冲能量";
             _primaryValue.Text = $"缓冲能量 {robot.BufferEnergy:0} J";
             _primaryBar.Ratio = Mathf.Clamp(robot.BufferEnergy / bufLimit, 0f, 1f);
-            _secondaryLabel.Text = $"底盘能量 {robot.ChassisEnergy:0} / {chassisLimit:0} J";
+            _secondaryLabel.Text = $"底盘功率 {robot.Power:0} / {powerLimit:0} W";
             return;
         }
 

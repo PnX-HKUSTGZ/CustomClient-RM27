@@ -36,6 +36,15 @@ public partial class SuperCapCompassWidget : CustomTelemetryWidgetBase
 
     protected override bool HasSectionData(VehicleCustomState custom) => custom.Common is not null;
 
+    public override void _ExitTree()
+    {
+        base._ExitTree();
+        if (_compassCanvas is not null && IsInstanceValid(_compassCanvas))
+        {
+            _compassCanvas.Draw -= DrawCompass;
+        }
+    }
+
     protected override void RegisterExtraSubscriptions(IEventBus bus)
     {
         _subscriptions.Add(bus.Subscribe<RobotEnergyUpdatedEvent>(_ => Refresh()));
@@ -68,7 +77,7 @@ public partial class SuperCapCompassWidget : CustomTelemetryWidgetBase
             return;
         }
 
-        var kindLabel = FormatVehicleKind(robot.Id);
+        var kindLabel = MatchTextFormatter.FormatVehicleKind(robot.Id);
         if (!isFresh)
         {
             var bufLimit = Math.Max(1f, robot.BufferEnergyLimit);
@@ -105,7 +114,7 @@ public partial class SuperCapCompassWidget : CustomTelemetryWidgetBase
             {
                 1 => "随动",
                 2 => "小陀螺",
-                3 => "吊射/部署",
+                3 => "吊射",
                 4 => "自主",
                 _ => "常规",
             };
@@ -118,6 +127,10 @@ public partial class SuperCapCompassWidget : CustomTelemetryWidgetBase
     private void DrawCompass()
     {
         var size = _compassCanvas.Size;
+        if (size.X <= 0f || size.Y <= 0f)
+        {
+            return;
+        }
         var center = size * 0.5f;
         var radius = MathF.Max(16f, MathF.Min(size.X, size.Y) * 0.42f);
 
@@ -128,7 +141,7 @@ public partial class SuperCapCompassWidget : CustomTelemetryWidgetBase
             UiKit.Accent,
             2f);
 
-        if (!_hasPrivateData)
+        if (!_hasPrivateData || !float.IsFinite(_relYawDegrees))
         {
             _compassCanvas.DrawCircle(center, 3f, UiKit.Dim);
             return;
@@ -153,15 +166,4 @@ public partial class SuperCapCompassWidget : CustomTelemetryWidgetBase
         _compassCanvas.DrawPolyline(chassisOutline, UiKit.Cyan, 2f, true);
         _compassCanvas.DrawLine(center, Rotate(0f, -halfH * 0.9f), UiKit.Green, 2f);
     }
-
-    private static string FormatVehicleKind(int robotId) => VehicleProfileRegistry.ResolveVehicleKind(robotId) switch
-    {
-        VehicleKind.Hero => "英雄",
-        VehicleKind.Engineer => "工程",
-        VehicleKind.Infantry => "步兵",
-        VehicleKind.Aerial => "空中",
-        VehicleKind.Sentry => "哨兵",
-        VehicleKind.Dart => "飞镖",
-        _ => "机体",
-    };
 }

@@ -25,31 +25,38 @@ public partial class BattleHud : Control
 
     public IReadOnlyList<string> CurrentOverlayWidgetIds { get; private set; } = Array.Empty<string>();
 
-    private static readonly Dictionary<string, string> ModuleKeyMap = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, (string Primary, string? Fallback)> ModuleKeyMap = new(StringComparer.Ordinal)
     {
-        ["机器人"] = "referee",
-        ["遥控器"] = "remote_controller",
-        ["自定义控制器"] = "custom_terminal",
-        ["图传"] = "video",
-        ["RFID识别"] = "rfid",
-        ["模块"] = "referee",
-        ["UWB"] = "uwb",
-        ["Marker"] = "marker",
-        ["底盘"] = "chassis",
-        ["云台"] = "gimbal",
-        ["17mm电源"] = "shooter",
+        ["main_controller"] = ("main_controller", "referee"),
+        ["power_manager"] = ("power_manager", "chassis"),
+        ["video_transmission"] = ("video_transmission", "video"),
+        ["rfid"] = ("rfid", null),
+        ["uwb"] = ("uwb", null),
+        ["armor"] = ("armor", null),
+        ["light_strip"] = ("light_strip", null),
+        ["small_shooter"] = ("small_shooter", "shooter"),
+        ["big_shooter"] = ("big_shooter", null),
+        ["capacitor"] = ("capacitor", null),
     };
 
     private TerminalStore? _store;
     private UserSettingsService? _settings;
     private readonly List<IDisposable> _subscriptions = new();
     private readonly List<RobotCard> _cards = new();
+    private readonly List<(RobotCard Card, Action Handler)> _cardHandlers = new();
     private readonly Dictionary<string, Label> _moduleIndicators = new(StringComparer.Ordinal);
+    private Action? _onExchangePressed;
+    private Action? _onRunePressed;
+    private Action? _onViewSettlementRequested;
     private bool _indicatorsBuilt;
 
     public ArenaMap Minimap { get; private set; } = null!;
     public OperatorCrosshair Crosshair { get; private set; } = null!;
     public RobotPortrait Portrait { get; private set; } = null!;
+    public ConnectionStatusWidget ConnectionStatus { get; private set; } = null!;
+    public InputStatusWidget InputStatus { get; private set; } = null!;
+    public FloatingEventBanner FloatingEvents { get; private set; } = null!;
+    public FullScreenStatusOverlay StatusOverlay { get; private set; } = null!;
 
     private BeveledBar _redBaseBar = null!;
     private BeveledBar _blueBaseBar = null!;
@@ -66,6 +73,7 @@ public partial class BattleHud : Control
     private Label _round = null!;
     private Label _time = null!;
     private Label _credits = null!;
+    private Label _enemyCredits = null!;
     private Label _demoBadge = null!;
     private Label _videoStatus = null!;
     private Label _localHealth = null!;
@@ -75,9 +83,19 @@ public partial class BattleHud : Control
     private Label _muzzleSpeed = null!;
     private BeveledBar _energyBar = null!;
     private BeveledBar _bufferBar = null!;
+    private BeveledBar _heatBar = null!;
     private Label _bufferText = null!;
     private Label _heatText = null!;
     private Label _combatState = null!;
+    private Label _fortress = null!;
+    private Label _localLevelLabel = null!;
+    private BeveledBar _expBar = null!;
+    private Label _expLabel = null!;
+    private Label _buffStrip = null!;
+    private Button _exchangePrompt = null!;
+    private Button _runePrompt = null!;
+    private Label _exchangeCaption = null!;
+    private Label _runeCaption = null!;
     private Label _systemEvents = null!;
     private Label _robotMessages = null!;
     private HudSlotContainer _upperLeftSlot = null!;
@@ -117,6 +135,7 @@ public partial class BattleHud : Control
         _round = GetNode<Label>("%Round");
         _time = GetNode<Label>("%Time");
         _credits = GetNode<Label>("%Credits");
+        _enemyCredits = GetNode<Label>("%EnemyCredits");
         _demoBadge = GetNode<Label>("%DemoBadge");
         _videoStatus = GetNode<Label>("%VideoStatus");
         _localHealth = GetNode<Label>("%LocalHealth");
@@ -126,17 +145,32 @@ public partial class BattleHud : Control
         _muzzleSpeed = GetNode<Label>("%MuzzleSpeed");
         _energyBar = GetNode<BeveledBar>("%EnergyBar");
         _bufferBar = GetNode<BeveledBar>("%BufferBar");
+        _heatBar = GetNode<BeveledBar>("%HeatBar");
         _bufferText = GetNode<Label>("%BufferText");
         _heatText = GetNode<Label>("%HeatText");
         _combatState = GetNode<Label>("%CombatState");
+        _fortress = GetNode<Label>("%Fortress");
         _systemEvents = GetNode<Label>("%SystemEvents");
         _robotMessages = GetNode<Label>("%RobotMessages");
         _upperLeftSlot = GetNode<HudSlotContainer>("%UpperLeftSlot");
         _upperRightSlot = GetNode<HudSlotContainer>("%UpperRightSlot");
         _minimapDock = GetNode<MinimapDock>("%MinimapDock");
 
-        GetNode<Button>("%RunePrompt").Pressed += () => PanelRequested?.Invoke(PanelHost.Rune);
-        GetNode<Button>("%ExchangePrompt").Pressed += () => PanelRequested?.Invoke(PanelHost.Exchange);
+        _exchangePrompt = GetNode<Button>("%ExchangePrompt");
+        _runePrompt = GetNode<Button>("%RunePrompt");
+        _exchangeCaption = _exchangePrompt.GetNode<Label>("ExchangeCaption");
+        _runeCaption = _runePrompt.GetNode<Label>("RuneCaption");
+        _onExchangePressed = () => PanelRequested?.Invoke(PanelHost.Exchange);
+        _onRunePressed = () => PanelRequested?.Invoke(PanelHost.Rune);
+        _exchangePrompt.Pressed += _onExchangePressed;
+        _runePrompt.Pressed += _onRunePressed;
+
+        _redBaseBar.EnableTrailingDamage = true;
+        _redBaseBar.LowHealthAlert = true;
+        _blueBaseBar.EnableTrailingDamage = true;
+        _blueBaseBar.LowHealthAlert = true;
+
+        BuildOfficialHudExtensions();
 
         foreach (var child in GetChildren())
         {
@@ -144,7 +178,7 @@ public partial class BattleHud : Control
             {
                 _cards.Add(card);
                 var capturedCard = card;
-                card.Pressed += () =>
+                Action handler = () =>
                 {
                     if (_store is null || _store.State.IsLiveMode)
                     {
@@ -152,10 +186,13 @@ public partial class BattleHud : Control
                     }
                     _store.SelectRobot(capturedCard.RobotId, capturedCard.Side);
                 };
+                _cardHandlers.Add((card, handler));
+                card.Pressed += handler;
             }
         }
 
         BuildModuleIndicators();
+        MoveChild(StatusOverlay, GetChildCount() - 1);
         _layoutController.BindHost(this);
         RegisterLayoutZones();
 
@@ -165,15 +202,43 @@ public partial class BattleHud : Control
 
     public override void _ExitTree()
     {
+        Resized -= OnHudResized;
+        if (IsInstanceValid(_minimapDock))
+        {
+            _minimapDock.LayoutMetricsChanged -= OnHudResized;
+        }
+        if (IsInstanceValid(_exchangePrompt) && _onExchangePressed is not null)
+        {
+            _exchangePrompt.Pressed -= _onExchangePressed;
+        }
+        if (IsInstanceValid(_runePrompt) && _onRunePressed is not null)
+        {
+            _runePrompt.Pressed -= _onRunePressed;
+        }
+        if (IsInstanceValid(StatusOverlay) && _onViewSettlementRequested is not null)
+        {
+            StatusOverlay.ViewSettlementRequested -= _onViewSettlementRequested;
+        }
+        foreach (var (card, handler) in _cardHandlers)
+        {
+            if (IsInstanceValid(card))
+            {
+                card.Pressed -= handler;
+            }
+        }
+        _cardHandlers.Clear();
         ClearSubscriptions();
     }
 
-    public void Bind(TerminalStore store, UserSettingsService settings)
+    public void Bind(TerminalStore store, UserSettingsService settings, Core.Commands.TerminalCommands? commands = null)
     {
         ClearSubscriptions();
         _store = store;
         _settings = settings;
         Minimap.Bind(store);
+        ConnectionStatus.Bind(store);
+        FloatingEvents.Bind(store);
+        StatusOverlay.Bind(store, commands, settings);
         _minimapDock.BindSettings(settings, _layoutController);
         _layoutEditOverlay?.Initialize(_layoutController, settings);
 
@@ -182,15 +247,34 @@ public partial class BattleHud : Control
         _subscriptions.Add(bus.Subscribe<MatchStageUpdatedEvent>(_ => RefreshRoundText()));
         _subscriptions.Add(bus.Subscribe<TeamScoreUpdatedEvent>(OnTeamScoreUpdated));
         _subscriptions.Add(bus.Subscribe<BaseHealthUpdatedEvent>(OnBaseHealthUpdated));
+        _subscriptions.Add(bus.Subscribe<TeamCombatStatsUpdatedEvent>(_ => RefreshBaseCombatStats()));
+        _subscriptions.Add(bus.Subscribe<SpecialMechanismUpdatedEvent>(_ => RefreshFortressStatus()));
         _subscriptions.Add(bus.Subscribe<CreditsUpdatedEvent>(OnCreditsUpdated));
+        _subscriptions.Add(bus.Subscribe<EnemyCreditsUpdatedEvent>(OnEnemyCreditsUpdated));
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(OnActiveRobotChanged));
         _subscriptions.Add(bus.Subscribe<RobotHealthUpdatedEvent>(OnRobotHealthUpdated));
-        _subscriptions.Add(bus.Subscribe<RobotCombatStateUpdatedEvent>(_ => RefreshCombatLabel()));
+        _subscriptions.Add(bus.Subscribe<RobotInvincibilityUpdatedEvent>(e => RefreshCard(e.Team, e.RobotId)));
+        _subscriptions.Add(bus.Subscribe<RobotCombatStateUpdatedEvent>(_ =>
+        {
+            RefreshCombatLabel();
+            RefreshPromptButtons();
+        }));
         _subscriptions.Add(bus.Subscribe<RobotRespawnStatusUpdatedEvent>(_ => RefreshCombatLabel()));
         _subscriptions.Add(bus.Subscribe<RobotAmmoUpdatedEvent>(OnRobotAmmoUpdated));
         _subscriptions.Add(bus.Subscribe<RobotHeatPowerUpdatedEvent>(OnRobotHeatPowerUpdated));
         _subscriptions.Add(bus.Subscribe<RobotEnergyUpdatedEvent>(OnRobotEnergyUpdated));
-        _subscriptions.Add(bus.Subscribe<RobotLimitsUpdatedEvent>(OnRobotLimitsUpdated));
+        _subscriptions.Add(bus.Subscribe<RobotLimitsUpdatedEvent>(e =>
+        {
+            RefreshCard(e.Team, e.RobotId);
+            if (e.Team == store.State.ActiveTeam && e.RobotId == store.State.ActiveRobotId)
+            {
+                RefreshActiveLimitsAndBuffs();
+            }
+        }));
+        _subscriptions.Add(bus.Subscribe<RobotExperienceUpdatedEvent>(_ => RefreshActiveExperience()));
+        _subscriptions.Add(bus.Subscribe<RobotBuffUpdatedEvent>(_ => RefreshActiveBuffs()));
+        _subscriptions.Add(bus.Subscribe<PenaltyReceivedEvent>(_ => RefreshAllCards()));
+        _subscriptions.Add(bus.Subscribe<RuneStatusUpdatedEvent>(OnRuneStatusUpdated));
         _subscriptions.Add(bus.Subscribe<SystemEventAppendedEvent>(_ => RefreshSystemEvents()));
         _subscriptions.Add(bus.Subscribe<RobotMessageUpdatedEvent>(e => _robotMessages.Text = e.Message));
         _subscriptions.Add(bus.Subscribe<ModuleStatusUpdatedEvent>(OnModuleStatusUpdated));
@@ -201,8 +285,123 @@ public partial class BattleHud : Control
         _subscriptions.Add(bus.Subscribe<SettingsChangedEvent>(_ => RefreshSettings()));
 
         RefreshAll(snapBars: true, pulsePortrait: false);
-        MountVehicleSlots(store.State.ActiveRobotId);
         RefreshSettings();
+    }
+
+    public void UpdateInputSnapshot(float triggerRatio, float controlRatio, string keySummary)
+    {
+        InputStatus?.UpdateInputSnapshot(triggerRatio, controlRatio, keySummary);
+    }
+
+    private void BuildOfficialHudExtensions()
+    {
+        ConnectionStatus = new ConnectionStatusWidget
+        {
+            Name = "ConnectionStatusWidget",
+            AnchorLeft = 1f,
+            AnchorRight = 1f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            OffsetLeft = -360f,
+            OffsetTop = 10f,
+            OffsetRight = -20f,
+            OffsetBottom = 48f,
+            GrowHorizontal = GrowDirection.Begin,
+        };
+        AddChild(ConnectionStatus);
+
+        InputStatus = new InputStatusWidget
+        {
+            Name = "InputStatusWidget",
+            AnchorLeft = 1f,
+            AnchorRight = 1f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            OffsetLeft = -360f,
+            OffsetTop = -78f,
+            OffsetRight = -20f,
+            OffsetBottom = -16f,
+            GrowHorizontal = GrowDirection.Begin,
+            GrowVertical = GrowDirection.Begin,
+        };
+        AddChild(InputStatus);
+
+        FloatingEvents = new FloatingEventBanner
+        {
+            Name = "FloatingEventBanner",
+            AnchorLeft = 0.5f,
+            AnchorRight = 0.5f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            OffsetLeft = -280f,
+            OffsetTop = 186f,
+            OffsetRight = 280f,
+            OffsetBottom = 296f,
+            GrowHorizontal = GrowDirection.Both,
+        };
+        AddChild(FloatingEvents);
+
+        StatusOverlay = new FullScreenStatusOverlay
+        {
+            Name = "FullScreenStatusOverlay",
+        };
+        StatusOverlay.SetAnchorsPreset(LayoutPreset.FullRect);
+        _onViewSettlementRequested = () => PanelRequested?.Invoke(PanelHost.Settlement);
+        StatusOverlay.ViewSettlementRequested += _onViewSettlementRequested;
+        AddChild(StatusOverlay);
+
+        _localLevelLabel = UiKit.CreateLabel(this, "Lv.1", new Rect2(0f, 0f, 88f, 22f), 14, UiKit.Cyan, HorizontalAlignment.Center);
+        _localLevelLabel.Name = "LocalLevelLabel";
+        _localLevelLabel.VerticalAlignment = VerticalAlignment.Center;
+        _localLevelLabel.AnchorLeft = 0.5f;
+        _localLevelLabel.AnchorRight = 0.5f;
+        _localLevelLabel.AnchorTop = 1f;
+        _localLevelLabel.AnchorBottom = 1f;
+        _localLevelLabel.OffsetLeft = -435f;
+        _localLevelLabel.OffsetTop = -48f;
+        _localLevelLabel.OffsetRight = -347f;
+        _localLevelLabel.OffsetBottom = -26f;
+
+        _expLabel = UiKit.CreateLabel(this, "经验 0%", new Rect2(0f, 0f, 88f, 20f), 13, UiKit.Muted, HorizontalAlignment.Left);
+        _expLabel.Name = "ExpLabel";
+        _expLabel.VerticalAlignment = VerticalAlignment.Center;
+        _expLabel.AnchorLeft = 0.5f;
+        _expLabel.AnchorRight = 0.5f;
+        _expLabel.AnchorTop = 1f;
+        _expLabel.AnchorBottom = 1f;
+        _expLabel.OffsetLeft = -300f;
+        _expLabel.OffsetTop = -44f;
+        _expLabel.OffsetRight = -212f;
+        _expLabel.OffsetBottom = -24f;
+
+        _expBar = new BeveledBar
+        {
+            Name = "ExpBar",
+            Tint = UiKit.Cyan,
+            Ratio = 0f,
+            Segment = 0f,
+            MouseFilter = MouseFilterEnum.Ignore,
+            AnchorLeft = 0.5f,
+            AnchorRight = 0.5f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            OffsetLeft = -206f,
+            OffsetTop = -36f,
+            OffsetRight = 300f,
+            OffsetBottom = -31f,
+        };
+        AddChild(_expBar);
+
+        _buffStrip = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, 360f, 24f), 13, UiKit.Gold, HorizontalAlignment.Left);
+        _buffStrip.Name = "LocalBuffStrip";
+        _buffStrip.AnchorLeft = 0.5f;
+        _buffStrip.AnchorRight = 0.5f;
+        _buffStrip.AnchorTop = 1f;
+        _buffStrip.AnchorBottom = 1f;
+        _buffStrip.OffsetLeft = -300f;
+        _buffStrip.OffsetTop = -232f;
+        _buffStrip.OffsetRight = 60f;
+        _buffStrip.OffsetBottom = -208f;
     }
 
     private void ClearSubscriptions()
@@ -234,23 +433,37 @@ public partial class BattleHud : Control
         };
         AddChild(_moduleStatusBar);
 
-        string[][] rows =
+        (string Key, string Title)[][] rows =
         {
-            new[] { "机器人", "遥控器", "自定义控制器", "图传", "RFID识别" },
-            new[] { "模块", "UWB", "Marker", "底盘", "云台", "17mm电源" },
+            new[]
+            {
+                ("main_controller", "主控"),
+                ("power_manager", "电源管理"),
+                ("video_transmission", "图传模块"),
+                ("rfid", "RFID识别"),
+                ("uwb", "UWB"),
+            },
+            new[]
+            {
+                ("armor", "装甲板"),
+                ("light_strip", "灯条"),
+                ("small_shooter", "17mm测速"),
+                ("big_shooter", "42mm测速"),
+                ("capacitor", "电容"),
+            },
         };
 
         var maxWidth = 0f;
         for (var rowIndex = 0; rowIndex < rows.Length; rowIndex++)
         {
             var x = 0f;
-            foreach (var title in rows[rowIndex])
+            foreach (var (key, title) in rows[rowIndex])
             {
                 var width = EstimateModuleItemWidth(title);
                 var y = rowIndex * 30f;
                 var indicator = UiKit.CreateLabel(_moduleStatusBar, "▰", new Rect2(x, y, 19f, 26f), 19, UiKit.Green);
                 var caption = UiKit.CreateLabel(_moduleStatusBar, title, new Rect2(x + 20f, y, width - 20f, 26f), 15);
-                _moduleIndicators[title] = indicator;
+                _moduleIndicators[key] = indicator;
                 x += width + 10f;
             }
             if (x > maxWidth)
@@ -288,15 +501,22 @@ public partial class BattleHud : Control
         OnBaseHealthUpdated(new BaseHealthUpdatedEvent(TeamSide.Red, state.Red.BaseHealth, state.Red.BaseMaxHealth, state.Red.OutpostHealth));
         OnBaseHealthUpdated(new BaseHealthUpdatedEvent(TeamSide.Blue, state.Blue.BaseHealth, state.Blue.BaseMaxHealth, state.Blue.OutpostHealth));
         OnCreditsUpdated(new CreditsUpdatedEvent(state.Credits));
+        OnEnemyCreditsUpdated(new EnemyCreditsUpdatedEvent(state.EnemyCredits, state.EnemyCreditsSource));
         RefreshConnectionBadge();
+        ConnectionStatus.Refresh();
+        StatusOverlay.RefreshAll();
+        RefreshBaseCombatStats();
+        RefreshFortressStatus();
         var videoOnline = state.Modules.TryGetValue("video", out var vLive) && vLive;
         OnVideoStatusUpdated(new VideoStatusUpdatedEvent(state.VideoLabel, videoOnline, string.Empty));
         _robotMessages.Text = state.RobotMessage;
         RefreshAliveCounts();
+        RefreshAllModuleIndicators();
         RefreshAllCards();
         RefreshActiveRobot(snapBars, pulsePortrait);
         RefreshSystemEvents();
-        RefreshAllModules();
+        OnRuneStatusUpdated(new RuneStatusUpdatedEvent(state.Rune.RuneStatus, state.Rune.ActivatedArms, state.Rune.AverageRings));
+        MountVehicleSlots(state.ActiveRobotId);
 
         if (snapBars)
         {
@@ -308,7 +528,7 @@ public partial class BattleHud : Control
     private void OnClockUpdated(MatchClockUpdatedEvent e)
     {
         RefreshRoundText();
-        _time.Text = $"{e.RemainingSeconds / 60}:{e.RemainingSeconds % 60:D2}";
+        _time.Text = MatchTextFormatter.FormatClock(e.RemainingSeconds);
         SetFontColor(_time, e.RemainingSeconds <= 10 ? UiKit.Red : UiKit.Text);
     }
 
@@ -319,7 +539,7 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
-        var stageLabel = DomainLabels.MatchStageLabel(state.CurrentStage);
+        var stageLabel = MatchTextFormatter.FormatStage(state.CurrentStage);
         var pausedSuffix = state.MatchPaused ? " · 暂停" : string.Empty;
         _round.Text = $"第 {state.RoundIndex} 局 · {stageLabel}{pausedSuffix}";
     }
@@ -330,14 +550,7 @@ public partial class BattleHud : Control
         {
             return;
         }
-        var staleCount = 0;
-        foreach (var pair in _store.State.StaleTopics)
-        {
-            if (pair.Value)
-            {
-                staleCount++;
-            }
-        }
+        var staleCount = _store.State.CountStaleTopics();
         var staleTag = staleCount > 0 ? $" · 遥测超时({staleCount})" : string.Empty;
         _demoBadge.Text = _store.State.IsLiveMode
             ? $"{_store.State.ConnectionLabel}{staleTag}    F12 帮助"
@@ -364,7 +577,7 @@ public partial class BattleHud : Control
     {
         var ratio = (float)e.BaseHealth / Math.Max(e.BaseMaxHealth, 1);
         var outpostRatio = (float)e.OutpostHealth / TeamState.OutpostFullHealth;
-        var outpostText = $"前哨站 {e.OutpostHealth}/{TeamState.OutpostFullHealth}";
+        var outpostText = $"{(e.Side == TeamSide.Red ? "R 前哨" : "B 前哨")} {e.OutpostHealth}/{TeamState.OutpostFullHealth}";
         if (e.Side == TeamSide.Red)
         {
             _redBaseBar.Ratio = ratio;
@@ -386,8 +599,24 @@ public partial class BattleHud : Control
         _credits.Text = $"{e.Credits}  ◉";
     }
 
+    private void OnEnemyCreditsUpdated(EnemyCreditsUpdatedEvent e)
+    {
+        if (!e.EnemyCredits.HasValue)
+        {
+            _enemyCredits.Visible = false;
+            return;
+        }
+        var topBarVisible = _settings?.Current.GetHudLayout(HudElementIds.TopBar).Visible ?? true;
+        _enemyCredits.Visible = topBarVisible;
+        _enemyCredits.Text = string.IsNullOrWhiteSpace(e.Source)
+            ? $"敌方 {e.EnemyCredits.Value} ◉"
+            : $"敌方({e.Source}) {e.EnemyCredits.Value} ◉";
+    }
+
     private void OnActiveRobotChanged(ActiveRobotChangedEvent _)
     {
+        RefreshAllModuleIndicators();
+        RefreshFortressStatus();
         RefreshAllCards();
         RefreshActiveRobot(snapBars: true, pulsePortrait: true);
         if (_store is not null)
@@ -470,9 +699,9 @@ public partial class BattleHud : Control
             robot?.BufferEnergyLimit ?? 60f);
     }
 
-    private void OnRobotLimitsUpdated(RobotLimitsUpdatedEvent e)
+    private void RefreshActiveLimitsAndBuffs()
     {
-        if (_store is null || e.Team != _store.State.ActiveTeam || e.RobotId != _store.State.ActiveRobotId)
+        if (_store is null)
         {
             return;
         }
@@ -483,18 +712,161 @@ public partial class BattleHud : Control
         }
         UpdateActiveHeat(robot.Heat, robot.HeatLimit);
         UpdateActiveEnergy(robot.ChassisEnergy, robot.BufferEnergy, robot.ChassisEnergyLimit, robot.BufferEnergyLimit);
+        RefreshActiveExperience();
+        RefreshActiveBuffs();
+    }
+
+    private void RefreshActiveExperience()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+        var robot = _store.State.GetActiveRobot();
+        if (robot is null)
+        {
+            return;
+        }
+        var visible = robot.HasExperience && (_settings?.Current.GetHudLayout(HudElementIds.LocalStatus).Visible ?? true);
+        _localLevelLabel.Visible = _expLabel.Visible = _expBar.Visible = visible;
+        if (!visible) return;
+        var ratio = Math.Clamp(robot.ExpRatio, 0f, 1f);
+        _localLevelLabel.Text = $"Lv.{robot.Level}";
+        _expLabel.Text = $"经验 {ratio * 100f:F0}%";
+        _expBar.Ratio = ratio;
+    }
+
+    private void RefreshActiveBuffs()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+        var robot = _store.State.GetActiveRobot();
+        if (robot is null || robot.Buffs.Count == 0)
+        {
+            _buffStrip.Text = string.Empty;
+            return;
+        }
+        var parts = new List<string>(robot.Buffs.Count);
+        foreach (var b in robot.Buffs)
+        {
+            parts.Add($"{DomainLabels.ToBuffDisplayName(b.BuffType)}{b.BuffLevel:+0;-0;0} ({b.LeftTimeSeconds}s)");
+        }
+        _buffStrip.Text = string.Join(" · ", parts);
+    }
+
+    private void RefreshBaseCombatStats()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+        var state = _store.State;
+        _redBaseBar.Invulnerable = state.Red.BaseStatus == 0;
+        _blueBaseBar.Invulnerable = state.Blue.BaseStatus == 0;
+    }
+
+    private void RefreshFortressStatus()
+    {
+        if (_store is null || _fortress is null)
+        {
+            return;
+        }
+        var state = _store.State;
+        var fortress = state.SpecialMechanisms.Find(item => (item.MechanismId is 1 or 2) && item.TimeSeconds != 0);
+        if (fortress.MechanismId == 0)
+        {
+            _fortress.Text = "◇  堡垒 —";
+            SetFontColor(_fortress, UiKit.Muted);
+            return;
+        }
+
+        var allyOccupies = fortress.MechanismId == 2;
+        var redOccupies = allyOccupies == (state.ActiveTeam == TeamSide.Red);
+        var seconds = fortress.TimeSeconds;
+        _fortress.Text = $"◆  {(allyOccupies ? "己方" : "敌方")}占领 {seconds}s";
+        SetFontColor(_fortress, redOccupies ? UiKit.Red : UiKit.Blue);
+    }
+
+    private void OnRuneStatusUpdated(RuneStatusUpdatedEvent e)
+    {
+        if (e.RuneStatus == 2 || e.RuneStatus == 3)
+        {
+            Crosshair.RuneHintText = $"大能量机关 · 臂 {e.ActivatedArms} · 均环 {e.AverageRings:F1}";
+        }
+        else
+        {
+            Crosshair.RuneHintText = string.Empty;
+        }
+        RefreshPromptButtons();
+    }
+
+    private void RefreshPromptButtons()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+        var state = _store.State;
+        var robotId = state.ActiveRobotId;
+        var exKey = _settings?.Current.GetHotkey("exchange") ?? "H";
+        var runeKey = _settings?.Current.GetHotkey("rune") ?? "U";
+        _exchangePrompt.Text = exKey;
+        _runePrompt.Text = runeKey;
+        var localOpacity = _settings?.Current.GetHudLayout(HudElementIds.LocalStatus).Opacity ?? 1f;
+        if (robotId == 1)
+        {
+            _exchangeCaption.Text = $"装配单元 [{exKey}]";
+            _runeCaption.Text = $"能量机关 [{runeKey}]";
+        }
+        else if (robotId == 6)
+        {
+            _exchangeCaption.Text = $"远程兑换 [{exKey}]";
+            _runeCaption.Text = $"飞镖操控 [{runeKey}]";
+        }
+        else
+        {
+            _exchangeCaption.Text = $"远程兑换 [{exKey}]";
+            _runeCaption.Text = state.Rune.RuneStatus == 2 ? $"机关激活中 [{runeKey}]" : $"能量机关 [{runeKey}]";
+        }
+
+        if (state.IsLiveMode && robotId != 1)
+        {
+            var canRemote = state.CanRemoteAmmo || state.CanRemoteHeal;
+            _exchangePrompt.Modulate = new Color(1f, 1f, 1f, (canRemote ? 1f : 0.45f) * localOpacity);
+        }
+        else
+        {
+            _exchangePrompt.Modulate = new Color(1f, 1f, 1f, localOpacity);
+        }
+    }
+
+    private void RefreshAllModuleIndicators()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+        var modules = _store.State.Modules;
+        foreach (var pair in _moduleIndicators)
+        {
+            if (!ModuleKeyMap.TryGetValue(pair.Key, out var keys))
+            {
+                continue;
+            }
+            var hasState = modules.TryGetValue(keys.Primary, out var online);
+            if (!hasState && keys.Fallback is not null)
+            {
+                hasState = modules.TryGetValue(keys.Fallback, out online);
+            }
+            SetFontColor(pair.Value, hasState ? (online ? UiKit.Green : UiKit.Red) : UiKit.Dim);
+        }
     }
 
     private void OnModuleStatusUpdated(ModuleStatusUpdatedEvent e)
     {
-        foreach (var pair in _moduleIndicators)
-        {
-            var moduleKey = ModuleKeyMap.TryGetValue(pair.Key, out var mapped) ? mapped : pair.Key;
-            if (moduleKey == e.ModuleKey)
-            {
-                SetFontColor(pair.Value, e.Online ? UiKit.Green : UiKit.Red);
-            }
-        }
+        RefreshAllModuleIndicators();
     }
 
     private void OnVideoStatusUpdated(VideoStatusUpdatedEvent e)
@@ -574,12 +946,17 @@ public partial class BattleHud : Control
         _muzzleSpeed.Text = $"{robot.MuzzleSpeed:F1}";
         UpdateActiveEnergy(robot.ChassisEnergy, robot.BufferEnergy, robot.ChassisEnergyLimit, robot.BufferEnergyLimit);
         UpdateActiveHeat(robot.Heat, robot.HeatLimit);
+        RefreshActiveExperience();
+        RefreshActiveBuffs();
+        RefreshPromptButtons();
 
         if (snapBars)
         {
             _localHealthBar.SnapToValue();
             _energyBar.SnapToValue();
             _bufferBar.SnapToValue();
+            _heatBar.SnapToValue();
+            _expBar.SnapToValue();
             Crosshair.SnapToValue();
             if (pulsePortrait)
             {
@@ -591,7 +968,7 @@ public partial class BattleHud : Control
     private void UpdateActiveHealth(RobotState robot, TeamSide side)
     {
         var color = side == TeamSide.Red ? UiKit.Red : UiKit.Blue;
-        _localHealth.Text = $"{robot.Health} / {robot.MaxHealth}";
+        _localHealth.Text = robot.HasHealthSample ? $"{robot.Health} / {robot.MaxHealth}" : "— / —";
         _localHealthBar.Ratio = (float)robot.Health / Math.Max(robot.MaxHealth, 1);
         _localHealthBar.Tint = color;
         RefreshCombatLabel();
@@ -609,7 +986,13 @@ public partial class BattleHud : Control
         {
             return;
         }
-        if (robot.Health <= 0)
+        if (!robot.HasHealthSample && !state.IsPendingRespawn)
+        {
+            _combatState.Text = "◇  等待数据";
+            SetFontColor(_combatState, UiKit.Muted);
+            return;
+        }
+        if (robot.IsDead || state.IsPendingRespawn)
         {
             var progress = state.IsPendingRespawn && state.RespawnTotal > 0
                 ? $" ({state.RespawnProgress}/{state.RespawnTotal})"
@@ -642,9 +1025,13 @@ public partial class BattleHud : Control
 
     private void UpdateActiveHeat(float heat, float heatLimit)
     {
+        var heatRatio = Math.Clamp(heat / MathF.Max(heatLimit, 1f), 0f, 1f);
+        var heatColor = heat >= heatLimit * 0.75f ? UiKit.Red : UiKit.Gold;
         _heatText.Text = $"热量 {(int)MathF.Round(heat)} / {(int)MathF.Round(heatLimit)}";
-        SetFontColor(_heatText, heat >= heatLimit * 0.75f ? UiKit.Red : UiKit.Gold);
-        Crosshair.HeatRatio = heat / MathF.Max(heatLimit, 1f);
+        SetFontColor(_heatText, heatColor);
+        _heatBar.Ratio = heatRatio;
+        _heatBar.Tint = heatColor;
+        Crosshair.HeatRatio = heatRatio;
     }
 
     private void RefreshSystemEvents()
@@ -663,21 +1050,6 @@ public partial class BattleHud : Control
         _systemEvents.Text = string.Join("\n", visible);
     }
 
-    private void RefreshAllModules()
-    {
-        if (_store is null)
-        {
-            return;
-        }
-        var modules = _store.State.Modules;
-        foreach (var pair in _moduleIndicators)
-        {
-            var key = ModuleKeyMap.TryGetValue(pair.Key, out var mapped) ? mapped : pair.Key;
-            var online = modules.TryGetValue(key, out var val) && val;
-            SetFontColor(pair.Value, online ? UiKit.Green : UiKit.Red);
-        }
-    }
-
     public void SetLayoutEditMode(bool active)
     {
         _layoutEditOverlay?.SetActive(active);
@@ -688,17 +1060,17 @@ public partial class BattleHud : Control
         _layoutController.RegisterZone(HudElementIds.TopBar, new Control?[]
         {
             GetNodeOrNull<Control>("MatchPlate"),
-            _round, _time, _redScore, GetNodeOrNull<Control>("ScoreSep"), _blueScore,
-            GetNodeOrNull<Control>("EconomyPlate"), _credits, GetNodeOrNull<Control>("Fortress"),
+            _round, _time, _redScore, _blueScore,
+            GetNodeOrNull<Control>("EconomyPlate"), _credits, _enemyCredits, GetNodeOrNull<Control>("Fortress"),
             GetNodeOrNull<Control>("RedLogo"), GetNodeOrNull<Control>("BlueLogo"),
-            _redBaseHealth, GetNodeOrNull<Control>("BaseCaption"), _blueBaseHealth,
-            _redBaseBar, _blueBaseBar, GetNodeOrNull<Control>("BaseRule"), GetNodeOrNull<Control>("BaseMarker"),
+            _redBaseHealth, _blueBaseHealth,
+            _redBaseBar, _blueBaseBar,
             _redOutpost, _blueOutpost, _redOutpostBar, _blueOutpostBar,
-            GetNodeOrNull<Control>("RedRebuild"), GetNodeOrNull<Control>("BlueRebuild"),
             GetNodeOrNull<Control>("AliveRedPlate"), _aliveRed,
             GetNodeOrNull<Control>("AliveBluePlate"), _aliveBlue,
             _demoBadge, _videoStatus,
         });
+        _layoutController.MarkDynamicVisibility(_enemyCredits);
         _layoutController.RegisterZone(HudElementIds.UpperLeftSlot, new Control?[] { _upperLeftSlot }, forceIncludeInBounds: true);
         _layoutController.RegisterZone(HudElementIds.UpperRightSlot, new Control?[] { _upperRightSlot }, forceIncludeInBounds: true);
         _layoutController.RegisterZone(HudElementIds.Minimap, new Control?[] { _minimapDock }, forceIncludeInBounds: true);
@@ -727,12 +1099,16 @@ public partial class BattleHud : Control
         _layoutController.RegisterZone(HudElementIds.RedSquad, redNodes);
         _layoutController.RegisterZone(HudElementIds.BlueSquad, blueNodes);
 
+        _layoutController.MarkDynamicVisibility(_localLevelLabel);
+        _layoutController.MarkDynamicVisibility(_expLabel);
+        _layoutController.MarkDynamicVisibility(_expBar);
         _layoutController.RegisterZone(HudElementIds.LocalStatus, new Control?[]
         {
             Portrait,
             GetNodeOrNull<Control>("ActiveIdPlate"), _activeId, _localHealth, _ammo, _combatState,
             GetNodeOrNull<Control>("AmmoLabel"),
-            _energyBar, _localHealthBar, _bufferText, _heatText, _bufferBar,
+            _energyBar, _localHealthBar, _bufferText, _heatText, _bufferBar, _heatBar,
+            _localLevelLabel, _expLabel, _expBar, _buffStrip,
             GetNodeOrNull<Control>("ExchangePrompt"), GetNodeOrNull<Control>("RunePrompt"),
         });
 
@@ -748,6 +1124,8 @@ public partial class BattleHud : Control
             GetNodeOrNull<Control>("MuzzleLabel"),
             _muzzleSpeed,
         });
+        _layoutController.RegisterZone(HudElementIds.ConnectionStatus, new Control?[] { ConnectionStatus }, forceIncludeInBounds: true);
+        _layoutController.RegisterZone(HudElementIds.InputStatus, new Control?[] { InputStatus }, forceIncludeInBounds: true);
     }
 
     private void OnHudResized()
@@ -757,11 +1135,14 @@ public partial class BattleHud : Control
             return;
         }
         _layoutController.ApplyAll(_settings.Current);
+        RefreshPromptButtons();
         if (_layoutEditOverlay is not null && _layoutEditOverlay.Visible)
         {
             _layoutEditOverlay.QueueRedraw();
         }
     }
+
+    private string _lastSlotOverrideSignature = string.Empty;
 
     private void RefreshSettings()
     {
@@ -769,17 +1150,50 @@ public partial class BattleHud : Control
         {
             return;
         }
-        if (_store is not null)
+        var slotSignature = BuildSlotOverrideSignature(_settings.Current.VehicleSlotOverrides);
+        if (_store is not null && !string.Equals(slotSignature, _lastSlotOverrideSignature, StringComparison.Ordinal))
         {
+            _lastSlotOverrideSignature = slotSignature;
             MountVehicleSlots(_store.State.ActiveRobotId);
+            RefreshPromptButtons();
         }
+        else
+        {
+            _layoutController.ApplyAll(_settings.Current);
+            var showDropStats = _settings.Current.CustomStreamShowDropStats;
+            (_upperLeftSlot.MountedWidget as SuperCapCompassWidget)?.SetShowDropStats(showDropStats);
+            (_upperRightSlot.MountedWidget as SuperCapCompassWidget)?.SetShowDropStats(showDropStats);
+            if (_store is not null)
+            {
+                OnEnemyCreditsUpdated(new EnemyCreditsUpdatedEvent(_store.State.EnemyCredits, _store.State.EnemyCreditsSource));
+                RefreshPromptButtons();
+            }
+        }
+        RefreshActiveExperience();
         _minimapDock.ApplySettings(_settings.Current);
-        _layoutController.ApplyAll(_settings.Current);
         Crosshair.Visible = _settings.Current.ShowCrosshair;
+        Crosshair.ShowHeatRing = _settings.Current.ShowCrosshairHeatRing;
         if (_layoutEditOverlay is not null && _layoutEditOverlay.Visible)
         {
             _layoutEditOverlay.RefreshFromSettings();
         }
+    }
+
+    private static string BuildSlotOverrideSignature(IReadOnlyDictionary<string, string> overrides)
+    {
+        if (overrides.Count == 0)
+        {
+            return string.Empty;
+        }
+        var keys = new List<string>(overrides.Keys);
+        keys.Sort(StringComparer.Ordinal);
+        var parts = new string[keys.Count];
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var key = keys[i];
+            parts[i] = $"{key}={overrides[key]}";
+        }
+        return string.Join("|", parts);
     }
 
     private static void SetFontColor(Label label, Color color)

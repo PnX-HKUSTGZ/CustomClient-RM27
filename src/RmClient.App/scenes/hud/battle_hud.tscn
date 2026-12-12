@@ -36,7 +36,17 @@ bg_color = Color(0.031, 0.047, 0.071, 0.72)
 border_width_left = 2
 border_color = Color(0.769, 0.541, 0.322, 0.6)
 
-[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_b6x4d"]
+[sub_resource type="StyleBoxFlat" id="ActiveIdBadge"]
+bg_color = Color(0.031, 0.047, 0.071, 0.85)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.78, 0.83, 0.89, 0.28)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
 
 [sub_resource type="StyleBoxFlat" id="SkillAccent"]
 bg_color = Color(0.031, 0.047, 0.071, 0.85)
@@ -158,53 +168,37 @@ text = "第 1 局 · 比赛进行中"
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Time" type="Label" parent="." unique_id=282088224]
-unique_name_in_owner = true
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -140.0
-offset_top = 46.0
-offset_right = 8.0
-offset_bottom = 106.0
-grow_horizontal = 2
-theme_override_colors/font_color = Color(0.8863, 0.902, 0.9216, 1)
-theme_override_font_sizes/font_size = 48
-text = "1:56"
-horizontal_alignment = 1
-vertical_alignment = 1
-
 [node name="RedScore" type="Label" parent="." unique_id=1728128218]
 unique_name_in_owner = true
 layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = 12.0
+offset_left = -142.0
 offset_top = 48.0
-offset_right = 62.0
+offset_right = -76.0
 offset_bottom = 104.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.8, 0.4157, 0.3765, 1)
-theme_override_font_sizes/font_size = 36
+theme_override_font_sizes/font_size = 38
 text = "0"
-horizontal_alignment = 2
+horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="ScoreSep" type="Label" parent="." unique_id=1109535511]
+[node name="Time" type="Label" parent="." unique_id=282088224]
+unique_name_in_owner = true
 layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = 62.0
-offset_top = 48.0
-offset_right = 84.0
-offset_bottom = 104.0
+offset_left = -74.0
+offset_top = 46.0
+offset_right = 74.0
+offset_bottom = 106.0
 grow_horizontal = 2
-theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
-theme_override_font_sizes/font_size = 28
-text = ":"
+theme_override_colors/font_color = Color(0.8863, 0.902, 0.9216, 1)
+theme_override_font_sizes/font_size = 46
+text = "1:56"
 horizontal_alignment = 1
 vertical_alignment = 1
 
@@ -214,14 +208,15 @@ layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
-offset_left = 84.0
+offset_left = 76.0
 offset_top = 48.0
-offset_right = 134.0
+offset_right = 142.0
 offset_bottom = 104.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.3804, 0.6, 0.8, 1)
-theme_override_font_sizes/font_size = 36
+theme_override_font_sizes/font_size = 38
 text = "0"
+horizontal_alignment = 1
 vertical_alignment = 1
 
 [node name="EconomyPlate" type="Panel" parent="." unique_id=2068217137]
@@ -256,9 +251,27 @@ theme_override_font_sizes/font_size = 22
 text = "650  ◉"
 vertical_alignment = 1
 
-[node name="Fortress" type="Label" parent="." unique_id=686077147]
+[node name="EnemyCredits" type="Label" parent="." unique_id=940979340]
 unique_name_in_owner = true
 visible = false
+layout_mode = 1
+anchors_preset = 5
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = 286.0
+offset_top = 164.0
+offset_right = 490.0
+offset_bottom = 188.0
+grow_horizontal = 2
+theme_override_colors/font_color = Color(0.88, 0.48, 0.44, 1)
+theme_override_font_sizes/font_size = 16
+text = "敌方 — ◉"
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Fortress" type="Label" parent="." unique_id=686077147]
+unique_name_in_owner = true
+visible = true
 layout_mode = 1
 anchors_preset = 5
 anchor_left = 0.5
@@ -322,22 +335,6 @@ theme_override_font_sizes/font_size = 32
 text = "5000"
 vertical_alignment = 1
 
-[node name="BaseCaption" type="Label" parent="." unique_id=1833666887]
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -300.0
-offset_top = 24.0
-offset_right = -176.0
-offset_bottom = 52.0
-grow_horizontal = 2
-theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
-theme_override_font_sizes/font_size = 16
-text = "红基地"
-horizontal_alignment = 2
-vertical_alignment = 1
-
 [node name="BlueBaseHealth" type="Label" parent="." unique_id=981049405]
 unique_name_in_owner = true
 layout_mode = 1
@@ -390,37 +387,6 @@ Reverse = true
 Segment = 0.0
 Gap = 0.0
 
-[node name="BaseRule" type="ColorRect" parent="." unique_id=867211998]
-visible = false
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -544.0
-offset_top = 79.0
-offset_right = 544.0
-offset_bottom = 80.0
-grow_horizontal = 2
-mouse_filter = 2
-color = Color(0.78, 0.83, 0.89, 0.3)
-
-[node name="BaseMarker" type="Label" parent="." unique_id=1530175987]
-visible = false
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -10.0
-offset_top = 80.0
-offset_right = 10.0
-offset_bottom = 98.0
-grow_horizontal = 2
-theme_override_colors/font_color = Color(0.7686, 0.5412, 0.3216, 1)
-theme_override_font_sizes/font_size = 14
-text = "▲"
-horizontal_alignment = 1
-vertical_alignment = 1
-
 [node name="RedOutpost" type="Label" parent="." unique_id=634999251]
 unique_name_in_owner = true
 layout_mode = 1
@@ -434,7 +400,7 @@ offset_bottom = 108.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
 theme_override_font_sizes/font_size = 17
-text = "前哨站 1500/1500"
+text = "R 前哨 1500/1500"
 vertical_alignment = 1
 
 [node name="BlueOutpost" type="Label" parent="." unique_id=90477356]
@@ -450,7 +416,7 @@ offset_bottom = 108.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
 theme_override_font_sizes/font_size = 17
-text = "前哨站 1500/1500"
+text = "B 前哨 1500/1500"
 horizontal_alignment = 2
 vertical_alignment = 1
 
@@ -489,41 +455,6 @@ Reverse = true
 Segment = 0.0
 Gap = 0.0
 
-[node name="RedRebuild" type="Label" parent="." unique_id=1271877029]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = -544.0
-offset_top = 108.0
-offset_right = -320.0
-offset_bottom = 128.0
-grow_horizontal = 2
-theme_override_colors/font_color = Color(0.4039, 0.4431, 0.498, 1)
-theme_override_font_sizes/font_size = 13
-text = "剩余重建次数: —"
-vertical_alignment = 1
-
-[node name="BlueRebuild" type="Label" parent="." unique_id=411103686]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-anchors_preset = 5
-anchor_left = 0.5
-anchor_right = 0.5
-offset_left = 320.0
-offset_top = 108.0
-offset_right = 544.0
-offset_bottom = 128.0
-grow_horizontal = 2
-theme_override_colors/font_color = Color(0.4039, 0.4431, 0.498, 1)
-theme_override_font_sizes/font_size = 13
-text = "剩余重建次数: —"
-horizontal_alignment = 2
-vertical_alignment = 1
-
 [node name="UpperLeftSlot" type="Control" parent="." unique_id=1585744081]
 unique_name_in_owner = true
 layout_mode = 1
@@ -542,9 +473,9 @@ anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
 offset_left = -360.0
-offset_top = 20.0
+offset_top = 56.0
 offset_right = -20.0
-offset_bottom = 152.0
+offset_bottom = 188.0
 grow_horizontal = 0
 mouse_filter = 2
 script = ExtResource("11")
@@ -662,7 +593,7 @@ offset_bottom = 158.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.8863, 0.902, 0.9216, 1)
 theme_override_font_sizes/font_size = 17
-text = "红方存活 6"
+text = "红方存活 5"
 horizontal_alignment = 1
 vertical_alignment = 1
 
@@ -695,7 +626,7 @@ offset_bottom = 158.0
 grow_horizontal = 2
 theme_override_colors/font_color = Color(0.8863, 0.902, 0.9216, 1)
 theme_override_font_sizes/font_size = 17
-text = "蓝方存活 6"
+text = "蓝方存活 5"
 horizontal_alignment = 1
 vertical_alignment = 1
 
@@ -740,9 +671,9 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = -454.0
+offset_top = -398.0
 offset_right = 350.0
-offset_bottom = -430.0
+offset_bottom = -374.0
 grow_vertical = 0
 theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
 theme_override_font_sizes/font_size = 13
@@ -755,9 +686,9 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = -428.0
+offset_top = -372.0
 offset_right = 48.0
-offset_bottom = -426.0
+offset_bottom = -370.0
 grow_vertical = 0
 mouse_filter = 2
 color = Color(0.8, 0.4157, 0.3765, 1)
@@ -770,9 +701,9 @@ anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
 offset_left = -350.0
-offset_top = -454.0
+offset_top = -398.0
 offset_right = -20.0
-offset_bottom = -430.0
+offset_bottom = -374.0
 grow_horizontal = 0
 grow_vertical = 0
 theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
@@ -789,9 +720,9 @@ anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
 offset_left = -48.0
-offset_top = -428.0
+offset_top = -372.0
 offset_right = -20.0
-offset_bottom = -426.0
+offset_bottom = -370.0
 grow_horizontal = 0
 grow_vertical = 0
 mouse_filter = 2
@@ -803,9 +734,9 @@ anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 20.0
-offset_top = -420.0
+offset_top = -364.0
 offset_right = 350.0
-offset_bottom = -370.0
+offset_bottom = -314.0
 grow_vertical = 0
 tooltip_text = "切换查看此机器人"
 focus_mode = 0
@@ -813,7 +744,7 @@ mouse_default_cursor_shape = 2
 flat = true
 script = ExtResource("4")
 RobotId = 1
-RobotTitle = "英雄"
+RobotTitle = "重装"
 
 [node name="BlueRobot1" type="Button" parent="." unique_id=146834216]
 layout_mode = 1
@@ -823,9 +754,9 @@ anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
 offset_left = -350.0
-offset_top = -420.0
+offset_top = -364.0
 offset_right = -20.0
-offset_bottom = -370.0
+offset_bottom = -314.0
 grow_horizontal = 0
 grow_vertical = 0
 tooltip_text = "切换查看此机器人"
@@ -834,46 +765,6 @@ mouse_default_cursor_shape = 2
 flat = true
 script = ExtResource("4")
 RobotId = 1
-RobotTitle = "英雄"
-Side = "blue"
-
-[node name="RedRobot2" type="Button" parent="." unique_id=1636834341]
-layout_mode = 1
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 20.0
-offset_top = -364.0
-offset_right = 350.0
-offset_bottom = -314.0
-grow_vertical = 0
-tooltip_text = "切换查看此机器人"
-focus_mode = 0
-mouse_default_cursor_shape = 2
-flat = true
-script = ExtResource("4")
-RobotId = 2
-RobotTitle = "重装"
-
-[node name="BlueRobot2" type="Button" parent="." unique_id=1970236870]
-layout_mode = 1
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -350.0
-offset_top = -364.0
-offset_right = -20.0
-offset_bottom = -314.0
-grow_horizontal = 0
-grow_vertical = 0
-tooltip_text = "切换查看此机器人"
-focus_mode = 0
-mouse_default_cursor_shape = 2
-flat = true
-script = ExtResource("4")
-RobotId = 2
 RobotTitle = "重装"
 Side = "blue"
 
@@ -967,7 +858,7 @@ mouse_default_cursor_shape = 2
 flat = true
 script = ExtResource("4")
 RobotId = 6
-RobotTitle = "无人机"
+RobotTitle = "空中系统"
 
 [node name="BlueRobot6" type="Button" parent="." unique_id=1898316351]
 layout_mode = 1
@@ -988,7 +879,7 @@ mouse_default_cursor_shape = 2
 flat = true
 script = ExtResource("4")
 RobotId = 6
-RobotTitle = "无人机"
+RobotTitle = "空中系统"
 Side = "blue"
 
 [node name="RedRobot7" type="Button" parent="." unique_id=583948012]
@@ -1200,17 +1091,25 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -420.0
+offset_left = -435.0
 offset_top = -82.0
-offset_right = -362.0
-offset_bottom = -54.0
+offset_right = -347.0
+offset_bottom = -24.0
 grow_horizontal = 2
 grow_vertical = 0
 mouse_filter = 2
-theme_override_styles/panel = SubResource("StyleBoxEmpty_b6x4d")
-script = ExtResource("10")
-Cut = 0.0
-EdgeColor = Color(0.7686, 0.5412, 0.3216, 0.75)
+theme_override_styles/panel = SubResource("ActiveIdBadge")
+
+[node name="ActiveIdDivider" type="ColorRect" parent="ActiveIdPlate"]
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+offset_left = 14.0
+offset_top = 32.0
+offset_right = -14.0
+offset_bottom = 33.0
+mouse_filter = 2
+color = Color(0.78, 0.83, 0.89, 0.2)
 
 [node name="ActiveId" type="Label" parent="." unique_id=1111191431]
 unique_name_in_owner = true
@@ -1220,10 +1119,10 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_left = -420.0
-offset_top = -82.0
-offset_right = -362.0
-offset_bottom = -54.0
+offset_left = -435.0
+offset_top = -80.0
+offset_right = -347.0
+offset_bottom = -50.0
 grow_horizontal = 2
 grow_vertical = 0
 theme_override_colors/font_color = Color(0.8863, 0.902, 0.9216, 1)
@@ -1358,12 +1257,13 @@ anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = -300.0
-offset_top = -80.0
-offset_bottom = -58.0
+offset_top = -82.0
+offset_right = -12.0
+offset_bottom = -62.0
 grow_horizontal = 2
 grow_vertical = 0
 theme_override_colors/font_color = Color(0.4902, 0.7137, 0.7608, 1)
-theme_override_font_sizes/font_size = 14
+theme_override_font_sizes/font_size = 13
 text = "缓冲能量 40 J"
 vertical_alignment = 1
 
@@ -1375,13 +1275,14 @@ anchor_left = 0.5
 anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
-offset_top = -80.0
+offset_left = 12.0
+offset_top = -82.0
 offset_right = 300.0
-offset_bottom = -58.0
+offset_bottom = -62.0
 grow_horizontal = 2
 grow_vertical = 0
 theme_override_colors/font_color = Color(0.8118, 0.6353, 0.3255, 1)
-theme_override_font_sizes/font_size = 14
+theme_override_font_sizes/font_size = 13
 text = "热量 24 / 240"
 horizontal_alignment = 2
 vertical_alignment = 1
@@ -1395,15 +1296,37 @@ anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = -300.0
-offset_top = -56.0
-offset_right = -140.0
-offset_bottom = -52.0
+offset_top = -59.0
+offset_right = -12.0
+offset_bottom = -54.0
 grow_horizontal = 2
 grow_vertical = 0
 mouse_filter = 2
 script = ExtResource("2")
 Tint = Color(0.4902, 0.7137, 0.7608, 1)
 Ratio = 0.6
+Segment = 0.0
+Gap = 0.0
+
+[node name="HeatBar" type="Control" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = -59.0
+offset_right = 300.0
+offset_bottom = -54.0
+grow_horizontal = 2
+grow_vertical = 0
+mouse_filter = 2
+script = ExtResource("2")
+Tint = Color(0.8118, 0.6353, 0.3255, 1)
+Ratio = 0.1
+Reverse = true
 Segment = 0.0
 Gap = 0.0
 
@@ -1461,7 +1384,7 @@ theme_override_styles/normal = SubResource("SkillCyan")
 theme_override_styles/pressed = SubResource("SkillCyanHover")
 theme_override_styles/hover = SubResource("SkillCyanHover")
 theme_override_styles/focus = SubResource("NoFocus")
-text = "F"
+text = "U"
 
 [node name="RuneCaption" type="Label" parent="RunePrompt" unique_id=1885480116]
 layout_mode = 0
@@ -1473,98 +1396,4 @@ theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
 theme_override_font_sizes/font_size = 13
 text = "能量机关"
 horizontal_alignment = 1
-vertical_alignment = 1
-
-[node name="TriggerCaption" type="Label" parent="." unique_id=998692060]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -384.0
-offset_top = -76.0
-offset_right = -344.0
-offset_bottom = -56.0
-grow_horizontal = 0
-grow_vertical = 0
-theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
-theme_override_font_sizes/font_size = 12
-text = "触发"
-vertical_alignment = 1
-
-[node name="ControlCaption" type="Label" parent="." unique_id=1085701892]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -384.0
-offset_top = -41.0
-offset_right = -344.0
-offset_bottom = -21.0
-grow_horizontal = 0
-grow_vertical = 0
-theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
-theme_override_font_sizes/font_size = 12
-text = "控制"
-vertical_alignment = 1
-
-[node name="TriggerInput" type="Panel" parent="." unique_id=898359053]
-visible = false
-modulate = Color(1, 1, 1, 0.7)
-layout_mode = 1
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -340.0
-offset_top = -74.0
-offset_right = -110.0
-offset_bottom = -58.0
-grow_horizontal = 0
-grow_vertical = 0
-mouse_filter = 2
-
-[node name="KeyboardInput" type="Panel" parent="." unique_id=582322886]
-visible = false
-modulate = Color(1, 1, 1, 0.7)
-layout_mode = 1
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -340.0
-offset_top = -39.0
-offset_right = -110.0
-offset_bottom = -23.0
-grow_horizontal = 0
-grow_vertical = 0
-mouse_filter = 2
-
-[node name="MouseHints" type="Label" parent="." unique_id=1181223961]
-unique_name_in_owner = true
-visible = false
-layout_mode = 1
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -98.0
-offset_top = -82.0
-offset_right = -24.0
-offset_bottom = -18.0
-grow_horizontal = 0
-grow_vertical = 0
-theme_override_colors/font_color = Color(0.5922, 0.6314, 0.6784, 1)
-theme_override_font_sizes/font_size = 15
-text = "—"
 vertical_alignment = 1

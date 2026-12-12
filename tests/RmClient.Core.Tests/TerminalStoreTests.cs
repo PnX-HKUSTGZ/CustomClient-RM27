@@ -22,19 +22,22 @@ public sealed class TerminalStoreTests
         Assert.Equal(650, state.Credits);
         Assert.Equal(TeamSide.Red, state.ActiveTeam);
         Assert.Equal(3, state.ActiveRobotId);
-        Assert.Equal("演示数据 · 未连接", state.ConnectionLabel);
+        Assert.Equal("未连接", state.ConnectionLabel);
         Assert.Equal(5000, state.Red.BaseHealth);
         Assert.Equal(5000, state.Blue.BaseHealth);
         Assert.Same(state.Red, state.GetTeam("red"));
         Assert.Same(state.Blue, state.GetTeam("blue"));
         Assert.Null(state.GetTeam("invalid"));
         Assert.Equal(225, state.GetActiveRobot()!.Health);
-        Assert.Equal(4, state.Events.Count);
+        Assert.Single(state.Events);
 
         foreach (var team in new[] { state.Red, state.Blue })
         {
-            Assert.Equal(6, team.Robots.Count);
+            Assert.Equal(5, team.Robots.Count);
             Assert.Equal(DemoScenario.RobotIds, team.Robots.Select(r => r.Id).ToArray());
+            Assert.Null(team.FindRobot(2));
+            Assert.Equal("重装", team.FindRobot(1)!.Title);
+            Assert.Equal("空中系统", team.FindRobot(6)!.Title);
             foreach (var robot in team.Robots)
             {
                 Assert.Equal(150, robot.Ammo);
@@ -105,7 +108,7 @@ public sealed class TerminalStoreTests
         Assert.Equal(3, store.State.ActiveRobotId);
         Assert.Equal(TeamSide.Red, store.State.ActiveTeam);
         Assert.Equal(116, store.State.RemainingSeconds);
-        Assert.Equal(4, store.State.Events.Count);
+        Assert.Single(store.State.Events);
         Assert.Equal(1, resetEvents);
     }
 
@@ -135,8 +138,8 @@ public sealed class TerminalStoreTests
         var count = 0;
         using var sub = store.Bus.Subscribe<ConnectionStatusChangedEvent>(_ => count++);
 
-        // Same as initial defaults ("演示数据 · 未连接", false) -> no event.
-        store.SetConnectionStatus("演示数据 · 未连接", false);
+        // Same as initial defaults (disconnected) -> no event.
+        store.SetConnectionStatus("未连接", false);
         Assert.Equal(0, count);
 
         store.SetConnectionStatus("MQTT 已连接", true);
@@ -248,6 +251,7 @@ public sealed class TerminalStoreTests
         Assert.NotNull(expEvent);
         Assert.Equal(120, store.State.GetActiveRobot()!.CurrentExperience);
         Assert.Equal(300, store.State.GetActiveRobot()!.ExperienceForUpgrade);
+        Assert.Equal(120f / 420f, store.State.GetActiveRobot()!.ExpRatio, 4);
         Assert.Equal(42, store.State.GetActiveRobot()!.TotalProjectilesFired);
     }
 
@@ -276,10 +280,9 @@ public sealed class TerminalStoreTests
             DroppedFrames: 0,
             LastUpdatedUnixSeconds: 5.0,
             Common: common,
-            Hero: null,
+            Heavy: null,
             Infantry: new InfantryCustomTelemetry(300, 90, 20, 45),
             Sentry: null,
-            Engineer: null,
             Dart: null);
 
         store.UpdateVehicleCustomState(next);
@@ -347,5 +350,223 @@ public sealed class TerminalStoreTests
         Assert.Equal(2, coordEvents);
         Assert.Equal(5, store.State.TeamCoordination.ActiveFocus!.EnemyId);
         Assert.True(store.State.TeamCoordination.ActiveFocus.IsHighSpeedSpin);
+    }
+
+    [Fact]
+    public void Official176StateSlicesUpdatePersistDeduplicateAndEmitEvents()
+    {
+        var store = new TerminalStore();
+        var buffEvents = 0;
+        var mechEvents = 0;
+        var penaltyEvents = 0;
+        var techEvents = 0;
+        var perfEvents = 0;
+        var runeEvents = 0;
+        var sentryEvents = 0;
+        var sentryResultEvents = 0;
+        var pathEvents = 0;
+        var dartEvents = 0;
+        var floatingEvents = 0;
+
+        using var s1 = store.Bus.Subscribe<RobotBuffUpdatedEvent>(_ => buffEvents++);
+        using var s2 = store.Bus.Subscribe<SpecialMechanismUpdatedEvent>(_ => mechEvents++);
+        using var s3 = store.Bus.Subscribe<PenaltyReceivedEvent>(_ => penaltyEvents++);
+        using var s4 = store.Bus.Subscribe<TechCoreMotionUpdatedEvent>(_ => techEvents++);
+        using var s5 = store.Bus.Subscribe<PerformanceSelectionUpdatedEvent>(_ => perfEvents++);
+        using var s6 = store.Bus.Subscribe<RuneStatusUpdatedEvent>(_ => runeEvents++);
+        using var s7 = store.Bus.Subscribe<SentryStatusUpdatedEvent>(_ => sentryEvents++);
+        using var s8 = store.Bus.Subscribe<SentryControlResultEvent>(_ => sentryResultEvents++);
+        using var s9 = store.Bus.Subscribe<RobotPathPlanReceivedEvent>(_ => pathEvents++);
+        using var s10 = store.Bus.Subscribe<DartStatusUpdatedEvent>(_ => dartEvents++);
+        using var s11 = store.Bus.Subscribe<FloatingEventReceivedEvent>(_ => floatingEvents++);
+
+        store.UpdateRobotBuff(TeamSide.Red, 3, 2, 1, 30, 15);
+        Assert.Single(store.State.GetActiveRobot()!.Buffs);
+        store.UpdateRobotBuff(TeamSide.Red, 3, 2, 1, 30, 0);
+        Assert.Empty(store.State.GetActiveRobot()!.Buffs);
+        Assert.Equal(2, buffEvents);
+
+        store.UpdateSpecialMechanisms(new[] { 1 }, new[] { 20 });
+        store.UpdateSpecialMechanisms(new[] { 1 }, new[] { 20 });
+        Assert.Equal(1, mechEvents);
+        Assert.Single(store.State.SpecialMechanisms);
+
+        store.UpdatePenalty(1, 5, 1);
+        store.UpdatePenalty(1, 5, 1);
+        Assert.Equal(1, penaltyEvents);
+        Assert.True(store.State.HasPenalty);
+        Assert.True(store.State.GetActiveRobot()!.IsPenalized);
+
+        store.UpdateTechCoreMotion(4, 2, 1, 1, 0, 0, 45, 5);
+        store.UpdateTechCoreMotion(4, 2, 1, 1, 0, 0, 45, 5);
+        Assert.Equal(1, techEvents);
+        Assert.Equal(4, store.State.TechCoreMotion.MaxDifficultyLevel);
+
+        store.UpdatePerformanceSelection(2, 1, 1);
+        store.UpdatePerformanceSelection(2, 1, 1);
+        Assert.Equal(1, perfEvents);
+        Assert.Equal(2, store.State.PerformanceSelection.Shooter);
+
+        store.UpdateRuneStatus(2, 3, 8.5f);
+        store.UpdateRuneStatus(2, 3, 8.5f);
+        Assert.Equal(1, runeEvents);
+        Assert.True(store.State.Modules["rune"]);
+
+        store.UpdateSentryStatus(1, false, true);
+        store.UpdateSentryStatus(1, false, true);
+        store.UpdateSentryControlResult(8, 0);
+        Assert.Equal(1, sentryEvents);
+        Assert.Equal(1, sentryResultEvents);
+        Assert.Equal(1, store.State.Sentry.PostureId);
+        Assert.Equal(8, store.State.Sentry.LastCommandId);
+
+        store.UpdateRobotPathPlan(1, 100, 50, new[] { 10 }, new[] { -5 }, 7);
+        Assert.Equal(1, pathEvents);
+        Assert.Equal(7, store.State.SentryPathPlan.SenderId);
+
+        store.UpdateDartStatus(2, true);
+        store.UpdateDartStatus(2, true);
+        Assert.Equal(1, dartEvents);
+        Assert.True(store.State.Dart.IsOpen);
+
+        store.PushFloatingEvent(1, "击杀事件", FloatingEventTone.Positive);
+        Assert.Equal(1, floatingEvents);
+        Assert.Single(store.State.FloatingEvents);
+
+        store.UpdateRobotInvincibility(TeamSide.Red, 3, true, 1);
+        Assert.True(store.State.GetActiveRobot()!.IsInvincible);
+    }
+
+    [Fact]
+    public void UpdateEnemyCreditsPublishesDeduplicatedEventsAndClearsCorrectly()
+    {
+        var store = new TerminalStore();
+        var events = 0;
+        EnemyCreditsUpdatedEvent? last = null;
+        using var sub = store.Bus.Subscribe<EnemyCreditsUpdatedEvent>(e =>
+        {
+            events++;
+            last = e;
+        });
+
+        Assert.Null(store.State.EnemyCredits);
+
+        store.UpdateEnemyCredits(420, "雷达");
+        store.UpdateEnemyCredits(420, "雷达");
+        Assert.Equal(1, events);
+        Assert.Equal(420, store.State.EnemyCredits);
+        Assert.Equal("雷达", store.State.EnemyCreditsSource);
+        Assert.NotNull(last);
+        Assert.Equal(420, last!.EnemyCredits);
+        Assert.Equal("雷达", last.Source);
+
+        store.UpdateEnemyCredits(null);
+        Assert.Equal(2, events);
+        Assert.Null(store.State.EnemyCredits);
+        Assert.Equal(string.Empty, store.State.EnemyCreditsSource);
+    }
+
+    [Fact]
+    public void InitialLiveEnemyHealthDoesNotTriggerInvincibilityAndNonFiniteUpdatesAreIgnored()
+    {
+        var now = 500.0;
+        var store = new TerminalStore(
+            initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3),
+            clockSeconds: () => now);
+
+        // Initial connection brings offline enemy from 0 -> 300 HP: must NOT mark as respawn-invincible.
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 300, online: true);
+        Assert.Equal(0, store.State.TeamCoordination.EnemyInvincibleMask);
+
+        // Once online, enemy dying (300 -> 0) and respawning (0 -> 300) DOES trigger 5s invincibility.
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 0, online: true);
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 300, online: true);
+        Assert.NotEqual(0, store.State.TeamCoordination.EnemyInvincibleMask);
+
+        // Non-finite floats in energy/limits/rune/ammo are ignored cleanly.
+        store.UpdateRobotEnergy(TeamSide.Red, 3, float.NaN, 50f);
+        Assert.Equal(0f, store.State.GetActiveRobot()!.ChassisEnergy);
+        store.UpdateRuneStatus(1, 2, float.NaN);
+        Assert.Equal(0f, store.State.Rune.AverageRings);
+    }
+
+    [Fact]
+    public void VideoErrorClearRuneOrderingTeamSwitchAndNanInvincibilityWork()
+    {
+        var store = new TerminalStore(
+            initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3),
+            clockSeconds: () => 500.0);
+
+        var videoEvents = new System.Collections.Generic.List<RmClient.Core.Events.Runtime.VideoStatusUpdatedEvent>();
+        using var s1 = store.Bus.Subscribe<RmClient.Core.Events.Runtime.VideoStatusUpdatedEvent>(videoEvents.Add);
+        store.SetVideoStatus("UDP 3334", false, "bind failed");
+        store.SetVideoStatus("UDP 3334", false, string.Empty);
+        Assert.Equal(2, videoEvents.Count);
+        Assert.Equal(string.Empty, videoEvents[1].Error);
+
+        int observedRuneStatus = -1;
+        using var s2 = store.Bus.Subscribe<RmClient.Core.Events.Runtime.ModuleStatusUpdatedEvent>(e =>
+        {
+            if (e.ModuleKey == "rune") observedRuneStatus = store.State.Rune.RuneStatus;
+        });
+        store.UpdateRuneStatus(2, 3, 8.5f);
+        Assert.Equal(2, observedRuneStatus);
+
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 0, online: true);
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
+        Assert.NotEqual(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.True(store.SelectRobot(3, TeamSide.Blue));
+        Assert.Equal(0, store.State.TeamCoordination.EnemyInvincibleMask);
+
+        var tracker = new RespawnInvincibilityTracker();
+        tracker.TrackRespawn(3, double.NaN);
+        Assert.Equal(0, tracker.ComputeActiveMaskAndPrune(500.0));
+    }
+
+    [Fact]
+    public void UpdateGameStatusRuneAndVehicleProfilesWorkCorrectly()
+    {
+        var store = new TerminalStore(
+            initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 5),
+            clockSeconds: () => 100.0);
+        Assert.Equal(5, store.State.ActiveRobotId);
+
+        var stageEvents = 0;
+        var clockEvents = 0;
+        using var s1 = store.Bus.Subscribe<RmClient.Core.Events.Match.MatchStageUpdatedEvent>(_ => stageEvents++);
+        using var s2 = store.Bus.Subscribe<RmClient.Core.Events.Match.MatchClockUpdatedEvent>(_ => clockEvents++);
+        store.UpdateGameStatus(2, 3, 4, 240, 10, false, 0, 0);
+        Assert.Equal(1, stageEvents);
+        Assert.Equal(1, clockEvents);
+
+        store.UpdateRuneStatus(1, 0, 0f);
+        Assert.False(store.State.Modules["rune"]);
+        store.UpdateRuneStatus(3, 5, 9.0f);
+        Assert.True(store.State.Modules["rune"]);
+
+        Assert.Equal(RmClient.Core.Profiles.VehicleKind.Infantry, RmClient.Core.Profiles.VehicleProfileRegistry.ResolveVehicleKind(5));
+        Assert.Equal(RmClient.Core.Profiles.VehicleKind.Heavy, RmClient.Core.Profiles.VehicleProfileRegistry.ResolveVehicleKind(1));
+        Assert.Equal(RmClient.Core.Profiles.VehicleKind.Unknown, RmClient.Core.Profiles.VehicleProfileRegistry.ResolveVehicleKind(2));
+        Assert.False(LiveScenario.IsSupportedLiveRobotId(2));
+        Assert.Equal(3, LiveScenario.CreateInitialState(TeamSide.Red, 2).ActiveRobotId);
+        var heavyProfile = RmClient.Core.Profiles.VehicleProfileRegistry.GetDefaultProfile(1);
+        Assert.Equal(RmClient.Core.Profiles.VehicleProfileRegistry.WidgetSuperCapCompass, heavyProfile.UpperLeftWidgetId);
+        Assert.Equal(RmClient.Core.Profiles.VehicleProfileRegistry.WidgetHeavyLob, heavyProfile.UpperRightWidgetId);
+        var overridden = RmClient.Core.Profiles.VehicleProfileRegistry.ResolveProfile(
+            1,
+            new System.Collections.Generic.Dictionary<string, string> { ["1.upper_left"] = "none" });
+        Assert.Null(overridden.UpperLeftWidgetId);
+    }
+
+    [Fact]
+    public void SelectRobotInLiveModeDoesNotDuplicateExistingRobotOnOtherTeam()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        store.State.Red.Robots.Add(LiveScenario.CreateOfflineRobot(5));
+
+        Assert.True(store.SelectRobot(5, TeamSide.Blue));
+        Assert.Equal(1, store.State.Red.Robots.Count(r => r.Id == 5));
+        Assert.Equal(1, store.State.Blue.Robots.Count(r => r.Id == 5));
     }
 }

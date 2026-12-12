@@ -58,12 +58,6 @@ public static class Rm2027UplinkBuilder
                 command.CmdType = 6;
                 command.Param = 1;
                 break;
-            case RemoteExchangeKind.AirSupport:
-                error = "RM2027 协议已移除空中支援指令";
-                return false;
-            case RemoteExchangeKind.Energy:
-                error = "RM2027 协议不支持远程兑换底盘能量";
-                return false;
             default:
                 error = "不支持的远程兑换类型";
                 return false;
@@ -116,7 +110,7 @@ public static class Rm2027UplinkBuilder
         {
             isSendAll = 0;
             var protoId = Rm2027Ids.ToProtocolRobotId(activeTeam, receiverId);
-            if (protoId < 1 || protoId > byte.MaxValue)
+            if (protoId > byte.MaxValue || !Rm2027Ids.TryParseProtocolRobotId(protoId, out _, out _))
             {
                 error = $"无效接收机器人 ID: {receiverId}";
                 return false;
@@ -127,17 +121,41 @@ public static class Rm2027UplinkBuilder
         var (xMeters, yMeters) = Rm2027Ids.NormalizedToWorldMeters(position);
         command.IsSendAll = isSendAll;
         command.RobotId = ByteString.CopyFrom(robotBytes);
-        // Note: RM2027 proto defines mode (field 3) for marker kind and type (field 6) for map/robot mode.
-        command.Mode = kind switch
+        var safeAscii = Math.Clamp(ascii, 0, 255);
+        if (safeAscii != 0 && !Rm2027Validator.IsAllowedMapClickAscii(safeAscii))
         {
-            MapMarkerKind.Attack => 1u,
-            MapMarkerKind.Defend => 2u,
-            MapMarkerKind.Alert => 3u,
-            _ => 1u,
-        };
-        command.EnemyId = (uint)Math.Clamp(enemyId, 0, 255);
-        command.Ascii = (uint)Math.Clamp(ascii, 0, 255);
-        command.Type = 1;
+            error = $"自定义地图标记字符 {(char)safeAscii} 不符合 RM2027 协议规范";
+            return false;
+        }
+        // Note: RM2027 proto defines mode (field 3) for marker kind (4=custom ASCII) and type (field 6) for map/robot mode.
+        command.Mode = safeAscii != 0
+            ? 4u
+            : kind switch
+            {
+                MapMarkerKind.Attack => 1u,
+                MapMarkerKind.Defend => 2u,
+                MapMarkerKind.Alert => 3u,
+                _ => 1u,
+            };
+        var safeEnemyId = Math.Clamp(enemyId, 0, 255);
+        if (safeEnemyId > 0)
+        {
+            var opponentSide = Rm2027Ids.OpponentOf(activeTeam);
+            var protoEnemyId = Rm2027Ids.ToProtocolRobotId(opponentSide, safeEnemyId);
+            if (protoEnemyId <= 0)
+            {
+                error = $"无效敌方机器人 ID: {enemyId}";
+                return false;
+            }
+            command.EnemyId = (uint)protoEnemyId;
+            command.Type = 2u;
+        }
+        else
+        {
+            command.EnemyId = 0u;
+            command.Type = 1u;
+        }
+        command.Ascii = (uint)safeAscii;
         command.MapX = xMeters;
         command.MapY = yMeters;
 
@@ -150,10 +168,16 @@ public static class Rm2027UplinkBuilder
 
     public static bool TryBuildAssembly(int operation, int difficulty, out AssemblyCommand command, out string error)
     {
+        if (operation < 0 || difficulty < 1)
+        {
+            command = new AssemblyCommand();
+            error = "装配操作码须 >= 0 且难度须在 1..4";
+            return false;
+        }
         command = new AssemblyCommand
         {
-            Operation = (uint)Math.Max(0, operation),
-            Difficulty = (uint)Math.Max(0, difficulty),
+            Operation = (uint)operation,
+            Difficulty = (uint)difficulty,
         };
         var validation = Rm2027Validator.Validate(command);
         error = validation.Error;
@@ -167,11 +191,17 @@ public static class Rm2027UplinkBuilder
         out RobotPerformanceSelectionCommand command,
         out string error)
     {
+        if (shooter is < 1 or > 2 || chassis is < 1 or > 2 || sentryControl is < 0 or > 1)
+        {
+            command = new RobotPerformanceSelectionCommand();
+            error = "发射/底盘性能体系须为 1 或 2，哨兵控制须为 0 或 1";
+            return false;
+        }
         command = new RobotPerformanceSelectionCommand
         {
-            Shooter = (uint)Math.Max(0, shooter),
-            Chassis = (uint)Math.Max(0, chassis),
-            SentryControl = (uint)Math.Max(0, sentryControl),
+            Shooter = (uint)shooter,
+            Chassis = (uint)chassis,
+            SentryControl = (uint)sentryControl,
         };
         var validation = Rm2027Validator.Validate(command);
         error = validation.Error;
@@ -180,18 +210,36 @@ public static class Rm2027UplinkBuilder
 
     public static bool TryBuildSentryControl(int commandId, out SentryCtrlCommand command, out string error)
     {
-        command = new SentryCtrlCommand { CommandId = (uint)Math.Max(0, commandId) };
+        if (commandId < 0)
+        {
+            command = new SentryCtrlCommand();
+            error = "哨兵控制指令 ID 不能为负数";
+            return false;
+        }
+        command = new SentryCtrlCommand { CommandId = (uint)commandId };
         var validation = Rm2027Validator.Validate(command);
         error = validation.Error;
         return validation.IsValid;
     }
 
-    public static DartCommand BuildDartCommand(int targetId, bool open, bool launchConfirm) => new()
+    public static bool TryBuildDartCommand(int targetId, bool open, bool launchConfirm, out DartCommand command, out string error)
     {
-        TargetId = (uint)Math.Max(0, targetId),
-        Open = open,
-        LaunchConfirm = launchConfirm,
-    };
+        if (targetId < 1 || targetId > 5)
+        {
+            command = new DartCommand();
+            error = "飞镖目标 ID 必须在 1..5";
+            return false;
+        }
+        command = new DartCommand
+        {
+            TargetId = (uint)targetId,
+            Open = open,
+            LaunchConfirm = launchConfirm,
+        };
+        var validation = Rm2027Validator.Validate(command);
+        error = validation.Error;
+        return validation.IsValid;
+    }
 
     public static bool TryBuildKeyboardMouse(
         int mouseX,

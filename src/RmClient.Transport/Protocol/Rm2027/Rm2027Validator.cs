@@ -42,7 +42,19 @@ public static class Rm2027Validator
             case MapClickCmd m:
                 if (m.RobotId.Length != MapClickRobotIdBytes)
                 {
-                    return ValidationResult.Fail($"MapClickCmd.robot_id length {m.RobotId.Length} must be {MapClickRobotIdBytes} bytes (§2.2.18)");
+                    return ValidationResult.Fail($"MapClickCmd.robot_id 长度 {m.RobotId.Length} 必须为 {MapClickRobotIdBytes} 字节 (§2.2.18)");
+                }
+                if (m.Mode is < 1 or > 4)
+                {
+                    return ValidationResult.Fail($"MapClickCmd.mode {m.Mode} 必须在 1..4 之间 (§2.2.18)");
+                }
+                if (m.Mode == 4 && m.Ascii != 0 && !IsAllowedMapClickAscii((int)m.Ascii))
+                {
+                    return ValidationResult.Fail($"MapClickCmd.ascii {(int)m.Ascii} 不在协议允许字母表内 (§2.2.18)");
+                }
+                if (!float.IsFinite(m.MapX) || !float.IsFinite(m.MapY))
+                {
+                    return ValidationResult.Fail("MapClickCmd 地图坐标必须是有限数 (§2.2.18)");
                 }
                 return ValidationResult.Ok();
 
@@ -85,12 +97,16 @@ public static class Rm2027Validator
             case AssemblyCommand m:
                 if (m.Operation > 2)
                 {
-                    return ValidationResult.Fail($"AssemblyCommand.operation {m.Operation} must be in 0..2 (§2.2.21)");
+                    return ValidationResult.Fail($"AssemblyCommand.operation {m.Operation} 必须在 0..2 之间 (§2.2.21)");
+                }
+                if (m.Difficulty is < 1 or > 4)
+                {
+                    return ValidationResult.Fail($"AssemblyCommand.difficulty {m.Difficulty} 必须在 1..4 之间 (§2.2.21)");
                 }
                 return ValidationResult.Ok();
 
             case RobotPerformanceSelectionCommand m:
-                if (m.Shooter > 2 || m.Chassis > 2 || m.SentryControl > 1)
+                if (m.Shooter is < 1 or > 2 || m.Chassis is < 1 or > 2 || m.SentryControl > 1)
                 {
                     return ValidationResult.Fail("RobotPerformanceSelectionCommand values exceed RM2027 ranges (§2.2.23)");
                 }
@@ -102,6 +118,9 @@ public static class Rm2027Validator
                     return ValidationResult.Fail($"SentryCtrlCommand.command_id {m.CommandId} must be 1 or 3..12 (§2.2.31)");
                 }
                 return ValidationResult.Ok();
+
+            case GlobalSpecialMechanism m when m.MechanismId.Count != m.MechanismTimeSec.Count:
+                return ValidationResult.Fail("GlobalSpecialMechanism IDs and times must be paired (§2.2.6)");
 
             case GlobalUnitStatus m:
                 if (m.RobotHealth.Count != 0 && m.RobotHealth.Count != GlobalUnitRobotHealthCount)
@@ -117,8 +136,18 @@ public static class Rm2027Validator
                 }
                 return ValidationResult.Ok();
 
+            case DartCommand m:
+                if (m.TargetId is < 1 or > 5)
+                {
+                    return ValidationResult.Fail($"DartCommand.target_id {m.TargetId} 必须在 1..5 之间 (§2.2.29)");
+                }
+                return ValidationResult.Ok();
+
             default:
                 return ValidationResult.Ok();
         }
     }
+
+    public static bool IsAllowedMapClickAscii(int ascii) =>
+        ascii is (>= 'C' and <= 'L') or 'N' or 'O' or (>= 'Q' and <= 'Z');
 }

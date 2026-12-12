@@ -97,4 +97,86 @@ public sealed class PeripheralHubTests
         arm.EmitInput("arm.joints", 0);
         Assert.Single(inputs);
     }
+
+    private sealed class InstrumentedPeripheral : IPeripheralSource
+    {
+        public string PeripheralId { get; init; } = "dev1";
+        public bool IsConnected => true;
+        public Action? OnSubscribe;
+        public bool ThrowOnStop;
+        public int StopCalls;
+        private Action<bool>? _changed;
+
+        public int SubscriptionCount =>
+            (_changed?.GetInvocationList().Length ?? 0)
+            + (InputReceived?.GetInvocationList().Length ?? 0)
+            + (FaultOccurred?.GetInvocationList().Length ?? 0);
+
+        public event Action<bool>? ConnectionChanged
+        {
+            add { OnSubscribe?.Invoke(); _changed += value; }
+            remove { _changed -= value; }
+        }
+        public event Action<string, object?>? InputReceived;
+        public event Action<string>? FaultOccurred;
+
+        public PeripheralDescriptor Describe() => new("device", "test", Array.Empty<string>());
+        public bool Start() => true;
+        public void Stop()
+        {
+            StopCalls++;
+            if (ThrowOnStop)
+            {
+                throw new InvalidOperationException("stop failed");
+            }
+        }
+        public bool Send(string channel, object? value) => true;
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task ConcurrentUnregisterDuringRegister_LeavesNoLingeringSubscriptions()
+    {
+        using var hub = new PeripheralHub(new EventBus());
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var resume = new System.Threading.ManualResetEventSlim();
+        var dev = new InstrumentedPeripheral
+        {
+            OnSubscribe = () =>
+            {
+                entered.Set();
+                resume.Wait(3000);
+            },
+        };
+
+        var regTask = System.Threading.Tasks.Task.Run(() => hub.Register(dev));
+        Assert.True(entered.Wait(2000));
+        hub.Unregister(dev.PeripheralId);
+        resume.Set();
+        Assert.False(await regTask);
+
+        Assert.Null(hub.GetSource(dev.PeripheralId));
+        Assert.Equal(0, dev.SubscriptionCount);
+
+        // Registering a fresh device with the same ID succeeds cleanly.
+        var replacement = new InstrumentedPeripheral { PeripheralId = dev.PeripheralId };
+        Assert.True(hub.Register(replacement));
+        Assert.Same(replacement, hub.GetSource(dev.PeripheralId));
+    }
+
+    [Fact]
+    public void DisposeContinuesStoppingAndDetachingRemainingSources_WhenFirstThrows()
+    {
+        var hub = new PeripheralHub(new EventBus());
+        var first = new InstrumentedPeripheral { PeripheralId = "dev1", ThrowOnStop = true };
+        var second = new InstrumentedPeripheral { PeripheralId = "dev2" };
+        Assert.True(hub.Register(first));
+        Assert.True(hub.Register(second));
+
+        var ex = Assert.Throws<AggregateException>(() => hub.Dispose());
+        Assert.Single(ex.InnerExceptions);
+        Assert.Equal(1, first.StopCalls);
+        Assert.Equal(1, second.StopCalls);
+        Assert.Equal(0, first.SubscriptionCount);
+        Assert.Equal(0, second.SubscriptionCount);
+    }
 }

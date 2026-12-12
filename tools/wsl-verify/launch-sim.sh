@@ -68,6 +68,7 @@ fi
 "$DOTNET_BIN" build "$LINUX_REPO_DIR/RmClient.sln" --verbosity minimal
 
 declare -a PIDS=()
+PROFILE_DIR=""
 cleanup() {
     for pid in "${PIDS[@]}"; do
         kill "$pid" 2>/dev/null || true
@@ -75,6 +76,9 @@ cleanup() {
     for pid in "${PIDS[@]}"; do
         wait "$pid" 2>/dev/null || true
     done
+    if [[ -n "$PROFILE_DIR" && -d "$PROFILE_DIR" ]]; then
+        rm -rf "$PROFILE_DIR"
+    fi
 }
 trap cleanup EXIT INT TERM
 

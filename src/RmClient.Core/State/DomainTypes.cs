@@ -19,8 +19,6 @@ public enum RemoteExchangeKind
 {
     Ammo,
     Health,
-    AirSupport,
-    Energy,
 }
 
 /// <summary>
@@ -65,11 +63,120 @@ public readonly record struct RadarTargetSample(
     bool IsHighlighted,
     bool IsValid);
 
+public readonly record struct RobotBuffEntry(
+    int BuffType,
+    int BuffLevel,
+    int MaxTimeSeconds,
+    int LeftTimeSeconds);
+
+public readonly record struct SpecialMechanismEntry(
+    int MechanismId,
+    int TimeSeconds);
+
+public readonly record struct PenaltyState(
+    int PenaltyType,
+    int EffectSeconds,
+    int TotalPenaltyCount)
+{
+    public static PenaltyState Empty => default;
+}
+
+public readonly record struct TechCoreMotionState(
+    int MaxDifficultyLevel,
+    int BasicState,
+    int PutInState,
+    int MoveState,
+    int RotateState,
+    int EnemyCoreStatus,
+    int RemainTimeAllSeconds,
+    int RemainTimeStepSeconds)
+{
+    public static TechCoreMotionState Empty => default;
+}
+
+public readonly record struct PerformanceSelectionState(
+    int Shooter,
+    int Chassis,
+    int SentryControl)
+{
+    public static PerformanceSelectionState Empty => default;
+}
+
+public readonly record struct RuneState(
+    int RuneStatus,
+    int ActivatedArms,
+    float AverageRings)
+{
+    public static RuneState Empty => default;
+}
+
+public readonly record struct SentryState(
+    int PostureId,
+    bool IsWeakened,
+    bool IsPowered,
+    int LastCommandId,
+    int LastResultCode)
+{
+    public static SentryState Empty => default;
+}
+
+public sealed record RobotPathPlanState(
+    int Intention,
+    int StartX,
+    int StartY,
+    int[] OffsetX,
+    int[] OffsetY,
+    int SenderId)
+{
+    public static RobotPathPlanState Empty { get; } = new(0, 0, 0, Array.Empty<int>(), Array.Empty<int>(), 0);
+}
+
+public readonly record struct DartState(
+    int TargetId,
+    int GateState)
+{
+    public bool IsOpen => GateState != 0;
+
+    public DartState(int targetId, bool isOpen)
+        : this(targetId, isOpen ? 2 : 0)
+    {
+    }
+
+    public static DartState Empty => default;
+}
+
+public enum FloatingEventTone
+{
+    Neutral,
+    Positive,
+    Negative,
+    Red,
+    Blue,
+}
+
+public readonly record struct FloatingEventEntry(
+    int EventId,
+    string Text,
+    FloatingEventTone Tone,
+    double TimestampUnixSeconds);
+
 public static class DomainLabels
 {
     public static string ToCode(this TeamSide side) => side == TeamSide.Red ? "red" : "blue";
 
     public static string ToDisplayTitle(this TeamSide side) => side == TeamSide.Red ? "红方" : "蓝方";
+
+    public static string ToBuffDisplayName(int buffType) => buffType switch
+    {
+        1 => "攻击",
+        2 => "防御",
+        3 => "冷却",
+        4 => "底盘功率",
+        5 => "回血",
+        6 => "可兑换弹丸",
+        7 => "地形跨越（预备）",
+        _ => $"增益#{buffType}",
+    };
 
     public static string MatchStageLabel(int stage) => stage switch
     {
@@ -84,12 +191,13 @@ public static class DomainLabels
 
     public static bool TryParseTeamSide(string? value, out TeamSide side)
     {
-        if (string.Equals(value, "red", StringComparison.Ordinal))
+        var trimmed = value?.Trim();
+        if (string.Equals(trimmed, "red", StringComparison.OrdinalIgnoreCase))
         {
             side = TeamSide.Red;
             return true;
         }
-        if (string.Equals(value, "blue", StringComparison.Ordinal))
+        if (string.Equals(trimmed, "blue", StringComparison.OrdinalIgnoreCase))
         {
             side = TeamSide.Blue;
             return true;
@@ -108,7 +216,7 @@ public static class DomainLabels
 
     public static bool TryParseMarkerKind(string? value, out MapMarkerKind kind)
     {
-        switch (value)
+        switch (value?.Trim().ToLowerInvariant())
         {
             case "attack":
                 kind = MapMarkerKind.Attack;
@@ -129,26 +237,18 @@ public static class DomainLabels
     {
         RemoteExchangeKind.Ammo => "ammo",
         RemoteExchangeKind.Health => "health",
-        RemoteExchangeKind.AirSupport => "air_support",
-        RemoteExchangeKind.Energy => "energy",
         _ => "ammo",
     };
 
     public static bool TryParseExchangeKind(string? value, out RemoteExchangeKind kind)
     {
-        switch (value)
+        switch (value?.Trim().ToLowerInvariant())
         {
             case "ammo":
                 kind = RemoteExchangeKind.Ammo;
                 return true;
             case "health":
                 kind = RemoteExchangeKind.Health;
-                return true;
-            case "air_support":
-                kind = RemoteExchangeKind.AirSupport;
-                return true;
-            case "energy":
-                kind = RemoteExchangeKind.Energy;
                 return true;
             default:
                 kind = default;

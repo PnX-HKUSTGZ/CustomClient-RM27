@@ -39,6 +39,11 @@ public partial class MapMarkerIcon : Control
         Resized += QueueRedraw;
     }
 
+    public override void _ExitTree()
+    {
+        Resized -= QueueRedraw;
+    }
+
     public override void _Draw()
     {
         DrawIcon(this, _kind, Size * 0.5f, MathF.Min(Size.X, Size.Y) * 0.35f);

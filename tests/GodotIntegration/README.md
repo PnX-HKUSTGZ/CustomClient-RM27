@@ -21,8 +21,8 @@ $godot = Join-Path (Split-Path $env:GODOT_PATH -Parent) "Godot_v4.7.2-stable_mon
 ## Coverage
 
 - Core service bootstrap and initial HUD projections
-- Mutual exclusivity of all 11 panels via `PanelHost`
-- Toggle shortcuts (`P`, `M`, `O`, `I`, `H`, `F`, `K`, `F8`, `Esc`) and held shortcuts (`Tab`, `~`, `F12`) restoring prior panels
+- Mutual exclusivity of all 10 panels via `PanelHost`
+- Toggle shortcuts (`P`, `M`, `O`, `I`, `H`, `U`, `F8`, `Esc`) and held shortcuts (`Tab`, `~`, `F12`) restoring prior panels
 - Two-step confirmation flow on 17 mm / 42 mm supply panels and event-driven HUD updates
 - Map panel marker addition, undo, and `I` shortcut isolation while map is active
 - Exported C# properties on scenes (`Caliber`, `ActionName`)

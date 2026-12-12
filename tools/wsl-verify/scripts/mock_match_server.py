@@ -135,7 +135,7 @@ def main() -> int:
                 try:
                     srv.send("MapClickInfo", {
                         "is_send_all": int(data.get("is_send_all", 2)),
-                        "robot_id": data.get("robot_id", "AqsAAAAAAA=="),
+                        "robot_id": data.get("robot_id", "AAAAAAAAAA=="),
                         "mode": int(data.get("mode", 1)),
                         "enemy_id": int(data.get("enemy_id", 0)),
                         "ascii": int(data.get("ascii", 0)),
@@ -170,7 +170,7 @@ def main() -> int:
                         "current_health": state.health,
                         "current_heat": round(state.heat, 1),
                         "last_projectile_fire_rate": round(28.0 + 1.2 * math.cos(phase), 1),
-                        "reserved": 18200 + int(800 * math.sin(phase * 0.5)),
+                        "reserved": 0,
                         "current_buffer_energy": 56,
                         "current_experience": 140,
                         "experience_for_upgrade": 300,
@@ -194,7 +194,7 @@ def main() -> int:
                         "stage_elapsed_sec": state.elapsed,
                         "is_paused": False,
                         "game_result": 255,
-                        "end_reason": 0,
+                        "end_reason": 255,
                     })
 
                 if now - last_1hz >= 1.0:
@@ -210,15 +210,15 @@ def main() -> int:
                     srv.send("GlobalUnitStatus", {
                         "base_health": 5000,
                         "base_status": 1,
-                        "base_shield": 1000,
+                        "base_shield": 1,
                         "outpost_R_health": 1500,
                         "outpost_R_status": 1,
                         "enemy_base_health": 4650,
                         "enemy_base_status": 1,
-                        "enemy_base_shield": 800,
+                        "enemy_base_shield": 1,
                         "outpost_B_health": 1200,
                         "outpost_B_status": 1,
-                        "robot_health": [450, 200, state.health, 600, 400, 190, 200, 580],
+                        "robot_health": [450, state.health, 200, 600, 400, 190, 200, 580],
                         "robot_bullets": [240, 210],
                         "total_damage_ally": 1820 + state.tick * 12,
                         "total_damage_enemy": 1490 + state.tick * 8,
@@ -297,8 +297,9 @@ def main() -> int:
             time.sleep(0.05)
     finally:
         srv.close()
-        if log_fp is not None:
-            log_fp.close()
+        with log_lock:
+            if log_fp is not None:
+                log_fp.close()
 
     return 0
 

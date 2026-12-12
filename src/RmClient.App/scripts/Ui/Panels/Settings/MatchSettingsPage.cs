@@ -1,0 +1,257 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+using RmClient.App.Theme;
+using RmClient.Core.Settings;
+using RmClient.Core.State;
+
+namespace RmClient.App.Ui.Panels.Settings;
+
+/// <summary>
+/// Match, team/robot binding, and robot performance profile page.
+/// </summary>
+public sealed partial class MatchSettingsPage : SettingsPageBase
+{
+    public override string PageId => "match";
+    public override string NavTitle => "比赛与机器人";
+    public override string NavSubtitle => "阵营绑定与性能体系";
+
+    private OptionButton _teamChoice = null!;
+    private OptionButton _robotChoice = null!;
+    private Button _loginButton = null!;
+    private Label _modeHintLabel = null!;
+    private Label _loginStatusLabel = null!;
+
+    private OptionButton _perfShooter = null!;
+    private OptionButton _perfChassis = null!;
+    private OptionButton _perfSentry = null!;
+    private Label _perfStageHint = null!;
+    private Button _applyPerfButton = null!;
+
+    private readonly List<int> _robotIds = new();
+    private string _lastTeam = string.Empty;
+    private int _lastRobotId = -1;
+    private bool _performanceDraftDirty;
+    private bool _mqttChoices;
+    private PerformanceSelectionState _lastPerformanceSelection;
+
+    public OptionButton TeamChoice => _teamChoice;
+    public Label LoginStatusLabel => _loginStatusLabel;
+    public OptionButton PerfShooterChoice => _perfShooter;
+    public OptionButton PerfChassisChoice => _perfChassis;
+    public OptionButton PerfSentryChoice => _perfSentry;
+
+    public override Control? GetInitialFocusControl() => _teamChoice;
+
+    protected override void BuildUi()
+    {
+        var columns = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        columns.AddThemeConstantOverride("separation", 16);
+        AddChild(columns);
+
+        // Left card: Team & Robot binding
+        var (_, left) = SettingsUiBuilder.CreateCard(columns, "阵营与机器人绑定", "选择本机操控的阵营与机器人编号，并同步至本地/MQTT 会话");
+
+        var teamRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        teamRow.AddThemeConstantOverride("separation", 10);
+        left.AddChild(teamRow);
+
+        _teamChoice = SettingsUiBuilder.CreateChoice(teamRow, new[] { "红方", "蓝方" }, OnSelectTeam);
+        _teamChoice.SizeFlagsStretchRatio = 0.35f;
+        _robotChoice = SettingsUiBuilder.CreateChoice(teamRow, new[] { "等待机器人数据" }, _ => { });
+        _robotChoice.SizeFlagsStretchRatio = 0.65f;
+
+        var modeRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        modeRow.AddThemeConstantOverride("separation", 10);
+        left.AddChild(modeRow);
+
+        _modeHintLabel = SettingsUiBuilder.CreateHintLabel(modeRow, "通信模式：未启用 MQTT", UiKit.Cyan);
+        _modeHintLabel.VerticalAlignment = VerticalAlignment.Center;
+        var gotoNetworkBtn = SettingsUiBuilder.CreateActionButton(modeRow, "网络设置 ›", () => Ctx.NavigateToPage("network"));
+        gotoNetworkBtn.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
+        gotoNetworkBtn.CustomMinimumSize = new Vector2(138f, 34f);
+
+        _loginButton = SettingsUiBuilder.CreateActionButton(left, "应用连接 / 切换机器人", OnLogin, primary: true);
+
+        var statusBox = SettingsUiBuilder.CreateStatusBox(left, 84f);
+        _loginStatusLabel = new Label
+        {
+            Text = "未绑定",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            ClipText = true,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        _loginStatusLabel.AddThemeFontOverride("font", UiKit.Font());
+        _loginStatusLabel.AddThemeFontSizeOverride("font_size", 13);
+        _loginStatusLabel.AddThemeColorOverride("font_color", UiKit.Muted);
+        _loginStatusLabel.AddThemeConstantOverride("line_spacing", 3);
+        statusBox.AddChild(_loginStatusLabel);
+
+        // Right card: Robot performance profile
+        var (_, right) = SettingsUiBuilder.CreateCard(columns, "机器人性能体系", "仅在自由阶段或准备阶段可向裁判系统下发体系选择");
+
+        _perfStageHint = SettingsUiBuilder.CreateHintLabel(right, "当前处于准备阶段，可修改性能体系。", UiKit.Green);
+
+        _perfShooter = SettingsUiBuilder.CreateChoice(right, new[] { "发射: 初始设置", "发射: 冷却优先", "发射: 爆发优先" }, OnPerformanceEdited);
+        SettingsUiBuilder.CreateLabeledRow(right, "发射体系", _perfShooter, 108f);
+
+        _perfChassis = SettingsUiBuilder.CreateChoice(right, new[] { "底盘: 初始设置", "底盘: 血量优先", "底盘: 功率优先" }, OnPerformanceEdited);
+        SettingsUiBuilder.CreateLabeledRow(right, "底盘体系", _perfChassis, 108f);
+
+        _perfSentry = SettingsUiBuilder.CreateChoice(right, new[] { "哨兵: 自动模式", "哨兵: 半自动控制" }, OnPerformanceEdited);
+        SettingsUiBuilder.CreateLabeledRow(right, "哨兵控制", _perfSentry, 108f);
+
+        var spacer = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        right.AddChild(spacer);
+
+        _applyPerfButton = SettingsUiBuilder.CreateActionButton(right, "应用性能体系", OnApplyPerformance, primary: true);
+    }
+
+    protected override void SyncUi(UserSettingsData cfg, MatchState state)
+    {
+        var teamCode = state.ActiveTeam.ToCode();
+        var robotChanged = _lastTeam != teamCode || _lastRobotId != state.ActiveRobotId;
+        if (robotChanged || _robotIds.Count == 0 || _mqttChoices != cfg.MqttEnabled)
+        {
+            _mqttChoices = cfg.MqttEnabled;
+            UiKit.SelectOption(_teamChoice, state.ActiveTeam == TeamSide.Red ? 0 : 1);
+            PopulateRobots(state);
+            _lastTeam = teamCode;
+            _lastRobotId = state.ActiveRobotId;
+        }
+
+        _loginButton.Text = cfg.MqttEnabled ? "应用 MQTT 连接" : "应用连接 / 切换机器人";
+        _modeHintLabel.Text = cfg.MqttEnabled
+            ? $"通信模式：MQTT 实时 ({cfg.MqttHost}:{cfg.MqttPort})"
+            : "通信模式：未启用 MQTT";
+        _modeHintLabel.AddThemeColorOverride("font_color", cfg.MqttEnabled ? UiKit.Cyan : UiKit.Muted);
+
+        var teamLabel = state.ActiveTeam.ToDisplayTitle();
+        UiKit.SetLabelText(
+            _loginStatusLabel,
+            $"{state.ConnectionLabel}\nBroker: {cfg.MqttHost}:{cfg.MqttPort} · ClientID: {cfg.MqttClientId}\n当前：{teamLabel} {state.ActiveRobotId}号");
+
+        var perf = state.PerformanceSelection;
+        if (robotChanged || (!_performanceDraftDirty && perf != _lastPerformanceSelection))
+        {
+            ShowPerformanceSelection(perf);
+            _performanceDraftDirty = false;
+        }
+        _lastPerformanceSelection = perf;
+
+        var stageLocked = state.IsLiveMode && state.CurrentStage > 1;
+        var isInfantry = state.ActiveRobotId is 3 or 4 or 5;
+        _perfStageHint.Text = stageLocked
+            ? "比赛已开始（阶段 > 1），裁判系统已锁定性能体系修改。"
+            : !isInfantry
+                ? "仅步兵机器人（3/4/5）支持性能体系选择。"
+                : "当前处于准备阶段，可下发性能体系选择。";
+        _perfStageHint.AddThemeColorOverride("font_color", stageLocked ? UiKit.Red : (!isInfantry ? UiKit.Gold : UiKit.Green));
+        _applyPerfButton.Disabled = stageLocked || !isInfantry;
+    }
+
+    private void PopulateRobots(MatchState state)
+    {
+        _robotIds.Clear();
+        _robotChoice.Clear();
+        var side = _teamChoice.Selected == 0 ? TeamSide.Red : TeamSide.Blue;
+        var team = state.GetTeam(side);
+        foreach (var id in LiveScenario.SupportedRobotIds)
+        {
+            if (!_mqttChoices && team.FindRobot(id) is null) continue;
+            _robotIds.Add(id);
+            _robotChoice.AddItem($"{id}号 · {LiveScenario.RobotTitle(id)}");
+        }
+        var selected = _robotIds.IndexOf(state.ActiveRobotId);
+        if (selected >= 0)
+        {
+            _robotChoice.Select(selected);
+        }
+    }
+
+    private void OnSelectTeam(long _)
+    {
+        var store = Ctx.GetStore();
+        if (!IsSyncing && store is not null)
+        {
+            PopulateRobots(store.State);
+        }
+    }
+
+    private void OnLogin()
+    {
+        var settings = Ctx.GetSettings();
+        if (settings is null)
+        {
+            return;
+        }
+        var index = _robotChoice.Selected;
+        if (index < 0 || index >= _robotIds.Count)
+        {
+            Ctx.SetFeedback("请选择有效机器人。", true);
+            return;
+        }
+
+        var robotId = _robotIds[index];
+        var side = _teamChoice.Selected == 0 ? TeamSide.Red : TeamSide.Blue;
+        if (settings.Current.MqttEnabled)
+        {
+            if (!UserSettingsData.IsValidHost(settings.Current.MqttHost) || settings.Current.MqttPort is < 1 or > 65535)
+            {
+                Ctx.SetFeedback("MQTT 服务器地址或端口无效，请先在「网络与多端」中修正。", true);
+                return;
+            }
+            var clientId = side == TeamSide.Blue ? (robotId + 100).ToString() : robotId.ToString();
+            settings.Current.MqttClientId = clientId;
+            UiKit.SetLabelText(_loginStatusLabel, $"MQTT 模式 · {settings.Current.MqttHost}:{settings.Current.MqttPort} (ID {clientId})");
+            Ctx.ScheduleSave();
+            if (Ctx.FlushSave(true) != 0) return;
+            Ctx.SetFeedback($"已应用 MQTT 连接：{settings.Current.MqttHost}:{settings.Current.MqttPort} (ID {clientId})", false);
+            return;
+        }
+
+        Ctx.RunCommand(c => c.SelectLogin(robotId, side));
+    }
+
+    private void OnPerformanceEdited(long _)
+    {
+        if (!IsSyncing) _performanceDraftDirty = true;
+    }
+
+    private void ShowPerformanceSelection(PerformanceSelectionState selection)
+    {
+        UiKit.SelectOption(_perfShooter, Math.Clamp(selection.Shooter, 0, 2));
+        UiKit.SelectOption(_perfChassis, Math.Clamp(selection.Chassis, 0, 2));
+        UiKit.SelectOption(_perfSentry, Math.Clamp(selection.SentryControl, 0, 1));
+    }
+
+    private void OnApplyPerformance()
+    {
+        var shooter = Math.Clamp(_perfShooter.Selected, 0, 2);
+        var chassis = Math.Clamp(_perfChassis.Selected, 0, 2);
+        var sentry = Math.Clamp(_perfSentry.Selected, 0, 1);
+        if (shooter is not (1 or 2) || chassis is not (1 or 2))
+        {
+            Ctx.SetFeedback("请先为发射与底盘选择具体性能体系（不可为初始设置）。", true);
+            return;
+        }
+        ApplyPerformance(new PerformanceSelectionState(shooter, chassis, sentry));
+    }
+
+    internal bool ApplyPerformance(PerformanceSelectionState selection)
+    {
+        if (Ctx.RunCommand(c => c.SendPerformanceSelection(selection.Shooter, selection.Chassis, selection.SentryControl)))
+        {
+            _performanceDraftDirty = false;
+            ShowPerformanceSelection(selection);
+            return true;
+        }
+        return false;
+    }
+}

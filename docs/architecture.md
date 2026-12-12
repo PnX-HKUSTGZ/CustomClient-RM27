@@ -43,7 +43,7 @@ rm-custom-client/
 - `Demo/`：1 Hz 确定性本地仿真数据源 `DemoTelemetrySource`。
 - `Peripherals/`：自定义外设注册、启停与输入通道转发中心 `PeripheralHub`。
 - `Mqtt/`：RM2027 MQTT 3.1.1 客户端连接（MQTTnet 5.x）、指数退避重连、QoS 1 全量订阅、有界非阻塞上行队列与分主题超时管理。
-- `Protocol/Rm2027/`：基于 `proto/` 的 RM2027 V1.0.0 Protobuf 编解码（含 `RadarInfoToClient` 双线格式）、发送前约束校验与 32 条协议消息双向映射。
+- `Protocol/Rm2027/` 使用 `proto/` 中的 RM2027 V1.0.0 定义，处理 9 条上行和 23 条下行消息。MQTT 与副端中继共享下行解码器。雷达两种格式归一后执行相同校验。血量和雷达数组允许省略，非空时必须各有 8 槽。特殊机制编号与带符号时间逐项配对。
 - `MultiClient/`：多客户端会话标识、主从本地中继与控制权仲裁（`LocalRelayServer` / `ReplicaTelemetrySource` / `CommandArbiter`）及跨车协同传输（`MapClickCoordinationTransport` / `LanHubCoordinationTransport`）。
 
 #### 3. `src/RmClient.App/`（Godot 前端应用层）
@@ -101,7 +101,7 @@ flowchart LR
 ```
 
 - **`RmClient.Core`**：仅依赖 .NET 8 基础类库，不引入 Godot、网络通信或文件 I/O。集中维护比赛状态、领域事件、命令校验与设置模型，可直接通过纯 C# 单元测试验证。
-- **`RmClient.Transport`**：依赖 `Core`，负责外部数据接入与协议转换（当前包含本地演示源 `DemoTelemetrySource` 与外设中心 `PeripheralHub`，后续接入 MQTT 与 RM2027 协议）。不引入 Godot 依赖；后台线程回调统一通过 `IMainThreadDispatcher` 切回主线程。
+- **`RmClient.Transport`**：依赖 `Core`，负责外部数据接入与协议转换（包含本地演示源 `DemoTelemetrySource`、外设中心 `PeripheralHub`、RM2027 MQTT 通信、Protobuf 协议编解码以及多端中继与协同传输）。不引入 Godot 依赖；后台线程回调统一通过 `IMainThreadDispatcher` 切回主线程。
 - **`RmClient.App`**：Godot 前端工程，负责场景组织、HUD 绘制、交互面板、输入映射及图传显示。UI 组件仅依赖 `Core` 的状态与事件接口，不直接引用通信库或底层原生图传节点。
 
 ## 核心机制
@@ -123,7 +123,7 @@ flowchart LR
 
 ### 2. 命令校验
 
-补弹（17 mm / 42 mm）、远程兑换、大地图标点、机器人切换及机关/部署等用户操作，统一提交给 `TerminalCommands` 处理，不在 UI 层直接修改状态。
+补弹（17 mm / 42 mm）、远程兑换、大地图标点、机器人切换及能量机关 / 飞镖等用户操作，统一提交给 `TerminalCommands` 处理，不在 UI 层直接修改状态。
 
 `TerminalCommands` 会先完成余额、购买上限及坐标合法性等前置检查：全部通过后才更新 `TerminalStore` 并写入日志；未通过时仅发布 `CommandFeedbackEvent` 返回拒绝原因，保证状态不被部分修改。
 
@@ -132,7 +132,7 @@ flowchart LR
 主场景 `scenes/main.tscn` 的根节点 `AppRoot` 作为组合根，负责组装各层服务、绑定事件并统一管理全局快捷键：
 
 - **按住型面板**：`Tab`（记分板）、`` ` ``（模块状态）、`F12`（快捷键说明），松开按键后自动恢复此前打开的常驻面板。
-- **切换型面板**：`P`（设置）、`M`（大地图，激活时 `I` 键优先用于警戒标点）、`O` / `I`（17 mm / 42 mm 补弹）、`H`（远程兑换）、`F` / `K`（机关 / 部署）、`F8`（结算）、`Esc`（关闭当前面板）。
+- **切换型面板**：`P`（设置）、`M`（大地图，激活时 `I` 键优先用于警戒标点）、`O` / `I`（17 mm / 42 mm 补弹）、`H`（远程兑换）、`U`（能量机关 / 飞镖）、`F8`（结算）、`Esc`（关闭当前面板）。
 - **演示控制**：`F5` 重置演示状态，`F6` 暂停或恢复倒计时。
 
 各弹窗面板均继承自 `TerminalPanel`。面板处于隐藏状态时，收到订阅事件仅标记为待刷新，待下次显示时再同步更新控件；`SettingsPanel` 内置 250 ms 防抖写盘，避免连续调整参数时频繁触发文件写入。为优先保证操作响应，面板打开时首帧直接显示，不设入场延迟；按钮与数值条仅保留 60 ms 轻量过渡（可通过启动参数 `--no-ui-motion` 关闭）。
@@ -149,6 +149,19 @@ UDP 3334 (8 字节大端包头 + HEVC 码流)
 ```
 
 `AppRoot` 将 `VideoLink` 轮询得到的状态同步至 `TerminalStore`，HUD 与设置页仅读取格式化后的状态信息。在 `--headless` 无头模式下跳过挂载 `RmVideoSurface`，确保命令行自检与 CI 环境能够正常退出。
+
+## 扩展模块目录
+
+以下目录已按架构边界完成模块化实现：
+
+| 目录路径 | 所属模块 | 已实现职责 |
+|---|---|---|
+| `src/RmClient.Transport/Mqtt/` | `Transport` | 已实现：MQTT 3.1.1 客户端连接、断线重连与分主题超时判定 |
+| `src/RmClient.Transport/Protocol/Rm2027/` | `Transport` | 已实现：Protobuf 编解码、发送前约束校验及 32 条协议消息双向映射 |
+| `src/RmClient.Transport/MultiClient/` | `Transport` | 已实现：多客户端会话标识、主从本地中继与跨车状态协同 |
+| `src/RmClient.Core/Profiles/` | `Core` | 已实现：各兵种配置定义及 HUD 预留槽位布局描述 |
+| `src/RmClient.App/scripts/Ui/Widgets/` | `App` | 已实现：按兵种动态挂载的专属 HUD 组件 |
+| `src/RmClient.App/scripts/Ui/CustomProtocol/` | `App` | 已实现：官方 `0x0310` / `0x0311` 自定义图形协议渲染 |
 
 ## 构建与验证
 

@@ -18,21 +18,27 @@ public static class Rm2027Ids
     /// Official robot order per side in GlobalUnitStatus and RadarInfoToClient: 1 (Heavy), 3 (Infantry), 4 (Infantry), 7 (Sentry).
     /// Note: ID 2/102 is reserved in RM2027.
     /// </summary>
-    public static readonly int[] GlobalUnitRobotOrder = { 1, 3, 4, 7 };
+    public static readonly System.Collections.Generic.IReadOnlyList<int> GlobalUnitRobotOrder = new[] { 1, 3, 4, 7 };
 
-    public static readonly int[] RadarRobotOrder = { 1, 3, 4, 7 };
+    public static System.Collections.Generic.IReadOnlyList<int> RadarRobotOrder => GlobalUnitRobotOrder;
 
-    public static readonly int[] ValidLocalRobotIds = { 1, 3, 4, 5, 6, 7 };
+    public static bool IsReservedRobotId(int protocolOrLocalId) => protocolOrLocalId is 2 or 102;
 
     public static bool TryParseProtocolRobotId(int protocolId, out TeamSide side, out int localRobotId)
     {
-        if (protocolId >= 1 && protocolId <= 99)
+        if (IsReservedRobotId(protocolId))
+        {
+            side = default;
+            localRobotId = 0;
+            return false;
+        }
+        if (protocolId is >= 1 and <= 11)
         {
             side = TeamSide.Red;
             localRobotId = protocolId;
             return true;
         }
-        if (protocolId >= 101 && protocolId <= 199)
+        if (protocolId is >= 101 and <= 111)
         {
             side = TeamSide.Blue;
             localRobotId = protocolId - 100;
@@ -43,22 +49,21 @@ public static class Rm2027Ids
         return false;
     }
 
-    public static bool TryParseClientId(string? clientId, out TeamSide side, out int localRobotId)
-    {
-        if (int.TryParse(clientId?.Trim(), out var numericId))
-        {
-            return TryParseProtocolRobotId(numericId, out side, out localRobotId);
-        }
-        side = default;
-        localRobotId = 0;
-        return false;
-    }
+    public static bool TryParseClientId(string? clientId, out TeamSide side, out int localRobotId) =>
+        LiveScenario.TryParseClientId(clientId, out side, out localRobotId);
 
     public static int ToProtocolRobotId(TeamSide side, int localRobotId)
     {
+        if (side is not (TeamSide.Red or TeamSide.Blue)
+            || localRobotId <= 0 || localRobotId is > 11 and < 100 || IsReservedRobotId(localRobotId))
+        {
+            return 0;
+        }
         if (localRobotId >= 100)
         {
-            return localRobotId;
+            return TryParseProtocolRobotId(localRobotId, out var parsedSide, out _) && parsedSide == side
+                ? localRobotId
+                : 0;
         }
         return side == TeamSide.Blue ? localRobotId + 100 : localRobotId;
     }

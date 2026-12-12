@@ -21,6 +21,8 @@ if command -v rsync >/dev/null 2>&1; then
         --exclude '/archive/' \
         --exclude '/references/' \
         --exclude '/vendor/' \
+        --exclude '/config/' \
+        --exclude '/artifacts/' \
         --exclude '/TestResults/' \
         --exclude '**/bin/' \
         --exclude '**/obj/' \
@@ -33,7 +35,7 @@ import os, shutil, sys
 src_root = os.path.abspath(sys.argv[1])
 dst_root = os.path.abspath(sys.argv[2])
 
-top_excludes = {".git", "build", "artifacts", ".zcode", "archive", "references", "vendor", "TestResults"}
+top_excludes = {".git", "build", ".zcode", "archive", "references", "vendor", "config", "artifacts", "TestResults"}
 dir_excludes = {"bin", "obj", ".godot"}
 
 def should_exclude_dir(rel_path: str, name: str) -> bool:
@@ -42,13 +44,13 @@ def should_exclude_dir(rel_path: str, name: str) -> bool:
         return True
     if not parts and name in top_excludes:
         return True
-    if parts == [] and name in top_excludes:
-        return True
     if len(parts) == 1 and parts[0] in top_excludes:
         return True
     if name in dir_excludes:
         # Keep addons/rm_video/bin
-        full_rel = f"{rel_path}/{name}".replace("\\", "/").lstrip("./")
+        full_rel = f"{rel_path}/{name}".replace("\\", "/")
+        if full_rel.startswith("./"):
+            full_rel = full_rel[2:]
         if full_rel == "src/RmClient.App/addons/rm_video/bin":
             return False
         return True

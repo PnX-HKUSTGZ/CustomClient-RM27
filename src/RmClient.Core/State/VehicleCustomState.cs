@@ -19,9 +19,9 @@ public sealed record CommonVehicleExtension(
 }
 
 /// <summary>
-/// Hero-specific telemetry decoded from PNX-Bin v1 schema 0x01 (12 bytes).
+/// Heavy robot modular 42mm telemetry decoded from PNX-Bin v1 schema 0x01 (12 bytes).
 /// </summary>
-public sealed record HeroCustomTelemetry(
+public sealed record HeavyCustomTelemetry(
     short LobPitchCdeg,
     ushort FricLeftRpm,
     ushort FricRightRpm,
@@ -57,21 +57,6 @@ public sealed record SentryCustomTelemetry(
 }
 
 /// <summary>
-/// Engineer telemetry decoded from PNX-Bin v1 schema 0x02 (16 bytes).
-/// </summary>
-public sealed record EngineerCustomTelemetry(
-    short Joint1Cdeg,
-    short Joint2Cdeg,
-    short Joint3Cdeg,
-    short Joint4Cdeg,
-    short Joint5Cdeg,
-    short Joint6Cdeg,
-    byte LimitAlarmBits,
-    byte PumpVacuumKpa,
-    byte OreSlotBits,
-    byte ExchangeFsmStage);
-
-/// <summary>
 /// Dart telemetry decoded from PNX-Bin v1 schema 0x08 (8 bytes).
 /// </summary>
 public sealed record DartCustomTelemetry(
@@ -92,10 +77,9 @@ public sealed record VehicleCustomState(
     long DroppedFrames,
     double LastUpdatedUnixSeconds,
     CommonVehicleExtension? Common,
-    HeroCustomTelemetry? Hero,
+    HeavyCustomTelemetry? Heavy,
     InfantryCustomTelemetry? Infantry,
     SentryCustomTelemetry? Sentry,
-    EngineerCustomTelemetry? Engineer,
     DartCustomTelemetry? Dart)
 {
     public static readonly VehicleCustomState Empty = new(
@@ -106,10 +90,9 @@ public sealed record VehicleCustomState(
         DroppedFrames: 0,
         LastUpdatedUnixSeconds: 0.0,
         Common: null,
-        Hero: null,
+        Heavy: null,
         Infantry: null,
         Sentry: null,
-        Engineer: null,
         Dart: null);
 }
 

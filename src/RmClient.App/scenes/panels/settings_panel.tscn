@@ -1,9 +1,19 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://scripts/Ui/Panels/SettingsPanel.cs" id="1"]
 [ext_resource type="Theme" path="res://assets/theme/official_theme.tres" id="2"]
-[ext_resource type="StyleBoxFlat" path="res://assets/theme/panel_frame.tres" id="Frame"]
-[ext_resource type="StyleBoxFlat" path="res://assets/theme/panel_section.tres" id="Section"]
+
+[sub_resource type="StyleBoxFlat" id="Frame"]
+bg_color = Color(0.043, 0.063, 0.090, 0.97)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.45, 0.62, 0.74, 0.30)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
 
 [node name="SettingsPanel" type="Panel"]
 visible = true
@@ -11,9 +21,9 @@ layout_mode = 0
 offset_left = 0.0
 offset_top = 0.0
 offset_right = 1940.0
-offset_bottom = 584.0
+offset_bottom = 700.0
 theme = ExtResource("2")
-theme_override_styles/panel = ExtResource("Frame")
+theme_override_styles/panel = SubResource("Frame")
 script = ExtResource("1")
 
 [node name="Title" type="Label" parent="."]
@@ -47,56 +57,11 @@ mouse_filter = 1
 [node name="Footer" type="Label" parent="."]
 layout_mode = 0
 offset_left = 20.0
-offset_top = 544.0
+offset_top = 660.0
 offset_right = 1920.0
-offset_bottom = 576.0
+offset_bottom = 692.0
 mouse_filter = 2
 theme_override_colors/font_color = Color(0.592, 0.631, 0.678, 1)
 theme_override_font_sizes/font_size = 15
 text = "就绪 · Esc 关闭面板"
 text_overrun_behavior = 3
-
-[node name="Login" type="Panel" parent="Body"]
-layout_mode = 0
-offset_left = 20.0
-offset_top = 68.0
-offset_right = 370.0
-offset_bottom = 486.0
-mouse_filter = 1
-theme_override_styles/panel = ExtResource("Section")
-
-[node name="Performance" type="Panel" parent="Body"]
-layout_mode = 0
-offset_left = 390.0
-offset_top = 68.0
-offset_right = 750.0
-offset_bottom = 486.0
-mouse_filter = 1
-theme_override_styles/panel = ExtResource("Section")
-
-[node name="Hardware" type="Panel" parent="Body"]
-layout_mode = 0
-offset_left = 770.0
-offset_top = 68.0
-offset_right = 1130.0
-offset_bottom = 486.0
-mouse_filter = 1
-theme_override_styles/panel = ExtResource("Section")
-
-[node name="Interface" type="Panel" parent="Body"]
-layout_mode = 0
-offset_left = 1150.0
-offset_top = 68.0
-offset_right = 1540.0
-offset_bottom = 486.0
-mouse_filter = 1
-theme_override_styles/panel = ExtResource("Section")
-
-[node name="Layout" type="Panel" parent="Body"]
-layout_mode = 0
-offset_left = 1560.0
-offset_top = 68.0
-offset_right = 1920.0
-offset_bottom = 486.0
-mouse_filter = 1
-theme_override_styles/panel = ExtResource("Section")

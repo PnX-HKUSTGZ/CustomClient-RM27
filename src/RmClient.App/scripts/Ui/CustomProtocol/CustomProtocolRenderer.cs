@@ -5,8 +5,10 @@ using System.Text;
 using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events;
+using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
-using RmClient.Transport.Protocol.Custom;
+using RmClient.Core.Protocol;
+using RmClient.Core.State;
 
 namespace RmClient.App.Ui.CustomProtocol;
 
@@ -45,21 +47,13 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
 
     private const int FigureBytes = GraphicCommandReader.FigureBytes;
 
-    private readonly Dictionary<uint, GraphicPrimitive>[] _layers = CreateLayerArray();
+    private readonly GraphicLayerStore<GraphicPrimitive> _storeLayers = new();
     private IDisposable? _subscription;
+    private IDisposable? _resetSubscription;
+    private IDisposable? _teamSubscription;
+    private TerminalStore? _store;
 
-    public int PrimitiveCount
-    {
-        get
-        {
-            var total = 0;
-            foreach (var layer in _layers)
-            {
-                total += layer.Count;
-            }
-            return total;
-        }
-    }
+    public int PrimitiveCount => _storeLayers.TotalCount;
 
     public override void _Ready()
     {
@@ -70,40 +64,41 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
 
     public override void _ExitTree()
     {
+        Resized -= QueueRedraw;
         Unbind();
     }
 
-    public void Bind(IEventBus bus)
+    public void Bind(IEventBus bus, TerminalStore? store = null)
     {
         ArgumentNullException.ThrowIfNull(bus);
         Unbind();
+        _store = store;
         _subscription = bus.Subscribe<CustomGraphicPayloadReceivedEvent>(OnGraphicPayload);
+        _resetSubscription = bus.Subscribe<DemoStateResetEvent>(_ => ClearAll());
+        _teamSubscription = bus.Subscribe<ActiveRobotChangedEvent>(_ => QueueRedraw());
     }
 
     public void Unbind()
     {
         _subscription?.Dispose();
         _subscription = null;
+        _resetSubscription?.Dispose();
+        _resetSubscription = null;
+        _teamSubscription?.Dispose();
+        _teamSubscription = null;
+        _store = null;
     }
 
     public void ClearAll()
     {
-        foreach (var layer in _layers)
-        {
-            layer.Clear();
-        }
+        _storeLayers.ClearAll();
         QueueRedraw();
     }
 
     public void ClearLayer(int layerIndex)
     {
-        if (layerIndex is < 0 or > MaxLayerIndex)
+        if (_storeLayers.ClearLayer(layerIndex))
         {
-            return;
-        }
-        if (_layers[layerIndex].Count > 0)
-        {
-            _layers[layerIndex].Clear();
             QueueRedraw();
         }
     }
@@ -168,7 +163,13 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
     bool IGraphicCommandSink.ApplyFigure(ReadOnlySpan<byte> figure, ReadOnlySpan<byte> text)
     {
         var end = text.IndexOf((byte)0);
-        return ApplyPrimitive(ParseFigure(figure, Encoding.UTF8.GetString(end < 0 ? text : text[..end])));
+        var decoded = Encoding.UTF8.GetString(end < 0 ? text : text[..end]);
+        var detailsB = (int)((BinaryPrimitives.ReadUInt32LittleEndian(figure.Slice(3, 4)) >> 23) & 0x1FFu);
+        if (detailsB > 0 && detailsB < decoded.Length)
+        {
+            decoded = decoded[..detailsB];
+        }
+        return ApplyPrimitive(ParseFigure(figure, decoded));
     }
 
     private bool ApplyPrimitive(GraphicPrimitive primitive)
@@ -178,20 +179,13 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
             return false;
         }
 
-        var layer = _layers[primitive.Layer];
-        switch (primitive.OperateType)
+        return primitive.OperateType switch
         {
-            case OpNone:
-                return false;
-            case OpDelete:
-                return layer.Remove(primitive.NameKey);
-            case OpAdd:
-            case OpModify:
-                layer[primitive.NameKey] = primitive;
-                return true;
-            default:
-                return false;
-        }
+            OpNone => false,
+            OpDelete => _storeLayers.Delete(primitive.Layer, primitive.NameKey),
+            OpAdd or OpModify => _storeLayers.TrySet(primitive.Layer, primitive.NameKey, primitive),
+            _ => false,
+        };
     }
 
     public override void _Draw()
@@ -207,7 +201,7 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
 
         for (var layerIdx = 0; layerIdx <= MaxLayerIndex; layerIdx++)
         {
-            var layer = _layers[layerIdx];
+            var layer = _storeLayers.GetLayer(layerIdx);
             if (layer.Count == 0)
             {
                 continue;
@@ -264,8 +258,13 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
             {
                 var rx = MathF.Max(1f, p.EndX * sx);
                 var ry = MathF.Max(1f, p.EndY * sy);
+                var sweepDeg = ((int)p.DetailsB - (int)p.DetailsA) % 360;
+                if (sweepDeg <= 0)
+                {
+                    sweepDeg += 360;
+                }
                 var startRad = Mathf.DegToRad(p.DetailsA - 90f);
-                var endRad = Mathf.DegToRad(p.DetailsB - 90f);
+                var endRad = startRad + Mathf.DegToRad((float)sweepDeg);
                 const int segs = 24;
                 var pts = new Vector2[segs + 1];
                 for (var i = 0; i <= segs; i++)
@@ -281,16 +280,20 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
             case FigureFloat:
             {
                 var value = p.RawInt32 / 1000f;
+                var font = UiKit.Font();
                 var fontSize = Math.Clamp((int)(p.DetailsA * strokeScale), 10, 64);
-                var digits = Math.Clamp((int)p.DetailsB, 0, 6);
-                DrawString(UiKit.Font(), start, value.ToString($"F{digits}"), HorizontalAlignment.Left, -1, fontSize, color);
+                var digits = p.DetailsB == 0 ? 3 : Math.Clamp((int)p.DetailsB, 1, 6);
+                var pos = start + new Vector2(0f, font.GetAscent(fontSize));
+                DrawString(font, pos, value.ToString($"F{digits}"), HorizontalAlignment.Left, -1, fontSize, color);
                 break;
             }
 
             case FigureInt:
             {
+                var font = UiKit.Font();
                 var fontSize = Math.Clamp((int)(p.DetailsA * strokeScale), 10, 64);
-                DrawString(UiKit.Font(), start, p.RawInt32.ToString(), HorizontalAlignment.Left, -1, fontSize, color);
+                var pos = start + new Vector2(0f, font.GetAscent(fontSize));
+                DrawString(font, pos, p.RawInt32.ToString(), HorizontalAlignment.Left, -1, fontSize, color);
                 break;
             }
 
@@ -298,8 +301,10 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
             {
                 if (!string.IsNullOrEmpty(p.Text))
                 {
+                    var font = UiKit.Font();
                     var fontSize = Math.Clamp((int)(p.DetailsA * strokeScale), 10, 64);
-                    DrawString(UiKit.Font(), start, p.Text, HorizontalAlignment.Left, -1, fontSize, color);
+                    var pos = start + new Vector2(0f, font.GetAscent(fontSize));
+                    DrawString(font, pos, p.Text, HorizontalAlignment.Left, -1, fontSize, color);
                 }
                 break;
             }
@@ -387,9 +392,9 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
         BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(11, 4), word3);
     }
 
-    private static Color ResolveColor(byte colorId) => colorId switch
+    private Color ResolveColor(byte colorId) => colorId switch
     {
-        0 => UiKit.Red,
+        0 => _store?.State.ActiveTeam == TeamSide.Blue ? UiKit.Blue : UiKit.Red,
         1 => UiKit.Gold,
         2 => UiKit.Green,
         3 => UiKit.Accent,
@@ -400,16 +405,6 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
         8 => UiKit.Text,
         _ => UiKit.Blue,
     };
-
-    private static Dictionary<uint, GraphicPrimitive>[] CreateLayerArray()
-    {
-        var arr = new Dictionary<uint, GraphicPrimitive>[MaxLayerIndex + 1];
-        for (var i = 0; i < arr.Length; i++)
-        {
-            arr[i] = new Dictionary<uint, GraphicPrimitive>();
-        }
-        return arr;
-    }
 
     private readonly record struct GraphicPrimitive(
         uint NameKey,

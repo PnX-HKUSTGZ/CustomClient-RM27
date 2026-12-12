@@ -170,6 +170,293 @@ public sealed class RelaySnapshotTests
         Assert.False(RobotDynamicStatus.Parser.ParseFrom(samples[1].Payload).HasRemainingAmmo);
     }
 
+    [Fact]
+    public void SnapshotMergesSyncStatusMessagesAcrossPartialUpdates()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        cache.Observe(Rm2027Topics.RuneStatusSync, new RuneStatusSync { RuneStatus = 2, ActivatedArms = 3 }.ToByteArray(), 10);
+        cache.Observe(Rm2027Topics.RuneStatusSync, new RuneStatusSync { AverageRings = 8.5f }.ToByteArray(), 11);
+        cache.Observe(Rm2027Topics.SentryStatusSync, new SentryStatusSync { PostureId = 2 }.ToByteArray(), 12);
+        cache.Observe(Rm2027Topics.SentryStatusSync, new SentryStatusSync { IsPowered = true }.ToByteArray(), 13);
+
+        var byTopic = cache.Capture().ToDictionary(s => s.Topic, s => s.Payload);
+        var rune = RuneStatusSync.Parser.ParseFrom(byTopic[Rm2027Topics.RuneStatusSync]);
+        Assert.Equal(2u, rune.RuneStatus);
+        Assert.Equal(3u, rune.ActivatedArms);
+        Assert.Equal(8.5f, rune.AverageRings);
+
+        var sentry = SentryStatusSync.Parser.ParseFrom(byTopic[Rm2027Topics.SentryStatusSync]);
+        Assert.Equal(2u, sentry.PostureId);
+        Assert.True(sentry.IsPowered);
+    }
+
+    [Fact]
+    public void PartialAxisRobotPositionPreservesMissingAxisInSnapshot()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        cache.Observe(Rm2027Topics.RobotPosition, new RobotPosition { RobotId = 3, X = 10f, Y = 5f }.ToByteArray(), 10);
+        cache.Observe(Rm2027Topics.RobotPosition, new RobotPosition { RobotId = 3, X = 14f }.ToByteArray(), 11);
+        var sample = Assert.Single(cache.Capture());
+        var pos = RobotPosition.Parser.ParseFrom(sample.Payload);
+        Assert.Equal(14f, pos.X);
+        Assert.True(pos.HasY);
+        Assert.Equal(5f, pos.Y);
+    }
+
+    [Fact]
+    public void SnapshotPreservesLatestHealthAndAmmoAcrossTopics()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        var primary = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState());
+        var secondary = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState());
+
+        void Receive(string topic, IMessage update, long timestamp)
+        {
+            Rm2027DownlinkMapper.Apply(primary, update);
+            cache.Observe(topic, update.ToByteArray(), timestamp);
+        }
+
+        Receive(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3, MaxHealth = 300 }, 1);
+        Receive(Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHealth = 200, RemainingAmmo = 120 }, 2);
+        Receive(Rm2027Topics.GlobalUnitStatus, new GlobalUnitStatus
+        {
+            RobotHealth = { 210, 150, 250, 300, 220, 240, 250, 300 },
+            RobotBullets = { 10, 45, 20, 30 },
+        }, 3);
+        Receive(Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentExperience = 2 }, 4);
+
+        foreach (var sample in cache.Capture())
+        {
+            Assert.True(Rm2027Codec.TryDecodeDownlink(sample.Topic, sample.Payload, RadarWireFormat.NestedMessage, out var msg, out _));
+            Rm2027DownlinkMapper.Apply(secondary, msg!);
+        }
+
+        Assert.Equal(150, primary.State.GetActiveRobot()!.Health);
+        Assert.Equal(45, primary.State.GetActiveRobot()!.Ammo);
+        Assert.Equal(primary.State.GetActiveRobot()!.Health, secondary.State.GetActiveRobot()!.Health);
+        Assert.Equal(primary.State.GetActiveRobot()!.Ammo, secondary.State.GetActiveRobot()!.Ammo);
+
+        // Explicit AliveState == 2 (dead) must win over earlier cached non-zero health.
+        Receive(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { AliveState = 2 }, 5);
+        var secondaryAfterDeath = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState());
+        foreach (var sample in cache.Capture())
+        {
+            Assert.True(Rm2027Codec.TryDecodeDownlink(sample.Topic, sample.Payload, RadarWireFormat.NestedMessage, out var msg, out _));
+            Rm2027DownlinkMapper.Apply(secondaryAfterDeath, msg!);
+        }
+        Assert.Equal(0, primary.State.GetActiveRobot()!.Health);
+        Assert.Equal(0, secondaryAfterDeath.State.GetActiveRobot()!.Health);
+    }
+
+    [Fact]
+    public void SnapshotIgnoresInvalidPositionRobotIdAndNonFiniteCoordsLikePrimary()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        cache.Observe(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3 }.ToByteArray(), 1);
+        cache.Observe(Rm2027Topics.RobotPosition, new RobotPosition { RobotId = 3, X = 10f, Y = 5f }.ToByteArray(), 2);
+        cache.Observe(Rm2027Topics.RobotPosition, new RobotPosition { RobotId = 100, X = 14f }.ToByteArray(), 3);
+        cache.Observe(Rm2027Topics.RobotPosition, new RobotPosition { RobotId = 3, X = float.NaN }.ToByteArray(), 4);
+
+        var sample = Assert.Single(cache.Capture(), s => s.Topic == Rm2027Topics.RobotPosition);
+        Assert.Equal(10f, RobotPosition.Parser.ParseFrom(sample.Payload).X);
+    }
+
+    [Fact]
+    public void GraphicSnapshot_MoveToFullTargetLayer_PreservesOriginalFigure()
+    {
+        var snapshot = new RelayGraphicSnapshot();
+        byte[] BuildFigure(uint name, byte op, byte layer)
+        {
+            var data = new byte[17];
+            BinaryPrimitives.WriteUInt16LittleEndian(data, 0x0101);
+            data[2] = (byte)(name & 0xFF);
+            data[3] = (byte)((name >> 8) & 0xFF);
+            data[4] = (byte)((name >> 16) & 0xFF);
+            BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(5), (ushort)(op | (layer << 6)));
+            return new CustomByteBlock { Data = ByteString.CopyFrom(data) }.ToByteArray();
+        }
+
+        Assert.True(snapshot.Observe(BuildFigure(999, 1, 1)));
+        for (uint i = 1; i <= 256; i++)
+        {
+            Assert.True(snapshot.Observe(BuildFigure(i, 1, 2)));
+        }
+
+        // Moving 999 from layer 1 to full layer 2 must fail atomically and preserve 999 in layer 1.
+        Assert.False(snapshot.Observe(BuildFigure(999, 2, 2)));
+        var frames = snapshot.Capture();
+        Assert.Equal(1 + 257, frames.Count); // ClearFrame + 1 in layer 1 + 256 in layer 2
+    }
+
+    [Fact]
+    public void SettlementCannotLeakAcrossStagesOrRoundsOnLateJoin()
+    {
+        var end = new GameStatus { CurrentRound = 1, CurrentStage = 5, GameResult = 2, EndReason = 2 };
+        var topic = Rm2027Topics.GameStatus;
+        foreach (var next in new[]
+        {
+            new GameStatus { CurrentRound = 2 },
+            new GameStatus { CurrentStage = 4, GameResult = 0, EndReason = 3 },
+            new GameStatus { CurrentRound = 2, CurrentStage = 5 },
+        })
+        {
+            var (primary, secondary) = ReplaySnapshot((topic, end), (topic, next),
+                (topic, new GameStatus { CurrentStage = 5, BlueScore = 8 }));
+            foreach (var state in new[] { primary, secondary })
+            {
+                Assert.Equal(255, state.GameResult);
+                Assert.Equal(255, state.EndReason);
+                Assert.Equal(8, state.Blue.Score);
+            }
+        }
+
+        var (live, replay) = ReplaySnapshot((topic, end), (topic, new GameStatus { BlueScore = 8 }));
+        Assert.Equal(2, live.EndReason);
+        Assert.Equal(2, replay.GameResult);
+    }
+
+    private static (MatchState Primary, MatchState Secondary) ReplaySnapshot(params (string Topic, IMessage Message)[] events)
+    {
+        var cache = new RelayTelemetrySnapshot();
+        var primary = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState());
+        var secondary = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState());
+        long order = 0;
+        foreach (var (topic, message) in events)
+        {
+            Rm2027DownlinkMapper.Apply(primary, message);
+            cache.Observe(topic, message.ToByteArray(), ++order);
+        }
+        foreach (var sample in cache.Capture())
+        {
+            Assert.True(Rm2027Codec.TryDecodeDownlink(sample.Topic, sample.Payload, RadarWireFormat.NestedMessage, out var msg, out _));
+            Rm2027DownlinkMapper.Apply(secondary, msg!);
+        }
+        return (primary.State, secondary.State);
+    }
+
+    [Fact]
+    public void SnapshotMatchesPrimary_AcrossAllSixPermutationsOfStaticGlobalDynamic()
+    {
+        var items = new (string Topic, IMessage Message)[]
+        {
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3, MaxHealth = 300 }),
+            (Rm2027Topics.GlobalUnitStatus, new GlobalUnitStatus { RobotHealth = { 210, 150, 250, 300, 220, 240, 250, 300 } }),
+            (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHealth = 200 }),
+        };
+        int[][] perms =
+        {
+            new[] { 0, 1, 2 }, new[] { 0, 2, 1 },
+            new[] { 1, 0, 2 }, new[] { 1, 2, 0 },
+            new[] { 2, 0, 1 }, new[] { 2, 1, 0 },
+        };
+
+        foreach (var p in perms)
+        {
+            var (a, b) = ReplaySnapshot(items[p[0]], items[p[1]], items[p[2]]);
+            Assert.Equal(a.GetActiveRobot()!.Health, b.GetActiveRobot()!.Health);
+            Assert.Equal(a.GetActiveRobot()!.MaxHealth, b.GetActiveRobot()!.MaxHealth);
+        }
+    }
+
+    [Fact]
+    public void SnapshotPreservesImplicitPositionAndIgnoresUnsupportedStaticRobotIds()
+    {
+        var (a1, b1) = ReplaySnapshot(
+            (Rm2027Topics.RobotPosition, new RobotPosition { X = 14, Y = 7.5f }),
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3 }));
+        Assert.Equal(a1.GetActiveRobot()!.MapPosition, b1.GetActiveRobot()!.MapPosition);
+
+        foreach (var invalidId in new uint[] { 99, 100, 199 })
+        {
+            var (a2, b2) = ReplaySnapshot(
+                (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3, MaxHealth = 300 }),
+                (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHealth = 200 }),
+                (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = invalidId }));
+            Assert.Equal(200, a2.GetActiveRobot()!.Health);
+            Assert.Equal(a2.GetActiveRobot()!.Health, b2.GetActiveRobot()!.Health);
+            Assert.Equal(a2.ActiveRobotId, b2.ActiveRobotId);
+        }
+    }
+
+    [Fact]
+    public void SnapshotPreservesGlobalHealthAcrossSameTeamAndCrossTeamSwitch()
+    {
+        var global = new GlobalUnitStatus { RobotHealth = { 210, 150, 250, 300, 220, 240, 250, 300 } };
+
+        var (aSame, bSame) = ReplaySnapshot(
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3, MaxHealth = 300 }),
+            (Rm2027Topics.GlobalUnitStatus, global),
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 4, MaxHealth = 300 }));
+        Assert.Equal(250, aSame.GetActiveRobot()!.Health);
+        Assert.Equal(aSame.GetActiveRobot()!.Health, bSame.GetActiveRobot()!.Health);
+
+        var (aCross, bCross) = ReplaySnapshot(
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3, MaxHealth = 300 }),
+            (Rm2027Topics.GlobalUnitStatus, global),
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 103, MaxHealth = 300 }));
+        Assert.Equal(240, aCross.GetActiveRobot()!.Health);
+        Assert.Equal(aCross.GetActiveRobot()!.Health, bCross.GetActiveRobot()!.Health);
+    }
+
+    [Fact]
+    public void SnapshotPreservesDerivedMaxHealthAndFiltersNonFiniteFloatsPerField()
+    {
+        var (aDrop, bDrop) = ReplaySnapshot(
+            (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHealth = 200 }),
+            (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHealth = 50 }));
+        Assert.Equal(200, aDrop.GetActiveRobot()!.MaxHealth);
+        Assert.Equal(aDrop.GetActiveRobot()!.MaxHealth, bDrop.GetActiveRobot()!.MaxHealth);
+        Assert.Equal(aDrop.GetActiveRobot()!.Health, bDrop.GetActiveRobot()!.Health);
+
+        var (aNan, bNan) = ReplaySnapshot(
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3 }),
+            (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHeat = 12.5f, CurrentHealth = 180 }),
+            (Rm2027Topics.RobotDynamicStatus, new RobotDynamicStatus { CurrentHeat = float.NaN, CurrentHealth = 140 }));
+        Assert.Equal(12.5f, aNan.GetActiveRobot()!.Heat);
+        Assert.Equal(aNan.GetActiveRobot()!.Heat, bNan.GetActiveRobot()!.Heat);
+        Assert.Equal(140, bNan.GetActiveRobot()!.Health);
+    }
+
+    [Fact]
+    public void SnapshotMatchesPrimary_AcrossAllThreeStepEventSequences()
+    {
+        static (string Topic, IMessage Message) E(IMessage value) => (value.Descriptor.Name, value);
+        var events = new (string Topic, IMessage Message)[]
+        {
+            E(new RobotStaticStatus { RobotId = 3, MaxHealth = 300 }),
+            E(new RobotStaticStatus { RobotId = 4, MaxHealth = 300 }),
+            E(new RobotStaticStatus { RobotId = 103, MaxHealth = 300 }),
+            E(new RobotDynamicStatus { CurrentHealth = 200 }),
+            E(new RobotDynamicStatus { CurrentHealth = 50 }),
+            E(new RobotDynamicStatus { CurrentHealth = 0 }),
+            E(new GlobalUnitStatus { RobotHealth = { 210, 150, 250, 300, 220, 240, 250, 300 } }),
+            E(new RobotPosition { X = 14, Y = 7.5f }),
+            E(new RobotPosition { RobotId = 3, X = 7 }),
+            E(new RobotPosition { RobotId = 3, Y = 3 }),
+            E(new RobotStaticStatus { AliveState = 2 }),
+            E(new RobotStaticStatus { AliveState = 1 }),
+            E(new GameStatus { RedScore = 12 }),
+            E(new GameStatus { BlueScore = 34 }),
+        };
+
+        var mismatches = new List<string>();
+        for (var a = 0; a < events.Length; a++)
+        for (var b = 0; b < events.Length; b++)
+        for (var c = 0; c < events.Length; c++)
+        {
+            var (l, r) = ReplaySnapshot(events[a], events[b], events[c]);
+            var x = l.GetActiveRobot()!;
+            var y = r.GetActiveRobot()!;
+            if (x.Id != y.Id || l.ActiveTeam != r.ActiveTeam) mismatches.Add($"{a},{b},{c}:identity");
+            if (x.Health != y.Health) mismatches.Add($"{a},{b},{c}:health({x.Health}!={y.Health})");
+            if (x.HasHealthSample != y.HasHealthSample) mismatches.Add($"{a},{b},{c}:known");
+            if (x.MaxHealth != y.MaxHealth) mismatches.Add($"{a},{b},{c}:max({x.MaxHealth}!={y.MaxHealth})");
+            if (x.MapPosition != y.MapPosition) mismatches.Add($"{a},{b},{c}:pos({x.MapPosition}!={y.MapPosition})");
+            if (l.Red.Score != r.Red.Score || l.Blue.Score != r.Blue.Score) mismatches.Add($"{a},{b},{c}:score");
+        }
+        Assert.Empty(mismatches);
+    }
+
     private static IEnumerable<(string Topic, byte[] Data)> DecodeSnapshot(IEnumerable<RelayFrame> frames)
     {
         foreach (var frame in frames.Where(f => f.Type == RelayMessageType.DownlinkFrame))

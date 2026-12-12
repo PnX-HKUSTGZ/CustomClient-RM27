@@ -18,7 +18,7 @@ namespace RmClient.Transport.MultiClient;
 /// over loopback length-prefixed TCP. Decodes mirrored downlink frames into the local TerminalStore
 /// and forwards operator commands / lease requests back to Primary.
 /// </summary>
-public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport, IDisposable
+public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport, IDisposable, IAsyncDisposable
 {
     private const int InitialReconnectDelayMs = 200;
     private const int MaxReconnectDelayMs = 2000;
@@ -64,7 +64,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             Interlocked.CompareExchange(ref _state, Cancelled, Queued) != Sending;
     }
 
-    private sealed class RelayConnection(long sessionId, Func<double>? clockSeconds)
+    private sealed class RelayConnection(long sessionId, Func<double>? clockSeconds) : IDisposable
     {
         public long SessionId { get; } = sessionId;
         public TopicFreshnessTracker Freshness { get; } = new(clockSeconds);
@@ -73,9 +73,21 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         public RelayOutboundQueue Outbound { get; } = new(ControlQueueCapacity, StreamQueueCapacity);
         public ConcurrentDictionary<string, PendingCommand> PendingCommands { get; } = new(StringComparer.Ordinal);
 
+        public void Dispose()
+        {
+            _pendingSlots.Dispose();
+        }
+
         public bool TryTrackCommand(string id, PendingCommand command)
         {
-            if (!_pendingSlots.Wait(0))
+            try
+            {
+                if (!_pendingSlots.Wait(0))
+                {
+                    return false;
+                }
+            }
+            catch (ObjectDisposedException)
             {
                 return false;
             }
@@ -84,7 +96,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                 return true;
             }
 
-            _pendingSlots.Release();
+            try { _pendingSlots.Release(); } catch (ObjectDisposedException) { }
             return false;
         }
 
@@ -95,27 +107,36 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                 return null;
             }
 
-            _pendingSlots.Release();
+            try { _pendingSlots.Release(); } catch (ObjectDisposedException) { }
             return command;
         }
     }
 
     private readonly object _lifecycleGate = new();
-    private readonly Func<double>? _clockSeconds;
+    private readonly Func<double> _clockSeconds;
 
     private CancellationTokenSource? _cts;
     private Task? _connectionTask;
     private volatile RelayConnection? _connection;
     private long _sessionId;
     private long _framesReceived;
-    private volatile bool _disposed;
+    private long _decodeErrors;
+    private long _lastDiagnosticAtMs;
+    private int _disposed;
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     private volatile string _customControlOwnerId = string.Empty;
+    private volatile bool _isRunning;
 
-    public bool IsRunning { get; private set; }
+    public bool IsRunning
+    {
+        get => _isRunning;
+        private set => _isRunning = value;
+    }
     public bool IsPaused { get; private set; }
     public bool IsLive => true;
     public bool IsConnected => _connection is not null;
     public long FramesReceived => Interlocked.Read(ref _framesReceived);
+    public long DecodeErrors => Interlocked.Read(ref _decodeErrors);
     public string CustomControlOwnerId => _customControlOwnerId;
     public bool IsLocalCustomControlOwner => string.Equals(_customControlOwnerId, _identity.InstanceId, StringComparison.Ordinal);
 
@@ -130,6 +151,10 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         Action<string, bool>? onLeaseChanged = null,
         Func<double>? clockSeconds = null)
     {
+        if (relayPort is <= 0 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(relayPort), relayPort, "Relay port must be between 1 and 65535.");
+        }
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _identity = identity ?? throw new ArgumentNullException(nameof(identity));
@@ -138,7 +163,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         _radarWireFormat = radarWireFormat;
         _commandTimeoutMs = Math.Max(100, commandTimeoutMs);
         _onLeaseChanged = onLeaseChanged;
-        _clockSeconds = clockSeconds;
+        _clockSeconds = clockSeconds ?? (() => Environment.TickCount64 / 1000.0);
     }
 
     public void Start()
@@ -146,7 +171,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         long sessionId;
         lock (_lifecycleGate)
         {
-            if (_disposed || IsRunning)
+            if (IsDisposed || IsRunning)
             {
                 return;
             }
@@ -163,22 +188,56 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 
     public void Stop()
     {
-        CancellationTokenSource? cts;
-        Task? connectionTask;
+        if (!BeginStopCore(out var cts, out var connectionTask, out var stopSessionId))
+        {
+            return;
+        }
+
+        var exitedInTime = false;
+        try
+        {
+            exitedInTime = connectionTask.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
+
+        if (exitedInTime)
+        {
+            cts?.Dispose();
+        }
+        else if (cts is not null)
+        {
+            _ = connectionTask.ContinueWith(
+                _ => cts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+        PostLinkStatus(stopSessionId, null, "代理 · 已断开", clearLease: true);
+    }
+
+    private bool BeginStopCore(
+        out CancellationTokenSource? cts,
+        out Task connectionTask,
+        out long stopSessionId)
+    {
         RelayConnection? connection;
-        long stopSessionId;
 
         lock (_lifecycleGate)
         {
             if (!IsRunning)
             {
-                return;
+                cts = null;
+                connectionTask = Task.CompletedTask;
+                stopSessionId = 0;
+                return false;
             }
 
             IsRunning = false;
             stopSessionId = Interlocked.Increment(ref _sessionId);
             cts = _cts;
-            connectionTask = _connectionTask;
+            connectionTask = _connectionTask ?? Task.CompletedTask;
             connection = _connection;
             _cts = null;
             _connectionTask = null;
@@ -199,17 +258,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             connection.Outbound.Complete();
             FailPendingCommands(connection, stopSessionId, "代理连接已关闭");
         }
-
-        try
-        {
-            (connectionTask ?? Task.CompletedTask).Wait(TimeSpan.FromSeconds(2));
-        }
-        catch
-        {
-        }
-
-        cts?.Dispose();
-        PostLinkStatus(stopSessionId, null, "代理 · 已断开");
+        return true;
     }
 
     public void SetPaused(bool paused)
@@ -220,7 +269,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
     public void Tick(double deltaSeconds)
     {
         var connection = _connection;
-        if (connection is null || IsPaused || deltaSeconds <= 0)
+        if (connection is null || IsPaused || !double.IsFinite(deltaSeconds) || deltaSeconds <= 0)
         {
             return;
         }
@@ -247,7 +296,11 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 
     public Task<bool> RequestCustomControlLeaseAsync(bool acquire, CancellationToken ct = default)
     {
-        if (!IsConnected || !IsRunning || _disposed)
+        if (ct.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(ct);
+        }
+        if (!IsConnected || !IsRunning || IsDisposed)
         {
             return Task.FromResult(false);
         }
@@ -348,10 +401,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         bool rightDown,
         uint keyboardValue,
         bool midDown) =>
-        SendStreamCommand(
-            RelayCommandKind.SendKeyboardMouse,
-            RelayProtocol.EncodeKeyboardMousePayload(mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown),
-            "已转发键鼠控制");
+        new(false, "副端不可发送键鼠控制流");
 
     public CommandDispatchResult SendCustomControl(byte[] data)
     {
@@ -359,12 +409,16 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         {
             return new CommandDispatchResult(false, "自定义控制数据不能为空");
         }
+        if (data.Length > Rm2027Validator.CustomControlMaxBytes)
+        {
+            return new CommandDispatchResult(false, $"自定义控制载荷超出 {Rm2027Validator.CustomControlMaxBytes} 字节上限");
+        }
         return SendStreamCommand(RelayCommandKind.SendCustomControl, data, $"已转发自定义控制 ({data.Length} B)");
     }
 
     private CommandDispatchResult SendStreamCommand(RelayCommandKind kind, byte[] payload, string acceptedMessage)
     {
-        if (!IsConnected || !IsRunning || _disposed)
+        if (!IsConnected || !IsRunning || IsDisposed)
         {
             return new CommandDispatchResult(false, "代理未连接主端");
         }
@@ -400,7 +454,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
     private CommandDispatchResult SendDiscreteCommand(
         RelayCommandKind kind, string idempotencyKey, byte[] payload, Action? onAccepted = null)
     {
-        if (!IsConnected || !IsRunning || _disposed)
+        if (!IsConnected || !IsRunning || IsDisposed)
         {
             return new CommandDispatchResult(false, "代理未连接主端，指令未发送");
         }
@@ -413,7 +467,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 
         var correlationId = Guid.NewGuid().ToString("N")[..12];
         var label = GetCommandLabel(kind);
-        var sessionId = Interlocked.Read(ref _sessionId);
+        var sessionId = connection.SessionId;
         var envelope = new CommandEnvelope(
             correlationId,
             idempotencyKey,
@@ -477,6 +531,9 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         catch (OperationCanceledException)
         {
         }
+        catch (Exception)
+        {
+        }
     }
 
     private static string GetCommandLabel(RelayCommandKind kind) => kind switch
@@ -484,6 +541,14 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         RelayCommandKind.PurchaseAmmo => "补弹",
         RelayCommandKind.RemoteExchange => "远程兑换",
         RelayCommandKind.SubmitMapMarker => "地图标点",
+        RelayCommandKind.TriggerRune => "能量机关",
+        RelayCommandKind.RequestRespawn => "复活",
+        RelayCommandKind.SendAssembly => "重装装配",
+        RelayCommandKind.SendPerformanceSelection => "性能体系",
+        RelayCommandKind.SendSentryControl => "哨兵控制",
+        RelayCommandKind.SendDartCommand => "飞镖指令",
+        RelayCommandKind.SendKeyboardMouse => "键鼠控制",
+        RelayCommandKind.SendCustomControl => "自定义控制",
         _ => kind.ToString(),
     };
 
@@ -495,6 +560,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             TcpClient? client = null;
             CancellationTokenSource? linkCts = null;
             RelayConnection? connection = null;
+            var clearLeaseOnDisconnect = false;
             try
             {
                 client = new TcpClient { NoDelay = true };
@@ -525,13 +591,17 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                     break;
                 }
 
-                backoffMs = InitialReconnectDelayMs;
                 PostLinkStatus(sessionId, connection, "代理 · 已连接主端");
 
-                var readTask = RunReadLoopAsync(connection, sessionId, stream, linkToken);
+                var receivedValidFrame = false;
+                var readTask = RunReadLoopAsync(connection, sessionId, stream, () => Volatile.Write(ref receivedValidFrame, true), linkToken);
                 var pingTask = RunPingLoopAsync(connection, linkToken);
 
                 await Task.WhenAny(readTask, writeTask, pingTask).ConfigureAwait(false);
+                if (Volatile.Read(ref receivedValidFrame))
+                {
+                    backoffMs = InitialReconnectDelayMs;
+                }
                 linkCts.Cancel();
                 await Task.WhenAll(IgnoreErrorsAsync(readTask), IgnoreErrorsAsync(writeTask), IgnoreErrorsAsync(pingTask)).ConfigureAwait(false);
             }
@@ -539,8 +609,9 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
+                ReportDiagnosticRateLimited(sessionId, connection, $"代理连接异常：{ex.Message}");
             }
             finally
             {
@@ -551,12 +622,14 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                         if (ReferenceEquals(_connection, connection))
                         {
                             _connection = null;
+                            clearLeaseOnDisconnect = !string.IsNullOrEmpty(_customControlOwnerId);
                             _customControlOwnerId = string.Empty;
                         }
                     }
 
                     connection.Outbound.Complete();
                     FailPendingCommands(connection, sessionId, "代理连接已断开");
+                    connection.Dispose();
                 }
                 linkCts?.Dispose();
                 client?.Dispose();
@@ -567,7 +640,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                 break;
             }
 
-            PostLinkStatus(sessionId, null, "代理 · 重连中");
+            PostLinkStatus(sessionId, null, "代理 · 重连中", clearLease: clearLeaseOnDisconnect);
 
             try
             {
@@ -582,7 +655,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
     }
 
     private async Task RunReadLoopAsync(
-        RelayConnection connection, long sessionId, NetworkStream stream, CancellationToken token)
+        RelayConnection connection, long sessionId, NetworkStream stream, Action onValidFrame, CancellationToken token)
     {
         (string Topic, int AgeMs)? pendingAge = null;
         while (!token.IsCancellationRequested && IsSessionActive(sessionId))
@@ -592,6 +665,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             {
                 break;
             }
+            onValidFrame();
 
             var previousAge = pendingAge;
             pendingAge = null;
@@ -606,21 +680,31 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                     break;
 
                 case RelayMessageType.DownlinkFrame:
-                    if (RelayProtocol.TryDecodeDownlinkFrame(frame.Value.Payload, out var topic, out var rawPayload, out var ageMs)
-                        && Rm2027Codec.TryDecodeDownlink(topic, rawPayload, _radarWireFormat, out var decoded, out _)
-                        && decoded is not null)
+                    if (RelayProtocol.TryDecodeDownlinkFrame(frame.Value.Payload, out var topic, out var rawPayload, out var ageMs))
                     {
-                        if (previousAge is { } snapshot && snapshot.Topic == topic)
+                        if (Rm2027Codec.TryDecodeDownlink(topic, rawPayload, _radarWireFormat, out var decoded, out var decodeError)
+                            && decoded is not null)
                         {
-                            ageMs = Math.Max(ageMs, snapshot.AgeMs);
+                            if (previousAge is { } snapshot && snapshot.Topic == topic)
+                            {
+                                ageMs = Math.Max(ageMs, snapshot.AgeMs);
+                            }
+                            var receivedAt = _clockSeconds();
+                            var initialAgeSeconds = Math.Max(0.0, ageMs / 1000.0);
+                            Interlocked.Increment(ref _framesReceived);
+                            PostIfLinkCurrent(sessionId, connection, () =>
+                            {
+                                var dispatchDelaySeconds = Math.Max(0.0, _clockSeconds() - receivedAt);
+                                var isStale = connection.Freshness.RecordReceived(topic, initialAgeSeconds + dispatchDelaySeconds);
+                                _store.SetTopicStaleness(topic, isStale);
+                                Rm2027DownlinkMapper.Apply(_store, decoded);
+                            });
                         }
-                        connection.Freshness.RecordReceived(topic, ageMs / 1000.0);
-                        Interlocked.Increment(ref _framesReceived);
-                        PostIfLinkCurrent(sessionId, connection, () =>
+                        else
                         {
-                            _store.SetTopicStaleness(topic, connection.Freshness.IsTopicStale(topic));
-                            Rm2027DownlinkMapper.Apply(_store, decoded);
-                        });
+                            Interlocked.Increment(ref _decodeErrors);
+                            ReportDiagnosticRateLimited(sessionId, connection, $"代理下行解码失败 ({topic})：{decodeError}");
+                        }
                     }
                     break;
 
@@ -655,7 +739,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
                     {
                         _customControlOwnerId = ownerInstanceId;
                         var isLocal = string.Equals(ownerInstanceId, _identity.InstanceId, StringComparison.Ordinal);
-                        PostIfSessionActive(sessionId, () => _onLeaseChanged?.Invoke(ownerInstanceId, isLocal));
+                        PostIfLinkCurrent(sessionId, connection, () => _onLeaseChanged?.Invoke(ownerInstanceId, isLocal));
                     }
                     break;
             }
@@ -719,9 +803,13 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         _store.Bus.Publish(new CommandFeedbackEvent(text, accepted));
     }
 
-    private void PostLinkStatus(long sessionId, RelayConnection? connection, string status) =>
+    private void PostLinkStatus(long sessionId, RelayConnection? connection, string status, bool clearLease = false) =>
         PostIfLinkCurrent(sessionId, connection, () =>
         {
+            if (clearLease)
+            {
+                _onLeaseChanged?.Invoke(string.Empty, false);
+            }
             // Reconcile what actually reached the HUD. A fresh frame or the previous link's
             // cleanup may still be in the dispatcher when Stop/Start or reconnect takes over.
             foreach (var (topic, stale) in _store.State.StaleTopics.ToArray())
@@ -745,17 +833,40 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         });
 
     private bool IsSessionActive(long sessionId) =>
-        !_disposed && IsRunning && Interlocked.Read(ref _sessionId) == sessionId;
+        !IsDisposed && IsRunning && Interlocked.Read(ref _sessionId) == sessionId;
 
     private void PostIfSessionActive(long sessionId, Action action)
     {
         _dispatcher.Post(() =>
         {
-            if (_disposed || Interlocked.Read(ref _sessionId) != sessionId)
+            if (IsDisposed || Interlocked.Read(ref _sessionId) != sessionId)
             {
                 return;
             }
             action();
+        });
+    }
+
+    private void ReportDiagnosticRateLimited(long sessionId, RelayConnection? connection, string message)
+    {
+        var nowMs = Environment.TickCount64;
+        var prevMs = Interlocked.Read(ref _lastDiagnosticAtMs);
+        if (nowMs - prevMs < 3000 || Interlocked.CompareExchange(ref _lastDiagnosticAtMs, nowMs, prevMs) != prevMs)
+        {
+            return;
+        }
+
+        _dispatcher.Post(() =>
+        {
+            if (IsDisposed || Interlocked.Read(ref _sessionId) != sessionId)
+            {
+                return;
+            }
+            if (connection is not null && !ReferenceEquals(_connection, connection))
+            {
+                return;
+            }
+            _store.AppendSystemEvent(message);
         });
     }
 
@@ -772,11 +883,36 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-        _disposed = true;
         Stop();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+        if (!BeginStopCore(out var cts, out var connectionTask, out _))
+        {
+            return;
+        }
+
+        var completed = await Task.WhenAny(connectionTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        if (ReferenceEquals(completed, connectionTask))
+        {
+            cts?.Dispose();
+        }
+        else if (cts is not null)
+        {
+            _ = connectionTask.ContinueWith(
+                _ => cts.Dispose(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 }

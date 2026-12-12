@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Tactical;
 using RmClient.Core.State;
@@ -13,7 +14,10 @@ namespace RmClient.Transport.Demo;
 /// </summary>
 public sealed class DemoTelemetrySource : ITelemetrySource
 {
+    private const int DemoRespawnInvincibleSeconds = 10;
+
     private readonly TerminalStore _store;
+    private readonly Dictionary<(TeamSide Side, int RobotId), int> _invincibleRemainingSeconds = new();
     private double _accumulatedSeconds;
     private byte _demoCustomSeq;
 
@@ -43,6 +47,7 @@ public sealed class DemoTelemetrySource : ITelemetrySource
     {
         IsRunning = false;
         _accumulatedSeconds = 0.0;
+        _invincibleRemainingSeconds.Clear();
     }
 
     public void SetPaused(bool paused)
@@ -78,16 +83,47 @@ public sealed class DemoTelemetrySource : ITelemetrySource
         var nextSeconds = state.RemainingSeconds - 1;
         _store.UpdateClock(nextSeconds);
 
-        var elapsed = DemoScenario.DurationSeconds - nextSeconds;
+        var elapsed = Math.Max(0, DemoScenario.DurationSeconds - nextSeconds);
         UpdateTeamTelemetry(state.Red, elapsed);
         UpdateTeamTelemetry(state.Blue, elapsed);
+        UpdateDemoInvincibility(state.Red);
+        UpdateDemoInvincibility(state.Blue);
         PublishDemoCustomBlock(state.ActiveRobotId, elapsed);
 
         // Never move map markers, spend credits, consume purchased ammo, or fake video.
         if (nextSeconds == 0)
         {
-            _store.AppendSystemEvent("演示：本地比赛倒计时结束，仍未连接通信后端。");
+            _store.AppendSystemEvent("比赛倒计时结束。");
             Stop();
+        }
+    }
+
+    private void UpdateDemoInvincibility(TeamState team)
+    {
+        foreach (var robot in team.Robots)
+        {
+            var key = (team.Side, robot.Id);
+            if (!robot.IsInvincible)
+            {
+                _invincibleRemainingSeconds.Remove(key);
+                continue;
+            }
+
+            if (!_invincibleRemainingSeconds.TryGetValue(key, out var remaining))
+            {
+                remaining = DemoRespawnInvincibleSeconds;
+            }
+
+            remaining--;
+            if (remaining <= 0)
+            {
+                _invincibleRemainingSeconds.Remove(key);
+                _store.UpdateRobotInvincibility(team.Side, robot.Id, isInvincible: false, aliveState: robot.AliveState);
+            }
+            else
+            {
+                _invincibleRemainingSeconds[key] = remaining;
+            }
         }
     }
 
@@ -147,17 +183,16 @@ public sealed class DemoTelemetrySource : ITelemetrySource
             Mpc: mpc);
 
         byte schemaId;
-        HeroCustomTelemetry? hero = null;
+        HeavyCustomTelemetry? heavy = null;
         InfantryCustomTelemetry? infantry = null;
         SentryCustomTelemetry? sentry = null;
-        EngineerCustomTelemetry? engineer = null;
         DartCustomTelemetry? dart = null;
 
         switch (activeRobotId)
         {
             case 1:
-                schemaId = PnxBinCodec.SchemaHero;
-                hero = new HeroCustomTelemetry(
+                schemaId = PnxBinCodec.SchemaHeavy;
+                heavy = new HeavyCustomTelemetry(
                     LobPitchCdeg: (short)(2450 + (elapsed % 8) * 120),
                     FricLeftRpm: (ushort)(4850 + (elapsed % 5) * 40),
                     FricRightRpm: (ushort)(4860 + (elapsed % 5) * 40),
@@ -165,20 +200,6 @@ public sealed class DemoTelemetrySource : ITelemetrySource
                     ZoomLevel: (byte)((elapsed % 3) + 1),
                     BallisticOffsetX: (short)((elapsed % 5) - 2),
                     BallisticOffsetY: (short)((elapsed % 7) - 3));
-                break;
-            case 2:
-                schemaId = PnxBinCodec.SchemaEngineer;
-                engineer = new EngineerCustomTelemetry(
-                    Joint1Cdeg: (short)((elapsed % 12) * 150 - 900),
-                    Joint2Cdeg: (short)(1200 + (elapsed % 5) * 80),
-                    Joint3Cdeg: (short)(-800 + (elapsed % 4) * 60),
-                    Joint4Cdeg: (short)(450 + (elapsed % 6) * 50),
-                    Joint5Cdeg: (short)(-300 + (elapsed % 3) * 40),
-                    Joint6Cdeg: (short)((elapsed % 10) * 120),
-                    LimitAlarmBits: (byte)(elapsed % 10 == 9 ? 0x02 : 0x00),
-                    PumpVacuumKpa: (byte)(78 + (elapsed % 15)),
-                    OreSlotBits: (byte)((elapsed % 3) + 1),
-                    ExchangeFsmStage: (byte)(elapsed % 4));
                 break;
             case 3 or 4 or 5:
                 schemaId = PnxBinCodec.SchemaInfantry;
@@ -215,10 +236,9 @@ public sealed class DemoTelemetrySource : ITelemetrySource
                 _demoCustomSeq,
                 common,
                 aim,
-                hero,
+                heavy,
                 infantry,
                 sentry,
-                engineer,
                 dart,
                 out var demoFrame,
                 out _))

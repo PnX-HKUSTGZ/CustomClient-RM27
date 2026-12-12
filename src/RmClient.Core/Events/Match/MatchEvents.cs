@@ -14,6 +14,12 @@ public sealed record BaseHealthUpdatedEvent(
 
 public sealed record CreditsUpdatedEvent(int Credits) : IDomainEvent;
 
+public sealed record EnemyCreditsUpdatedEvent(int? EnemyCredits, string Source = "") : IDomainEvent;
+
+/// <summary>
+/// Published whenever TerminalStore replaces its full MatchState snapshot
+/// (both demo resets and live/replica session switches).
+/// </summary>
 public sealed record DemoStateResetEvent() : IDomainEvent;
 
 public sealed record MatchStageUpdatedEvent(

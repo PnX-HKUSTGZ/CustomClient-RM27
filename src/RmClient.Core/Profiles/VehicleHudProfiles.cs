@@ -51,15 +51,19 @@ public static class VehicleProfileRegistry
         [VehicleKind.Unknown] = new(VehicleKind.Unknown, WidgetChassisTelemetry, null, EmptyOverlays),
     };
 
-    public static VehicleKind ResolveVehicleKind(int robotId) => robotId switch
+    public static VehicleKind ResolveVehicleKind(int robotId)
     {
-        1 => VehicleKind.Heavy,
-        3 or 4 or 5 => VehicleKind.Infantry,
-        6 => VehicleKind.Aerial,
-        7 => VehicleKind.Sentry,
-        8 => VehicleKind.Dart,
-        _ => VehicleKind.Unknown,
-    };
+        var localId = robotId >= 100 ? robotId - 100 : robotId;
+        return localId switch
+        {
+            1 => VehicleKind.Heavy,
+            3 or 4 or 5 => VehicleKind.Infantry,
+            6 => VehicleKind.Aerial,
+            7 => VehicleKind.Sentry,
+            8 => VehicleKind.Dart,
+            _ => VehicleKind.Unknown,
+        };
+    }
 
     public static VehicleHudProfile GetDefaultProfile(int robotId)
     {
@@ -75,15 +79,20 @@ public static class VehicleProfileRegistry
             return baseProfile;
         }
 
+        var localId = robotId >= 100 ? robotId - 100 : robotId;
         var left = baseProfile.UpperLeftWidgetId;
         var right = baseProfile.UpperRightWidgetId;
 
-        if (slotOverrides.TryGetValue($"{robotId}.upper_left", out var leftOverride) && !string.IsNullOrWhiteSpace(leftOverride))
+        if ((slotOverrides.TryGetValue($"{robotId}.upper_left", out var leftOverride)
+                || (localId != robotId && slotOverrides.TryGetValue($"{localId}.upper_left", out leftOverride)))
+            && !string.IsNullOrWhiteSpace(leftOverride))
         {
             var trimmed = leftOverride.Trim();
             left = string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
         }
-        if (slotOverrides.TryGetValue($"{robotId}.upper_right", out var rightOverride) && !string.IsNullOrWhiteSpace(rightOverride))
+        if ((slotOverrides.TryGetValue($"{robotId}.upper_right", out var rightOverride)
+                || (localId != robotId && slotOverrides.TryGetValue($"{localId}.upper_right", out rightOverride)))
+            && !string.IsNullOrWhiteSpace(rightOverride))
         {
             var trimmed = rightOverride.Trim();
             right = string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase) ? null : trimmed;

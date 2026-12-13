@@ -255,7 +255,8 @@ public sealed class TerminalCommandsTests
         Assert.Equal(225, store.State.GetActiveRobot()!.Health);
         Assert.True(commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, new NormalizedPoint(0.5f, 0.5f), enemyId: 4));
         Assert.NotNull(tactical);
-        Assert.Equal(TacticalMacroKind.FocusTarget, tactical!.Signal.Kind);
+        Assert.True(tactical!.IsLocalOrigin);
+        Assert.Equal(TacticalMacroKind.FocusTarget, tactical.Signal.Kind);
         Assert.Equal(4, tactical.Signal.EnemyId);
         Assert.True(feedbacks.Count >= 3);
 

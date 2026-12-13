@@ -50,13 +50,13 @@ public static class HudElementIds
 
     public static readonly (string LayoutId, string PanelId, string Hotkey, string ShortLabel, string Label)[] PanelZones =
     {
-        (PanelScoreboard, "scoreboard", "Tab", "总览", "面板 · 状态总览 (Tab)"),
-        (PanelModules, "modules", "Quoteleft", "模块", "面板 · 模块伤害 (~)"),
+        (PanelScoreboard, "scoreboard", "Tab", "总览", "面板 · 战况总览 (Tab)"),
+        (PanelModules, "modules", "Quoteleft", "模块", "面板 · 模块状态 (~)"),
         (PanelSettings, "settings", "P", "设置", "面板 · 系统设置 (P)"),
         (PanelSupply17, "supply17", "O", "17mm", "面板 · 17mm 补给 (O)"),
         (PanelSupply42, "supply42", "I", "42mm", "面板 · 42mm 补给 (I)"),
         (PanelMap, "map", "M", "地图", "面板 · 战术地图 (M)"),
-        (PanelHelp, "help", "F12", "帮助", "面板 · 快捷键帮助 (F12)"),
+        (PanelHelp, "help", "F12", "帮助", "面板 · 按键帮助 (F12)"),
         (PanelExchange, "exchange", "H", "兑换", "面板 · 远程兑换 (H)"),
         (PanelRune, "rune", "U", "机关", "面板 · 能量机关 (U)"),
         (PanelSettlement, "settlement", "F8", "结算", "面板 · 比赛结算 (F8)"),

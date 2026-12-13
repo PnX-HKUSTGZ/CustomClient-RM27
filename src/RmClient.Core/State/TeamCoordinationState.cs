@@ -177,7 +177,7 @@ public sealed record TeamCoordinationState(
             foreach (var pair in PeerAims)
             {
                 var updated = pair.Value.UpdatedUnixSeconds;
-                if (!double.IsFinite(updated) || updated <= 0.0 || (nowUnixSeconds - updated) > PeerAimTtlSeconds)
+                if (!double.IsFinite(updated) || updated <= 0.0 || updated > nowUnixSeconds + PeerAimTtlSeconds || (nowUnixSeconds - updated) > PeerAimTtlSeconds)
                 {
                     peerExpired = true;
                     break;
@@ -189,7 +189,7 @@ public sealed record TeamCoordinationState(
                 foreach (var pair in PeerAims)
                 {
                     var updated = pair.Value.UpdatedUnixSeconds;
-                    if (double.IsFinite(updated) && updated > 0.0 && (nowUnixSeconds - updated) <= PeerAimTtlSeconds)
+                    if (double.IsFinite(updated) && updated > 0.0 && updated <= nowUnixSeconds + PeerAimTtlSeconds && (nowUnixSeconds - updated) <= PeerAimTtlSeconds)
                     {
                         filteredPeers[pair.Key] = pair.Value;
                     }

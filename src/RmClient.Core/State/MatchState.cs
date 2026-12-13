@@ -9,7 +9,7 @@ namespace RmClient.Core.State;
 public sealed class RobotState
 {
     public int Id { get; set; }
-    public bool HasExperience => Id != 1;
+    public bool HasExperience => Id is 3 or 4 or 5;
     public string Title { get; set; } = string.Empty;
     public int Health { get; set; } = 225;
     public bool HasHealthSample { get; set; } = true;

@@ -166,9 +166,10 @@ public sealed class GraphicCommandReaderTests
         Assert.True(store.GetLayer(2).ContainsKey(0x1001u));
         Assert.False(store.GetLayer(3).ContainsKey(0x1001u));
 
-        // Existing key update in full layer succeeds; delete and clear work as expected.
+        // Existing key update in full layer succeeds; cross-layer delete removes moved name regardless of layer param.
         Assert.True(store.TrySet(3, 0x2001u, "updated"));
-        Assert.True(store.Delete(2, 0x1001u));
+        Assert.True(store.Delete(0, 0x1001u));
+        Assert.Empty(store.GetLayer(2));
         Assert.True(store.ClearLayer(3));
         Assert.Equal(0, store.TotalCount);
 

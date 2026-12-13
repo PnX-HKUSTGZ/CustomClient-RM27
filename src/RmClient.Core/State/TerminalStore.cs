@@ -22,6 +22,8 @@ public sealed partial class TerminalStore
     private readonly Func<double> _clockSeconds;
     private readonly RespawnInvincibilityTracker _invincibilityTracker = new();
     private string _lastVideoError = string.Empty;
+    private bool _smallShooterFault;
+    private bool _bigShooterFault;
 
     public IEventBus Bus { get; }
     public MatchState State { get; private set; }
@@ -77,12 +79,15 @@ public sealed partial class TerminalStore
 
         if (teamChanged)
         {
-            foreach (var r in State.GetTeam(side).Robots)
+            foreach (var teamState in new[] { State.Red, State.Blue })
             {
-                if (r.IsInvincible)
+                foreach (var r in teamState.Robots)
                 {
-                    r.IsInvincible = false;
-                    Bus.Publish(new RobotInvincibilityUpdatedEvent(side, r.Id, false, r.AliveState));
+                    if (r.IsInvincible)
+                    {
+                        r.IsInvincible = false;
+                        Bus.Publish(new RobotInvincibilityUpdatedEvent(teamState.Side, r.Id, false, r.AliveState));
+                    }
                 }
             }
             _invincibilityTracker.Clear();
@@ -97,6 +102,11 @@ public sealed partial class TerminalStore
         State.ActiveTeam = side;
 
         var wasPendingRespawn = State.IsPendingRespawn;
+        var hadInjuryStat = State.HasInjuryStat;
+        var combatChanged = State.IsOutOfCombat != !State.IsLiveMode
+            || State.OutOfCombatCountdown != 0
+            || State.CanRemoteHeal
+            || State.CanRemoteAmmo;
         State.IsPendingRespawn = false;
         State.RespawnProgress = 0;
         State.RespawnTotal = 0;
@@ -111,10 +121,21 @@ public sealed partial class TerminalStore
         State.OutOfCombatCountdown = 0;
         State.CanRemoteHeal = false;
         State.CanRemoteAmmo = false;
+        _smallShooterFault = false;
+        _bigShooterFault = false;
+        UpdateVehicleCustomState(VehicleCustomState.Empty);
 
         if (wasPendingRespawn)
         {
             Bus.Publish(new RobotRespawnStatusUpdatedEvent(false, 0, 0, false, 0, false));
+        }
+        if (combatChanged)
+        {
+            Bus.Publish(new RobotCombatStateUpdatedEvent(State.IsOutOfCombat, 0, false, false));
+        }
+        if (hadInjuryStat)
+        {
+            Bus.Publish(new RobotInjuryStatUpdatedEvent(RobotInjurySummary.Empty));
         }
 
         Bus.Publish(new ActiveRobotChangedEvent(side, robotId));
@@ -202,6 +223,26 @@ public sealed partial class TerminalStore
         Bus.Publish(new ModuleStatusUpdatedEvent(moduleKey, online));
     }
 
+    public void UpdateShooterModules(int? smallShooterState, int? bigShooterState)
+    {
+        if (smallShooterState.HasValue)
+        {
+            SetModuleStatus("small_shooter", smallShooterState.Value == 1);
+            _smallShooterFault = smallShooterState.Value == 2;
+        }
+        if (bigShooterState.HasValue)
+        {
+            SetModuleStatus("big_shooter", bigShooterState.Value == 1);
+            _bigShooterFault = bigShooterState.Value == 2;
+        }
+        if (smallShooterState.HasValue || bigShooterState.HasValue)
+        {
+            var smallOnline = State.Modules.TryGetValue("small_shooter", out var s) && s;
+            var bigOnline = State.Modules.TryGetValue("big_shooter", out var b) && b;
+            SetModuleStatus("shooter", (smallOnline || bigOnline) && !_smallShooterFault && !_bigShooterFault);
+        }
+    }
+
     public void SetVideoStatus(string label, bool live, string error = "")
     {
         var normalizedLabel = label ?? string.Empty;
@@ -276,6 +317,8 @@ public sealed partial class TerminalStore
         var previousCoordination = State.TeamCoordination;
         _invincibilityTracker.Clear();
         _lastVideoError = string.Empty;
+        _smallShooterFault = false;
+        _bigShooterFault = false;
         snapshot.TeamCoordination = TeamCoordinationState.Empty;
         State = snapshot;
         Bus.Publish(new DemoStateResetEvent());

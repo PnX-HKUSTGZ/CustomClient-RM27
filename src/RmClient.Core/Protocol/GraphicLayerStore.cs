@@ -58,9 +58,22 @@ public sealed class GraphicLayerStore<T>
         return true;
     }
 
-    public bool Delete(int layer, uint nameKey) =>
-        layer is >= 0 and <= GraphicCommandReader.MaxLayer
-        && _layers[layer].Remove(nameKey);
+    public bool Delete(int layer, uint nameKey)
+    {
+        if (layer is < 0 or > GraphicCommandReader.MaxLayer)
+        {
+            return false;
+        }
+        var removed = false;
+        for (var i = 0; i < _layers.Length; i++)
+        {
+            if (_layers[i].Remove(nameKey))
+            {
+                removed = true;
+            }
+        }
+        return removed;
+    }
 
     public bool ClearLayer(int layer)
     {

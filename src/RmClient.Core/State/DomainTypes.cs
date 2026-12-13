@@ -189,6 +189,9 @@ public static class DomainLabels
         _ => "状态未知",
     };
 
+    public static bool IsAllowedMapClickAscii(int ascii) =>
+        ascii is (>= 'C' and <= 'L') or 'N' or 'O' or (>= 'Q' and <= 'Z');
+
     public static bool TryParseTeamSide(string? value, out TeamSide side)
     {
         var trimmed = value?.Trim();

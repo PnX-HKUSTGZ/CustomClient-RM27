@@ -8,6 +8,22 @@
 [ext_resource type="Script" path="res://scripts/Ui/Hud/CustomUiLayer.cs" id="6"]
 [ext_resource type="Script" path="res://scripts/Ui/Components/VideoViewportFrame.cs" id="7"]
 
+[sub_resource type="StyleBoxFlat" id="ToastBg"]
+bg_color = Color(0.031, 0.047, 0.071, 0.88)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.7686, 0.5412, 0.3216, 0.7)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+content_margin_left = 16.0
+content_margin_top = 6.0
+content_margin_right = 16.0
+content_margin_bottom = 6.0
+
 [node name="OperatorTerminal" type="Control" unique_id=1006815744]
 layout_mode = 3
 anchors_preset = 15
@@ -72,17 +88,23 @@ layout_mode = 1
 
 [node name="Toast" type="Label" parent="VideoViewportFrame" unique_id=1340571454]
 unique_name_in_owner = true
+visible = false
 layout_mode = 1
-anchors_preset = 5
+anchors_preset = 7
 anchor_left = 0.5
+anchor_top = 1.0
 anchor_right = 0.5
-offset_left = -400.0
-offset_top = 318.0
-offset_right = 400.0
-offset_bottom = 366.0
+anchor_bottom = 1.0
+offset_left = -360.0
+offset_top = -274.0
+offset_right = 360.0
+offset_bottom = -232.0
 grow_horizontal = 2
-theme_override_colors/font_color = Color(0.9, 0.8, 0.67, 1)
-theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.8)
-theme_override_constants/shadow_outline_size = 6
-theme_override_font_sizes/font_size = 20
+grow_vertical = 0
+theme_override_colors/font_color = Color(0.95, 0.88, 0.72, 1)
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.9)
+theme_override_constants/shadow_outline_size = 4
+theme_override_font_sizes/font_size = 19
+theme_override_styles/normal = SubResource("ToastBg")
 horizontal_alignment = 1
+vertical_alignment = 1

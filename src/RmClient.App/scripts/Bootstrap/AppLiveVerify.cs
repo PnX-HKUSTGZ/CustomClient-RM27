@@ -79,7 +79,10 @@ public partial class AppLiveVerify : Node
         var staleCount = _root.Store.State.CountStaleTopics();
         var state = _root.Store.State;
         var videoStatus = _root.VideoStream.CurrentStatus;
-        var videoOk = !_expectVideo || (videoStatus.Live && videoStatus.Width > 0 && videoStatus.Height > 0);
+        var videoPresented = videoStatus.SubmittedFrames > 0
+                             && !string.IsNullOrEmpty(videoStatus.Mode)
+                             && !videoStatus.Mode.EndsWith("_pending", StringComparison.Ordinal);
+        var videoOk = !_expectVideo || (videoStatus.Live && videoStatus.Width > 0 && videoStatus.Height > 0 && videoPresented);
         var mqttOk = mqttConnected
                      && mqttRx >= MinMqttMessages
                      && mqttDecodeErrors == 0
@@ -111,7 +114,7 @@ public partial class AppLiveVerify : Node
         var state = _root.Store.State;
         GD.Print(string.Format(
             CultureInfo.InvariantCulture,
-            "[LiveVerify] {0} elapsed={1:F2}s mqtt_connected={2} mqtt_rx={3} mqtt_tx={4} mqtt_decode_err={5} mqtt_pub_err={6} stale={7} stage={8} clock={9} credits={10} expect_video={11} video_live={12} video_res={13}x{14} video_decoder={15} video_mode={16} video_packets={17} video_err={18}",
+            "[LiveVerify] {0} elapsed={1:F2}s mqtt_connected={2} mqtt_rx={3} mqtt_tx={4} mqtt_decode_err={5} mqtt_pub_err={6} stale={7} stage={8} clock={9} credits={10} expect_video={11} video_live={12} video_res={13}x{14} video_decoder={15} video_mode={16} video_packets={17} video_submitted={18} video_err={19}",
             tag,
             _elapsed,
             mqtt?.IsConnected ?? false,
@@ -130,6 +133,7 @@ public partial class AppLiveVerify : Node
             video.Decoder,
             video.Mode,
             video.Packets,
+            video.SubmittedFrames,
             video.Error));
     }
 

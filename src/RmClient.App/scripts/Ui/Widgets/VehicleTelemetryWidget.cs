@@ -156,10 +156,17 @@ public partial class VehicleTelemetryWidget : Control, IHudWidget
             return;
         }
 
-        var heatLimit = Math.Max(1f, robot.HeatLimit);
         _titleLabel.Text = $"{kindLabel} #{robot.Id} · 火力与热量";
         _primaryValue.Text = $"余弹 {robot.Ammo} · {robot.MuzzleSpeed:0.0} m/s";
-        _primaryBar.Ratio = Mathf.Clamp(robot.Heat / heatLimit, 0f, 1f);
-        _secondaryLabel.Text = $"枪口热量 {robot.Heat:0} / {heatLimit:0}";
+        if (robot.HeatLimit <= 0f)
+        {
+            _primaryBar.Ratio = 0f;
+            _secondaryLabel.Text = "枪口热量 —";
+        }
+        else
+        {
+            _primaryBar.Ratio = Mathf.Clamp(robot.Heat / robot.HeatLimit, 0f, 1f);
+            _secondaryLabel.Text = $"枪口热量 {robot.Heat:0} / {robot.HeatLimit:0}";
+        }
     }
 }

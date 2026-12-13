@@ -63,13 +63,16 @@ public partial class ExchangePanel : TerminalPanel
             _buttons.Add(ButtonAt(_remoteContainer, title, new Rect2(20f + i * 428f, 76f, 404f, 110f), () => RequestExchange(kind, title)));
         }
 
-        _note = TextAt(_remoteContainer, "远程兑换需二次确认（快捷键 Ctrl+1/2/3）；最终结果以反馈或裁判系统下行遥测为准。", new Rect2(20f, 224f, 832f, 52f), 17, UiKit.Muted);
+        _note = TextAt(_remoteContainer, "远程兑换需二次确认（快捷键 Ctrl+1/2/3）；最终结果以反馈或裁判系统下行遥测为准。", new Rect2(20f, 218f, 832f, 56f), 16, UiKit.Muted);
+        _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _note.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+        _note.VerticalAlignment = VerticalAlignment.Top;
 
         _assemblyContainer = new Control { Name = "AssemblyContainer", Visible = false };
         section.AddChild(_assemblyContainer);
         _assemblyContainer.SetAnchorsPreset(LayoutPreset.FullRect);
 
-        TextAt(_assemblyContainer, "重装机器人 · 科技核心装配能量单元 (1-4 难度 / Enter 确认 / L 退出)", new Rect2(20f, 8f, 832f, 32f), 20, UiKit.Cyan);
+        TextAt(_assemblyContainer, "重装机器人 · 科技核心装配能量单元 (1-4 难度 / K 开始 / Enter 确认 / L 退出)", new Rect2(20f, 8f, 832f, 32f), 20, UiKit.Cyan);
         for (var i = 0; i < 4; i++)
         {
             var diff = i + 1;
@@ -78,8 +81,10 @@ public partial class ExchangePanel : TerminalPanel
         _assemblyStateLabel = TextAt(_assemblyContainer, "等待科技核心状态同步...", new Rect2(20f, 124f, 832f, 118f), 17, UiKit.Text);
         _assemblyStateLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _assemblyStateLabel.VerticalAlignment = VerticalAlignment.Top;
-        ButtonAt(_assemblyContainer, "确认装配 [Enter]", new Rect2(20f, 256f, 400f, 48f), ConfirmAssembly);
-        ButtonAt(_assemblyContainer, "退出装配 [L]", new Rect2(440f, 256f, 400f, 48f), CancelAssembly);
+        ButtonAt(_assemblyContainer, "开始装配 [K]", new Rect2(20f, 256f, 264f, 48f), StartAssembly);
+        ButtonAt(_assemblyContainer, "确认装配 [Enter]", new Rect2(304f, 256f, 264f, 48f), ConfirmAssembly);
+        ButtonAt(_assemblyContainer, "退出装配 [L]", new Rect2(588f, 256f, 264f, 48f), CancelAssembly);
+        SetProcessInput(false);
         SetProcessUnhandledKeyInput(false);
     }
 
@@ -89,8 +94,31 @@ public partial class ExchangePanel : TerminalPanel
         {
             _assemblyMode = Store.State.ActiveRobotId == 1;
         }
+        SetProcessInput(active);
         SetProcessUnhandledKeyInput(active);
         base.SetActive(active);
+    }
+
+    public override void _Input(InputEvent @event)
+    {
+        if (!_assemblyMode
+            || !IsVisibleInTree()
+            || IsConfirmationOpen
+            || @event is not InputEventKey key
+            || !key.Pressed
+            || key.Echo
+            || key.CtrlPressed
+            || key.AltPressed
+            || key.MetaPressed)
+        {
+            return;
+        }
+        var code = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
+        if (code is Key.Enter or Key.KpEnter)
+        {
+            ConfirmAssembly();
+            GetViewport().SetInputAsHandled();
+        }
     }
 
     public void SetAssemblyMode(bool assembly)
@@ -103,6 +131,11 @@ public partial class ExchangePanel : TerminalPanel
     {
         _selectedDifficulty = Math.Clamp(difficulty, 1, 4);
         RefreshIfReady();
+    }
+
+    private void StartAssembly()
+    {
+        RunCommand(c => c.SendAssembly(0, _selectedDifficulty));
     }
 
     private void ConfirmAssembly()
@@ -159,6 +192,11 @@ public partial class ExchangePanel : TerminalPanel
                 {
                     SelectDifficulty(diff);
                 }
+                GetViewport().SetInputAsHandled();
+            }
+            else if (code == Key.K)
+            {
+                StartAssembly();
                 GetViewport().SetInputAsHandled();
             }
             else if (code == Key.Enter || code == Key.KpEnter)

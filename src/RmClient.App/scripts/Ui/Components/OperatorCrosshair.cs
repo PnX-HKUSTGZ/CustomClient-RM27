@@ -10,6 +10,8 @@ namespace RmClient.App.Ui.Components;
 [Tool]
 public partial class OperatorCrosshair : Control
 {
+    private static readonly Vector2[] CardinalDirections = { Vector2.Left, Vector2.Right, Vector2.Up, Vector2.Down };
+
     private bool _hasValue;
     private float _displayHeat;
     private float _heatRatio;
@@ -122,7 +124,7 @@ public partial class OperatorCrosshair : Control
         DrawArc(center, 20f, 0f, Mathf.Tau, 64, shade, 5f, true);
         DrawArc(center, 20f, 0f, Mathf.Tau, 64, ink, 1.8f, true);
 
-        foreach (var direction in new[] { Vector2.Left, Vector2.Right, Vector2.Up, Vector2.Down })
+        foreach (var direction in CardinalDirections)
         {
             DrawLine(center + direction * 36f, center + direction * 51f, shade, 5f);
             DrawLine(center + direction * 36f, center + direction * 51f, ink, 2.2f);

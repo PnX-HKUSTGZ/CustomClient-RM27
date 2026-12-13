@@ -20,12 +20,12 @@ public partial class HelpPanel : TerminalPanel
         string[] descriptions =
         {
             "设置面板：比赛绑定、操控界面、图传、网络多端、布局、热键",
-            "双方五机器人状态与总览",
+            "双方机器人状态与总览",
             "模块状态与伤害统计",
             "17 mm / 42 mm 补弹，二次确认",
             "战术地图与哨兵战术支援",
             "地图激活时：进攻 / 防守 / 警戒（其他字母自定义）",
-            "远程兑换 / 重装装配（1-4 难度 / Enter / L）",
+            "远程兑换 / 重装装配（1-4 难度 / K / Enter / L）",
             "能量机关 / 指挥手飞镖操控（J 切换目标）",
             "待复活时：免费复活 (Y) / 金币立即复活 (F1)",
             "显示帮助，松开后关闭",
@@ -38,10 +38,12 @@ public partial class HelpPanel : TerminalPanel
             var col = i < 6 ? 0 : 1;
             var row = i < 6 ? i : i - 6;
             var x = 16f + col * 505f;
-            var y = 8f + row * 54f;
-            _keyLabels[i] = TextAt(section, keys[i], new Rect2(x, y, 164f, 38f), 17, UiKit.Cyan);
-            var desc = TextAt(section, descriptions[i], new Rect2(x + 166f, y, 316f, 42f), 15);
+            var y = 6f + row * 56f;
+            _keyLabels[i] = TextAt(section, keys[i], new Rect2(x, y, 152f, 48f), 16, UiKit.Cyan);
+            var desc = TextAt(section, descriptions[i], new Rect2(x + 156f, y, 336f, 48f), 14);
             desc.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            desc.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+            desc.ClipText = false;
         }
 
         _footerLabel = TextAt(Body, "扩展快捷键：F7 战术集火   /   F8 比赛结算   /   F11 全屏   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 438f, 1012f, 24f), 16, UiKit.Muted);

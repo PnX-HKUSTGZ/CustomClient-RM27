@@ -1,21 +1,34 @@
 using System;
+using System.Collections.Concurrent;
+using System.Threading;
 using Godot;
 using RmClient.Transport.Abstractions;
 
 namespace RmClient.App.Bootstrap;
 
 /// <summary>
-/// Marshals callbacks onto Godot's main scene-tree thread via CallDeferred.
+/// Marshals callbacks onto Godot's main scene-tree thread via a single coalesced CallDeferred drain.
 /// </summary>
 public sealed class GodotMainThreadDispatcher : IMainThreadDispatcher
 {
+    private readonly ConcurrentQueue<Action> _pending = new();
+    private readonly Callable _drainCallable;
+    private int _drainScheduled;
     private volatile bool _shuttingDown;
+
+    public GodotMainThreadDispatcher()
+    {
+        _drainCallable = Callable.From(Drain);
+    }
 
     public bool IsShuttingDown => _shuttingDown;
 
     public void BeginShutdown()
     {
         _shuttingDown = true;
+        while (_pending.TryDequeue(out _))
+        {
+        }
     }
 
     public void Post(Action action)
@@ -25,13 +38,29 @@ public sealed class GodotMainThreadDispatcher : IMainThreadDispatcher
         {
             return;
         }
-        Callable.From(() =>
+        _pending.Enqueue(action);
+        if (Interlocked.Exchange(ref _drainScheduled, 1) == 0)
         {
-            if (_shuttingDown)
+            _drainCallable.CallDeferred();
+        }
+    }
+
+    private void Drain()
+    {
+        Interlocked.Exchange(ref _drainScheduled, 0);
+        try
+        {
+            while (!_shuttingDown && _pending.TryDequeue(out var action))
             {
-                return;
+                action();
             }
-            action();
-        }).CallDeferred();
+        }
+        finally
+        {
+            if (!_shuttingDown && !_pending.IsEmpty && Interlocked.Exchange(ref _drainScheduled, 1) == 0)
+            {
+                _drainCallable.CallDeferred();
+            }
+        }
     }
 }

@@ -88,6 +88,9 @@ public partial class BattleHud : Control
     private Label _heatText = null!;
     private Label _combatState = null!;
     private Label _fortress = null!;
+    private Label _fortressSecondary = null!;
+    private Label _redZoneControl = null!;
+    private Label _blueZoneControl = null!;
     private Label _localLevelLabel = null!;
     private BeveledBar _expBar = null!;
     private Label _expLabel = null!;
@@ -334,9 +337,9 @@ public partial class BattleHud : Control
             AnchorTop = 0f,
             AnchorBottom = 0f,
             OffsetLeft = -280f,
-            OffsetTop = 186f,
+            OffsetTop = 214f,
             OffsetRight = 280f,
-            OffsetBottom = 296f,
+            OffsetBottom = 324f,
             GrowHorizontal = GrowDirection.Both,
         };
         AddChild(FloatingEvents);
@@ -402,6 +405,38 @@ public partial class BattleHud : Control
         _buffStrip.OffsetTop = -232f;
         _buffStrip.OffsetRight = 60f;
         _buffStrip.OffsetBottom = -208f;
+
+        _redZoneControl = CreateTopZoneControlLabel("RedZoneControl", -440f, -176f, HorizontalAlignment.Right);
+        _blueZoneControl = CreateTopZoneControlLabel("BlueZoneControl", 176f, 440f, HorizontalAlignment.Left);
+
+        _fortressSecondary = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, 520f, 20f), 13, UiKit.Muted, HorizontalAlignment.Center);
+        _fortressSecondary.Name = "FortressSecondary";
+        _fortressSecondary.AnchorLeft = 0.5f;
+        _fortressSecondary.AnchorRight = 0.5f;
+        _fortressSecondary.OffsetLeft = -260f;
+        _fortressSecondary.OffsetTop = 188f;
+        _fortressSecondary.OffsetRight = 260f;
+        _fortressSecondary.OffsetBottom = 208f;
+        _fortressSecondary.GrowHorizontal = GrowDirection.Both;
+        _fortressSecondary.Visible = false;
+    }
+
+    private Label CreateTopZoneControlLabel(string name, float left, float right, HorizontalAlignment align)
+    {
+        var label = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, right - left, 24f), 13, UiKit.Muted, align);
+        label.Name = name;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        label.AnchorLeft = 0.5f;
+        label.AnchorRight = 0.5f;
+        label.OffsetLeft = left;
+        label.OffsetTop = 28f;
+        label.OffsetRight = right;
+        label.OffsetBottom = 52f;
+        label.GrowHorizontal = GrowDirection.Both;
+        label.AddThemeColorOverride("font_outline_color", new Color(0.02f, 0.03f, 0.05f, 0.92f));
+        label.AddThemeConstantOverride("outline_size", 4);
+        label.Visible = false;
+        return label;
     }
 
     private void ClearSubscriptions()
@@ -616,6 +651,7 @@ public partial class BattleHud : Control
     private void OnActiveRobotChanged(ActiveRobotChangedEvent _)
     {
         RefreshAllModuleIndicators();
+        RefreshBaseCombatStats();
         RefreshFortressStatus();
         RefreshAllCards();
         RefreshActiveRobot(snapBars: true, pulsePortrait: true);
@@ -765,6 +801,45 @@ public partial class BattleHud : Control
         var state = _store.State;
         _redBaseBar.Invulnerable = state.Red.BaseStatus == 0;
         _blueBaseBar.Invulnerable = state.Blue.BaseStatus == 0;
+        var topBarVisible = _settings?.Current.GetHudLayout(HudElementIds.TopBar).Visible ?? true;
+        UpdateZoneControlLabel(_redZoneControl, state.Red, TeamSide.Red, state.ActiveTeam, topBarVisible);
+        UpdateZoneControlLabel(_blueZoneControl, state.Blue, TeamSide.Blue, state.ActiveTeam, topBarVisible);
+    }
+
+    private static void UpdateZoneControlLabel(Label label, TeamState team, TeamSide side, TeamSide activeTeam, bool topBarVisible)
+    {
+        var isAllySide = side == activeTeam;
+        var baseTag = team.BaseControlState switch
+        {
+            1 => isAllySide ? "基地 己完" : "基地 敌完",
+            2 => isAllySide ? "基地 敌临" : "基地 己临",
+            _ => string.Empty,
+        };
+        var outpostTag = team.OutpostControlState switch
+        {
+            1 => "前哨 己完",
+            2 => "前哨 己临",
+            3 => "前哨 敌临",
+            4 => "前哨 敌完",
+            _ => string.Empty,
+        };
+
+        var text = (baseTag.Length > 0, outpostTag.Length > 0) switch
+        {
+            (true, true) => $"{baseTag} · {outpostTag}",
+            (true, false) => baseTag,
+            (false, true) => outpostTag,
+            _ => string.Empty,
+        };
+        label.Visible = topBarVisible && text.Length > 0;
+        if (text.Length == 0)
+        {
+            label.Text = string.Empty;
+            return;
+        }
+        label.Text = text;
+        var contested = team.BaseControlState == 2 || team.OutpostControlState is 2 or 3;
+        SetFontColor(label, contested ? UiKit.Gold : (side == TeamSide.Red ? UiKit.Red : UiKit.Blue));
     }
 
     private void RefreshFortressStatus()
@@ -774,19 +849,74 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
-        var fortress = state.SpecialMechanisms.Find(item => (item.MechanismId is 1 or 2) && item.TimeSeconds != 0);
-        if (fortress.MechanismId == 0)
+        var activeItems = new List<SpecialMechanismEntry>(state.SpecialMechanisms.Count);
+        foreach (var item in state.SpecialMechanisms)
+        {
+            if (item.MechanismId is 1 or 2 && item.TimeSeconds != 0)
+            {
+                activeItems.Add(item);
+            }
+        }
+        foreach (var item in state.SpecialMechanisms)
+        {
+            if (item.MechanismId is >= 3 and <= 6 && item.TimeSeconds != 0)
+            {
+                activeItems.Add(item);
+            }
+        }
+
+        if (activeItems.Count == 0)
         {
             _fortress.Text = "◇  堡垒 —";
             SetFontColor(_fortress, UiKit.Muted);
+            _fortressSecondary.Visible = false;
+            _fortressSecondary.Text = string.Empty;
             return;
         }
 
-        var allyOccupies = fortress.MechanismId == 2;
-        var redOccupies = allyOccupies == (state.ActiveTeam == TeamSide.Red);
-        var seconds = fortress.TimeSeconds;
-        _fortress.Text = $"◆  {(allyOccupies ? "己方" : "敌方")}占领 {seconds}s";
-        SetFontColor(_fortress, redOccupies ? UiKit.Red : UiKit.Blue);
+        var primary = activeItems[0];
+        var primaryAlly = primary.TimeSeconds > 0;
+        var primaryRed = primaryAlly == (state.ActiveTeam == TeamSide.Red);
+        var primaryText = FormatMechanismEntry(primary);
+        _fortress.Text = activeItems.Count == 1
+            ? $"◆  {primaryText}"
+            : $"◆  {primaryText} (+{activeItems.Count - 1})";
+        SetFontColor(_fortress, primaryRed ? UiKit.Red : UiKit.Blue);
+
+        if (activeItems.Count > 1)
+        {
+            var extra = new List<string>(activeItems.Count - 1);
+            for (var i = 1; i < activeItems.Count; i++)
+            {
+                extra.Add(FormatMechanismEntry(activeItems[i]));
+            }
+            var topBarVisible = _settings?.Current.GetHudLayout(HudElementIds.TopBar).Visible ?? true;
+            _fortressSecondary.Text = string.Join("  ·  ", extra);
+            _fortressSecondary.Visible = topBarVisible;
+        }
+        else
+        {
+            _fortressSecondary.Visible = false;
+            _fortressSecondary.Text = string.Empty;
+        }
+    }
+
+    private static string FormatMechanismEntry(SpecialMechanismEntry entry)
+    {
+        // RM2027 §2.2.6: sign encodes direction (>0 ally progressing, <0 opponent progressing).
+        var allyProgressing = entry.TimeSeconds > 0;
+        var seconds = Math.Abs(entry.TimeSeconds);
+        var zone = entry.MechanismId switch
+        {
+            1 => "己方堡垒",
+            2 => "敌方堡垒",
+            3 => "R前哨",
+            4 => "B前哨",
+            5 => "R基地",
+            6 => "B基地",
+            _ => "阵地",
+        };
+        return $"{zone} {(allyProgressing ? "己方" : "敌方")} {seconds}s";
     }
 
     private void OnRuneStatusUpdated(RuneStatusUpdatedEvent e)
@@ -900,6 +1030,10 @@ public partial class BattleHud : Control
             {
                 var isActive = state.ActiveRobotId == member.Id && state.ActiveTeam.ToCode() == card.Side;
                 card.UpdateRobot(member, isActive, state.IsLiveMode);
+            }
+            else
+            {
+                card.UpdateRobot(LiveScenario.CreateOfflineRobot(card.RobotId), false, state.IsLiveMode);
             }
         }
     }
@@ -1025,7 +1159,16 @@ public partial class BattleHud : Control
 
     private void UpdateActiveHeat(float heat, float heatLimit)
     {
-        var heatRatio = Math.Clamp(heat / MathF.Max(heatLimit, 1f), 0f, 1f);
+        if (heatLimit <= 0f)
+        {
+            _heatText.Text = "热量 —";
+            SetFontColor(_heatText, UiKit.Muted);
+            _heatBar.Ratio = 0f;
+            _heatBar.Tint = UiKit.Gold;
+            Crosshair.HeatRatio = 0f;
+            return;
+        }
+        var heatRatio = Math.Clamp(heat / heatLimit, 0f, 1f);
         var heatColor = heat >= heatLimit * 0.75f ? UiKit.Red : UiKit.Gold;
         _heatText.Text = $"热量 {(int)MathF.Round(heat)} / {(int)MathF.Round(heatLimit)}";
         SetFontColor(_heatText, heatColor);
@@ -1061,9 +1204,9 @@ public partial class BattleHud : Control
         {
             GetNodeOrNull<Control>("MatchPlate"),
             _round, _time, _redScore, _blueScore,
-            GetNodeOrNull<Control>("EconomyPlate"), _credits, _enemyCredits, GetNodeOrNull<Control>("Fortress"),
+            GetNodeOrNull<Control>("EconomyPlate"), _credits, _enemyCredits, _fortress, _fortressSecondary,
             GetNodeOrNull<Control>("RedLogo"), GetNodeOrNull<Control>("BlueLogo"),
-            _redBaseHealth, _blueBaseHealth,
+            _redBaseHealth, _blueBaseHealth, _redZoneControl, _blueZoneControl,
             _redBaseBar, _blueBaseBar,
             _redOutpost, _blueOutpost, _redOutpostBar, _blueOutpostBar,
             GetNodeOrNull<Control>("AliveRedPlate"), _aliveRed,
@@ -1071,6 +1214,9 @@ public partial class BattleHud : Control
             _demoBadge, _videoStatus,
         });
         _layoutController.MarkDynamicVisibility(_enemyCredits);
+        _layoutController.MarkDynamicVisibility(_redZoneControl);
+        _layoutController.MarkDynamicVisibility(_blueZoneControl);
+        _layoutController.MarkDynamicVisibility(_fortressSecondary);
         _layoutController.RegisterZone(HudElementIds.UpperLeftSlot, new Control?[] { _upperLeftSlot }, forceIncludeInBounds: true);
         _layoutController.RegisterZone(HudElementIds.UpperRightSlot, new Control?[] { _upperRightSlot }, forceIncludeInBounds: true);
         _layoutController.RegisterZone(HudElementIds.Minimap, new Control?[] { _minimapDock }, forceIncludeInBounds: true);
@@ -1168,6 +1314,11 @@ public partial class BattleHud : Control
                 OnEnemyCreditsUpdated(new EnemyCreditsUpdatedEvent(_store.State.EnemyCredits, _store.State.EnemyCreditsSource));
                 RefreshPromptButtons();
             }
+        }
+        if (_store is not null)
+        {
+            RefreshBaseCombatStats();
+            RefreshFortressStatus();
         }
         RefreshActiveExperience();
         _minimapDock.ApplySettings(_settings.Current);

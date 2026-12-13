@@ -19,6 +19,7 @@ public partial class ScoreboardPanel : TerminalPanel
     private Label _footerHint = null!;
     private readonly List<Label> _totals = new();
     private readonly List<ScoreboardRow> _rows = new();
+    private readonly List<RobotState> _sortedRobots = new(MaxRowsPerTeam);
 
     protected override void RegisterEventSubscriptions()
     {
@@ -113,19 +114,35 @@ public partial class ScoreboardPanel : TerminalPanel
                 ? $"{team.Title}   存活血量 {team.TotalHealth()}   基地 {team.BaseHealth}   {outpostLabel} {team.OutpostHealth}"
                 : $"{team.Title}     机器人剩余血量 {team.TotalHealth()}     基地 {team.BaseHealth}");
 
+            _sortedRobots.Clear();
+            foreach (var r in team.Robots)
+            {
+                _sortedRobots.Add(r);
+            }
+            _sortedRobots.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+
             for (var i = 0; i < MaxRowsPerTeam; i++)
             {
                 var row = _rows[sideIndex * MaxRowsPerTeam + i];
-                if (i >= team.Robots.Count)
+                if (i >= _sortedRobots.Count)
                 {
                     row.Container.Visible = false;
                     continue;
                 }
                 row.Container.Visible = true;
-                var robot = team.Robots[i];
-                var spacing = Math.Min(74f, 408f / team.Robots.Count);
+                var robot = _sortedRobots[i];
+                var spacing = Math.Min(74f, 408f / _sortedRobots.Count);
+                var rowHeight = Math.Min(64f, Math.Max(46f, spacing - 6f));
                 row.Container.Position = new Vector2(10f, 88f + spacing * i);
-                row.Container.Scale = new Vector2(1f, spacing / 74f);
+                row.Container.Size = new Vector2(595f, rowHeight);
+                row.Container.Scale = Vector2.One;
+                var yCenter = (rowHeight - 34f) * 0.5f;
+                row.Portrait.Size = new Vector2(66f, Math.Max(34f, rowHeight - 10f));
+                row.Id.Position = new Vector2(2f, (rowHeight - 42f) * 0.5f);
+                row.Power.Position = new Vector2(228f, yCenter);
+                row.Heat.Position = new Vector2(318f, yCenter);
+                row.Cooldown.Position = new Vector2(406f, yCenter);
+                row.Speed.Position = new Vector2(502f, yCenter);
                 var portrait = RobotCard.GetScoreboardPortrait(robot.Id, side);
                 if (row.Portrait.Texture != portrait)
                 {
@@ -143,8 +160,8 @@ public partial class ScoreboardPanel : TerminalPanel
                 {
                     row.Bar.Value = robot.Health;
                 }
-                UiKit.SetLabelText(row.Power, $"{robot.Power:F0}/{robot.PowerLimit:F0}");
-                UiKit.SetLabelText(row.Heat, $"{robot.Heat:F0}/{robot.HeatLimit:F0}");
+                UiKit.SetLabelText(row.Power, robot.PowerLimit > 0f ? $"{robot.Power:F0}/{robot.PowerLimit:F0}" : "—");
+                UiKit.SetLabelText(row.Heat, robot.HeatLimit > 0f ? $"{robot.Heat:F0}/{robot.HeatLimit:F0}" : "—");
                 UiKit.SetLabelText(row.Cooldown, robot.HeatCooldownRate > 0f ? $"{robot.HeatCooldownRate:F0}/s" : "—");
                 UiKit.SetLabelText(row.Speed, $"{robot.MuzzleSpeed:F1}");
             }

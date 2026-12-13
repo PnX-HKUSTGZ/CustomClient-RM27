@@ -649,6 +649,19 @@ public static class AppSelfTest
         renderer.ClearAll();
         Check(renderer.PrimitiveCount == 0, "CustomProtocolRenderer.ClearAll() resets primitive count to 0");
 
+        // 0x0110 character payload slices by details_b byte length before UTF-8 decoding
+        var charBuf = new byte[47];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(charBuf, 0x0110);
+        charBuf[2] = 0x33;
+        var word = 1u | (7u << 3) | (1u << 6) | (2u << 23); // details_b = 2 bytes
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(charBuf.AsSpan(5), word);
+        charBuf[17] = (byte)'O';
+        charBuf[18] = (byte)'K';
+        charBuf[19] = (byte)'X';
+        root.Bus.Publish(new CustomByteBlockReceivedEvent(charBuf));
+        Check(renderer.PrimitiveCount == 1, "CustomProtocolRenderer registers 0x0110 character primitive");
+        renderer.ClearAll();
+
         // 18. M3 MultiClientConfig round-trip, CommandArbiter idempotency & SettingsPanel multi-client controls
         var mcData = new UserSettingsData();
         mcData.ApplyRawValues(new Dictionary<string, object?>
@@ -852,6 +865,29 @@ public static class AppSelfTest
         root.Store.UpdateRobotHealth(TeamSide.Blue, 5, 180, 200, true);
         Check(!hud.StatusOverlay.IsRespawnVisible, "A positive health update hides respawn");
 
+        // Protocol blue IDs normalize cleanly and GPU video transfer requires CUDA even via CLI
+        Check(VehicleProfileRegistry.ResolveVehicleKind(101) == VehicleKind.Heavy
+              && VehicleProfileRegistry.ResolveVehicleKind(103) == VehicleKind.Infantry,
+            "VehicleProfileRegistry normalizes blue protocol robot IDs");
+        var videoOverrideCfg = StartupOptionsResolver.ResolveVideoConfig(
+            new UserSettingsData { VideoDecoder = "cuda", VideoTransfer = "gpu" },
+            ["--video-decoder=software"]);
+        Check(videoOverrideCfg.Decoder == "software" && videoOverrideCfg.Transfer == "auto",
+            "ResolveVideoConfig normalizes gpu transfer to auto when decoder is not cuda");
+
+        // TacticalUplinkPublisher throttles failed live retries and clears aim on robot switch
+        var uplinkStore = new TerminalStore();
+        var uplinkTransport = new SelfTestCommandTransport { AcceptCustomControl = false };
+        var uplinkCmds = new TerminalCommands(uplinkStore, uplinkTransport);
+        using var uplinkPub = new TacticalUplinkPublisher(uplinkStore, uplinkCmds, _ => { });
+        uplinkPub.Tick(0.2);
+        for (var i = 0; i < 10; i++)
+        {
+            uplinkPub.Tick(0.016);
+        }
+        Check(uplinkTransport.CustomControlCalls == 2,
+            $"TacticalUplinkPublisher throttles failed live retries to 10 Hz (calls={uplinkTransport.CustomControlCalls})");
+
         root.Store.ResetDemo();
         }
         catch (Exception ex)
@@ -912,6 +948,11 @@ public static class AppSelfTest
         {
             var hasOfflineText = HasLabelContaining(modulesPanel, "离线 / 未连接");
             check(!hasOfflineText, "ModulesPanel does not render '离线 / 未连接' plain text");
+            check(HasLabelContaining(modulesPanel, "17 mm 弹丸")
+                && HasLabelContaining(modulesPanel, "42 mm 弹丸")
+                && HasLabelContaining(modulesPanel, "撞击 / 模块离线")
+                && HasLabelContaining(modulesPanel, "判罚 / 飞镖"),
+                "ModulesPanel renders all four damage category labels");
 
             var moduleGrid = modulesPanel.Body.GetNodeOrNull<Control>("ModuleGrid");
             var indicators = new List<ColorRect>();
@@ -1187,16 +1228,31 @@ public static class AppSelfTest
         check(MathF.Abs(redBar.ShieldRatio - 0.4f) < 0.001f && redBar.Invulnerable,
             "Base BeveledBar supports virtual shield and invulnerability border");
         redBar.ShieldRatio = 0f;
-        store.UpdateTeamCombatStats(TeamSide.Red, 1, 2, 0, 0, 0);
+        store.UpdateTeamCombatStats(TeamSide.Red, 1, 2, 3, 0, 0);
         check(!redBar.Invulnerable && redBar.ShieldRatio == 0f, "Base control state is not a shield and base status 1 is unprotected");
+        var redZoneControl = hud.GetNode<Label>("RedZoneControl");
+        check(redZoneControl.Visible && redZoneControl.Text.Contains("基地 敌临") && redZoneControl.Text.Contains("前哨 敌临"),
+            "HUD displays base and outpost zone control states");
         store.UpdateTeamCombatStats(TeamSide.Red, 0, 0, 0, 0, 0);
-        check(redBar.Invulnerable, "Base status 0 shows the defense border");
+        check(redBar.Invulnerable && !redZoneControl.Visible, "Base status 0 shows the defense border and hides empty zone control");
 
         var fortress = hud.GetNode<Label>("%Fortress");
+        var fortressSecondary = hud.GetNode<Label>("FortressSecondary");
         store.UpdateSpecialMechanisms([3], [12]);
-        check(!fortress.Text.Contains("占领"), "Outpost progress does not appear as fortress occupation");
-        store.UpdateSpecialMechanisms([1], [12]);
-        check(fortress.Text.Contains("敌方占领 12s"), "Fortress mechanism 1 is enemy occupation even with positive time");
+        check(fortress.Text.Contains("R前哨 己方 12s") && !fortressSecondary.Visible, "Outpost mechanism 3 positive time displays ally progress");
+        store.UpdateSpecialMechanisms([4], [-9]);
+        check(fortress.Text.Contains("B前哨 敌方 9s") && !fortress.Text.Contains("-9"), "Outpost mechanism 4 negative time displays enemy progress without minus sign");
+        store.UpdateSpecialMechanisms([1], [-12]);
+        check(fortress.Text.Contains("己方堡垒 敌方 12s") && !fortress.Text.Contains("-12"), "Fortress mechanism 1 negative time displays enemy progress without minus sign");
+        store.UpdateSpecialMechanisms([2], [18]);
+        check(fortress.Text.Contains("敌方堡垒 己方 18s"), "Fortress mechanism 2 positive time displays ally progress");
+        store.UpdateSpecialMechanisms([1, 3, 4], [10, -8, 6]);
+        check(fortress.Text.Contains("己方堡垒 己方 10s (+2)")
+            && fortressSecondary.Visible
+            && fortressSecondary.Text.Contains("R前哨 敌方 8s")
+            && fortressSecondary.Text.Contains("B前哨 己方 6s"),
+            "HUD renders all concurrent GlobalSpecialMechanism entries");
+        store.UpdateSpecialMechanisms([], []);
 
         store.UpdateRobotBuff(store.State.ActiveTeam, store.State.ActiveRobotId, 1, 10, 5, 5);
         check(hud.GetNode<Label>("LocalBuffStrip").Text.Contains("攻击+10"), "RM2027 buff type 1 displays attack");
@@ -1245,6 +1301,9 @@ public static class AppSelfTest
         check(exchangePanel is { IsAssemblyMode: true }, "Robot 1 opens ExchangePanel in assembly mode");
         if (exchangePanel is not null)
         {
+            PressButton(exchangePanel, "开始装配 [K]");
+            check(store.State.RobotMessage.Contains("操作 0"),
+                "Starting assembly dispatches operation 0");
             PressButton(exchangePanel, "退出装配 [L]");
             check(store.State.TechCoreMotion.BasicState == 1 && store.State.TechCoreMotion.RemainTimeAllSeconds == 0,
                 "Cancelling assembly dispatches operation 2 instead of starting");
@@ -1254,8 +1313,10 @@ public static class AppSelfTest
         var runePanel = panels.GetPanel(PanelHost.Rune) as StagePanel;
         runePanel?.SetDartMode(true);
         store.UpdateBaseHealth(TeamSide.Blue, 5000, 5000, 0);
-        runePanel?.CycleDartTarget();
         check(runePanel is not null && runePanel.IsDartMode && runePanel.SelectedDartTarget == 2,
+            "StagePanel auto-advances off destroyed outpost to target 2");
+        runePanel?.CycleDartTarget();
+        check(runePanel is not null && runePanel.SelectedDartTarget == 3,
             "StagePanel supports dart control mode and J-key target cycling");
 
         panels.ShowPanel(PanelHost.Map);
@@ -1635,6 +1696,8 @@ public static class AppSelfTest
         public bool IsLive => true;
         public int PurchaseCalls { get; private set; }
         public bool AcceptKeyboard { get; set; } = true;
+        public bool AcceptCustomControl { get; set; } = true;
+        public int CustomControlCalls { get; private set; }
         public List<(int X, int Y, int Z, bool Left, bool Right, uint Keys, bool Middle)> KeyboardCalls { get; } = new();
 
         public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
@@ -1656,6 +1719,10 @@ public static class AppSelfTest
             KeyboardCalls.Add((mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown));
             return new(AcceptKeyboard, AcceptKeyboard ? "ok" : "test rejection");
         }
-        public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
+        public CommandDispatchResult SendCustomControl(byte[] data)
+        {
+            CustomControlCalls++;
+            return new(AcceptCustomControl, AcceptCustomControl ? "ok" : "rejected");
+        }
     }
 }

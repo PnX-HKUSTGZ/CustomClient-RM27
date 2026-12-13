@@ -147,7 +147,7 @@ public sealed partial class VideoSettingsPage : SettingsPageBase
 
     private void RefreshCommanderVideoUi(UserSettingsData cfg)
     {
-        var roleLabel = cfg.IsCommanderClient ? "指挥手客户端（拥有全队广播与图传快切权限）" : "普通操作手客户端";
+        var roleLabel = cfg.IsCommanderClient ? "指挥手终端（拥有全队广播与图传快切权限）" : "普通操作手终端";
         var broadcastLabel = cfg.CommanderOnlyBroadcast ? "仅指挥手可全队广播" : "全员均可全队广播";
         UiKit.SetLabelText(
             _commanderVideoStatus,
@@ -161,9 +161,9 @@ public sealed partial class VideoSettingsPage : SettingsPageBase
     public void RefreshVideoStatus(string? videoLabel, int videoPort)
     {
         var label = videoLabel ?? string.Empty;
-        var text = label.Contains("UDP", StringComparison.OrdinalIgnoreCase)
+        var text = label.Contains("UDP", StringComparison.OrdinalIgnoreCase) || label.Contains("fps", StringComparison.OrdinalIgnoreCase)
             ? label
-            : $"{label} · UDP {videoPort}";
+            : $"{label} · 配置端口 UDP {videoPort}";
         UiKit.SetLabelText(_videoStatus, text);
     }
 

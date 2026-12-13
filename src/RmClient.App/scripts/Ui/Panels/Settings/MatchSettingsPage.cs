@@ -126,16 +126,22 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
             _lastRobotId = state.ActiveRobotId;
         }
 
+        var cliMqttOverride = state.IsLiveMode && !cfg.MqttEnabled;
         _loginButton.Text = cfg.MqttEnabled ? "应用 MQTT 连接" : "应用连接 / 切换机器人";
-        _modeHintLabel.Text = cfg.MqttEnabled
-            ? $"通信模式：MQTT 实时 ({cfg.MqttHost}:{cfg.MqttPort})"
-            : "通信模式：未启用 MQTT";
-        _modeHintLabel.AddThemeColorOverride("font_color", cfg.MqttEnabled ? UiKit.Cyan : UiKit.Muted);
+        _modeHintLabel.Text = cliMqttOverride
+            ? "通信模式：命令行实时覆写（未写入本地开关）"
+            : cfg.MqttEnabled
+                ? $"通信模式：MQTT 实时 ({cfg.MqttHost}:{cfg.MqttPort})"
+                : "通信模式：未启用 MQTT";
+        _modeHintLabel.AddThemeColorOverride("font_color", (cfg.MqttEnabled || cliMqttOverride) ? UiKit.Cyan : UiKit.Muted);
 
         var teamLabel = state.ActiveTeam.ToDisplayTitle();
+        var configSummary = cliMqttOverride
+            ? $"本地配置: {cfg.MqttHost}:{cfg.MqttPort} · ID {cfg.MqttClientId}（已由启动参数覆写）"
+            : $"Broker: {cfg.MqttHost}:{cfg.MqttPort} · ClientID: {cfg.MqttClientId}";
         UiKit.SetLabelText(
             _loginStatusLabel,
-            $"{state.ConnectionLabel}\nBroker: {cfg.MqttHost}:{cfg.MqttPort} · ClientID: {cfg.MqttClientId}\n当前：{teamLabel} {state.ActiveRobotId}号");
+            $"{state.ConnectionLabel}\n{configSummary}\n当前：{teamLabel} {state.ActiveRobotId}号");
 
         var perf = state.PerformanceSelection;
         if (robotChanged || (!_performanceDraftDirty && perf != _lastPerformanceSelection))
@@ -147,10 +153,13 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
 
         var stageLocked = state.IsLiveMode && state.CurrentStage > 1;
         var isInfantry = state.ActiveRobotId is 3 or 4 or 5;
+        _perfShooter.Disabled = stageLocked || !isInfantry;
+        _perfChassis.Disabled = stageLocked || !isInfantry;
+        _perfSentry.Disabled = stageLocked;
         _perfStageHint.Text = stageLocked
             ? "比赛已开始（阶段 > 1），裁判系统已锁定性能体系修改。"
             : !isInfantry
-                ? "仅步兵机器人（3/4/5）支持性能体系选择。"
+                ? "仅步兵（3/4/5）支持发射/底盘体系选择；非步兵仅同步哨兵控制模式。"
                 : "当前处于准备阶段，可下发性能体系选择。";
         _perfStageHint.AddThemeColorOverride("font_color", stageLocked ? UiKit.Red : (!isInfantry ? UiKit.Gold : UiKit.Green));
         _applyPerfButton.Disabled = stageLocked || !isInfantry;

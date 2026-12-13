@@ -39,11 +39,18 @@ public partial class InfantrySpinRuneWidget : CustomTelemetryWidgetBase
 
         if (!isFresh)
         {
-            var heatLimit = Math.Max(1f, robot.HeatLimit);
             TitleLabel.Text = $"步兵 #{robot.Id} · 陀螺与打符";
-            PrimaryValueLabel.Text = $"余弹 {robot.Ammo} · 热量 {robot.Heat:0}/{heatLimit:0}";
             MetricBar.Tint = UiKit.Accent;
-            MetricBar.Ratio = Mathf.Clamp(robot.Heat / heatLimit, 0f, 1f);
+            if (robot.HeatLimit > 0f)
+            {
+                PrimaryValueLabel.Text = $"余弹 {robot.Ammo} · 热量 {robot.Heat:0}/{robot.HeatLimit:0}";
+                MetricBar.Ratio = Mathf.Clamp(robot.Heat / robot.HeatLimit, 0f, 1f);
+            }
+            else
+            {
+                PrimaryValueLabel.Text = $"余弹 {robot.Ammo} · 热量 —";
+                MetricBar.Ratio = 0f;
+            }
             SecondaryLabel.Text = "私有流超时/未接入 · 仅显示基础火力";
             return;
         }

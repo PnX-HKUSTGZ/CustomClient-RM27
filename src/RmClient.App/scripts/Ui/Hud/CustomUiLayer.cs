@@ -13,29 +13,11 @@ namespace RmClient.App.Ui.Hud;
 /// </summary>
 public partial class CustomUiLayer : Control
 {
-    private readonly Dictionary<string, Control> _widgets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (IHudWidget Widget, Control Control)> _overlayWidgets = new(StringComparer.Ordinal);
 
     public override void _ExitTree()
     {
         ClearOverlayWidgets();
-    }
-
-    public Control? RegisterWidget(string id, PackedScene? scene)
-    {
-        if (string.IsNullOrEmpty(id) || _widgets.ContainsKey(id) || scene is null)
-        {
-            return null;
-        }
-        var instance = scene.Instantiate();
-        if (instance is not Control widget)
-        {
-            instance.Free();
-            return null;
-        }
-        AddChild(widget);
-        _widgets[id] = widget;
-        return widget;
     }
 
     public bool RegisterHudWidget(string id, IHudWidget widget, TerminalStore store)
@@ -110,24 +92,4 @@ public partial class CustomUiLayer : Control
     }
 
     public bool HasOverlayWidget(string id) => _overlayWidgets.ContainsKey(id);
-
-    public int OverlayWidgetCount => _overlayWidgets.Count;
-
-    public void RemoveWidget(string id)
-    {
-        if (_widgets.Remove(id, out var widget) && IsInstanceValid(widget))
-        {
-            widget.QueueFree();
-        }
-    }
-
-    public void ClearWidgets()
-    {
-        foreach (var id in _widgets.Keys.ToList())
-        {
-            RemoveWidget(id);
-        }
-    }
-
-    public int WidgetCount => _widgets.Count;
 }

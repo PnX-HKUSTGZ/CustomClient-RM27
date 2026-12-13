@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using Godot;
 using RmClient.App.Theme;
@@ -162,13 +163,10 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
 
     bool IGraphicCommandSink.ApplyFigure(ReadOnlySpan<byte> figure, ReadOnlySpan<byte> text)
     {
-        var end = text.IndexOf((byte)0);
-        var decoded = Encoding.UTF8.GetString(end < 0 ? text : text[..end]);
         var detailsB = (int)((BinaryPrimitives.ReadUInt32LittleEndian(figure.Slice(3, 4)) >> 23) & 0x1FFu);
-        if (detailsB > 0 && detailsB < decoded.Length)
-        {
-            decoded = decoded[..detailsB];
-        }
+        var bounded = detailsB > 0 && detailsB < text.Length ? text[..detailsB] : text;
+        var end = bounded.IndexOf((byte)0);
+        var decoded = Encoding.UTF8.GetString(end < 0 ? bounded : bounded[..end]);
         return ApplyPrimitive(ParseFigure(figure, decoded));
     }
 
@@ -284,7 +282,7 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
                 var fontSize = Math.Clamp((int)(p.DetailsA * strokeScale), 10, 64);
                 var digits = p.DetailsB == 0 ? 3 : Math.Clamp((int)p.DetailsB, 1, 6);
                 var pos = start + new Vector2(0f, font.GetAscent(fontSize));
-                DrawString(font, pos, value.ToString($"F{digits}"), HorizontalAlignment.Left, -1, fontSize, color);
+                DrawString(font, pos, value.ToString($"F{digits}", CultureInfo.InvariantCulture), HorizontalAlignment.Left, -1, fontSize, color);
                 break;
             }
 

@@ -60,6 +60,14 @@ public partial class MinimapDock : Control
         }
     }
 
+    public override void _Notification(int what)
+    {
+        if (what == MainLoop.NotificationApplicationFocusOut)
+        {
+            _dragging = false;
+        }
+    }
+
     public void BindSettings(UserSettingsService settings, HudLayoutController? layoutController = null)
     {
         _settings = settings;

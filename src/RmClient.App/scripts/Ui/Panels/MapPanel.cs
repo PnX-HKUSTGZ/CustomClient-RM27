@@ -108,11 +108,13 @@ public partial class MapPanel : TerminalPanel
         _switchVideoPortBtn.AddThemeFontSizeOverride("font_size", 13);
         _switchVideoPortBtn.Visible = false;
 
-        _note = TextAt(_markerContainer, "左键标记，右键清除本地最近标记（不撤销已发指令）。", new Rect2(12f, 526f, 192f, 58f), 13, UiKit.Muted);
+        _note = TextAt(_markerContainer, "左键标记，右键清除本地最近标记（不撤销已发指令）。", new Rect2(12f, 524f, 192f, 68f), 12, UiKit.Muted);
         _note.Name = "MarkerInstructions";
         _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _note.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+        _note.ClipText = false;
         _note.VerticalAlignment = VerticalAlignment.Top;
-        _note.Size = new Vector2(192f, 58f);
+        _note.Size = new Vector2(192f, 68f);
 
         _sentryContainer = new Control { Name = "SentryContainer", Visible = false };
         section.AddChild(_sentryContainer);
@@ -591,6 +593,12 @@ public partial class MapPanel : TerminalPanel
                     {
                         _customAscii = 0;
                         SetFeedback($"字母 {(char)keyCode} 保留给战术宏，不能用作普通标记。", isError: true);
+                        return true;
+                    }
+                    if (!DomainLabels.IsAllowedMapClickAscii((int)keyCode))
+                    {
+                        _customAscii = 0;
+                        SetFeedback($"字母 {(char)keyCode} 不在协议允许的自定义标记范围内。", isError: true);
                         return true;
                     }
                     _customAscii = (int)keyCode;

@@ -260,7 +260,7 @@ public partial class SettingsPanel : TerminalPanel
             MouseFilter = MouseFilterEnum.Pass,
         };
         Body.AddChild(_pageHost);
-        UiKit.SetRect(_pageHost, 296f, 68f, 1624f, 534f);
+        UiKit.SetRect(_pageHost, 296f, 68f, 1544f, 534f);
     }
 
     private void BuildActionBar()
@@ -271,17 +271,17 @@ public partial class SettingsPanel : TerminalPanel
             MouseFilter = MouseFilterEnum.Pass,
         };
         Body.AddChild(_actionBar);
-        UiKit.SetRect(_actionBar, 20f, 612f, 1900f, 40f);
+        UiKit.SetRect(_actionBar, 20f, 612f, 1820f, 40f);
 
         _saveStatusLabel = TextAt(_actionBar, string.Empty, new Rect2(0f, 5f, 920f, 30f), 14, UiKit.Muted);
 
-        var resetBtn = ButtonAt(_actionBar, "一键重置", new Rect2(1308f, 1f, 188f, 38f), OnRequestResetAll);
+        var resetBtn = ButtonAt(_actionBar, "一键重置", new Rect2(1228f, 1f, 188f, 38f), OnRequestResetAll);
         ApplyActionButtonStyle(resetBtn, new Color(0.22f, 0.09f, 0.10f, 0.94f), new Color(0.28f, 0.12f, 0.13f, 0.98f), new Color(0.86f, 0.38f, 0.36f));
 
-        var saveBtn = ButtonAt(_actionBar, "保存设置", new Rect2(1510f, 1f, 188f, 38f), () => FlushSave(force: true));
+        var saveBtn = ButtonAt(_actionBar, "保存设置", new Rect2(1430f, 1f, 188f, 38f), () => FlushSave(force: true));
         ApplyActionButtonStyle(saveBtn, new Color(0.10f, 0.31f, 0.42f, 0.98f), new Color(0.14f, 0.39f, 0.52f, 1f), new Color(0.30f, 0.80f, 0.95f));
 
-        var loadBtn = ButtonAt(_actionBar, "重新读取", new Rect2(1712f, 1f, 188f, 38f), OnLoad);
+        var loadBtn = ButtonAt(_actionBar, "重新读取", new Rect2(1632f, 1f, 188f, 38f), OnLoad);
         ApplyActionButtonStyle(loadBtn, new Color(0.12f, 0.16f, 0.22f, 0.94f), new Color(0.16f, 0.22f, 0.29f, 0.98f), new Color(0.55f, 0.68f, 0.80f, 0.7f));
     }
 
@@ -505,13 +505,24 @@ public partial class SettingsPanel : TerminalPanel
         FlushSave(force: true);
         ClearRequested?.Invoke();
         var isInfantry = Store?.State.ActiveRobotId is 3 or 4 or 5 or 103 or 104 or 105;
-        var perfApplied = !isInfantry || _matchPage.ApplyPerformance(new PerformanceSelectionState(1, 1, 0));
+        var canDispatchPerf = isInfantry && (Store is null || !Store.State.IsLiveMode || Store.State.IsConnected);
+        var perfApplied = canDispatchPerf && _matchPage.ApplyPerformance(new PerformanceSelectionState(1, 1, 0));
         RefreshIfReady();
         if (perfApplied)
         {
-            SetFeedback(isInfantry
-                ? "已一键重置界面、热键、HUD 布局与性能体系为默认值（保留网络与图传配置）。"
-                : "已一键重置界面、热键与 HUD 布局为默认值（当前非步兵，跳过性能体系下发；保留网络与图传配置）。");
+            SetFeedback("已一键重置界面、热键、HUD 布局与性能体系为默认值（保留网络与图传配置）。");
+        }
+        else if (!isInfantry)
+        {
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（当前非步兵，跳过性能体系下发；保留网络与图传配置）。");
+        }
+        else if (!canDispatchPerf)
+        {
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（当前未连接裁判系统，跳过性能体系下发；保留网络与图传配置）。");
+        }
+        else
+        {
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（性能体系下发未生效；保留网络与图传配置）。");
         }
     }
 

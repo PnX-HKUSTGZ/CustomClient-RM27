@@ -21,6 +21,7 @@ public partial class AimOverlayWidget : Control, IHudWidget
 
     private IDisposable? _subscription;
     private IDisposable? _resetSubscription;
+    private IDisposable? _robotSubscription;
     private AimOverlayFrame? _latestFrame;
     private double _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
 
@@ -43,13 +44,8 @@ public partial class AimOverlayWidget : Control, IHudWidget
         Unbind();
         MouseFilter = MouseFilterEnum.Ignore;
         _subscription = store.Bus.Subscribe<AimOverlayFrameReceivedEvent>(OnAimFrame);
-        _resetSubscription = store.Bus.Subscribe<DemoStateResetEvent>(_ =>
-        {
-            _latestFrame = null;
-            _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
-            SetProcess(false);
-            QueueRedraw();
-        });
+        _resetSubscription = store.Bus.Subscribe<DemoStateResetEvent>(_ => ClearFrame());
+        _robotSubscription = store.Bus.Subscribe<ActiveRobotChangedEvent>(_ => ClearFrame());
     }
 
     public void Unbind()
@@ -58,8 +54,18 @@ public partial class AimOverlayWidget : Control, IHudWidget
         _subscription = null;
         _resetSubscription?.Dispose();
         _resetSubscription = null;
+        _robotSubscription?.Dispose();
+        _robotSubscription = null;
         _latestFrame = null;
         SetProcess(false);
+    }
+
+    private void ClearFrame()
+    {
+        _latestFrame = null;
+        _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
+        SetProcess(false);
+        QueueRedraw();
     }
 
     public override void _Process(double delta)
@@ -89,10 +95,7 @@ public partial class AimOverlayWidget : Control, IHudWidget
     {
         if (e.Frame.AimState == 0)
         {
-            _latestFrame = null;
-            _elapsedSinceFrame = FrameTimeoutSeconds + 1.0;
-            SetProcess(false);
-            QueueRedraw();
+            ClearFrame();
             return;
         }
 
@@ -169,9 +172,14 @@ public partial class AimOverlayWidget : Control, IHudWidget
             }
         }
 
+        var font = UiKit.Font();
+        var textSize = font.GetStringSize(label, HorizontalAlignment.Left, -1, 14);
+        var textOrigin = new Vector2(rect.Position.X, MathF.Max(20f, rect.Position.Y - 6f));
+        var pillRect = new Rect2(textOrigin.X - 4f, textOrigin.Y - textSize.Y + 1f, textSize.X + 8f, textSize.Y + 4f);
+        DrawRect(pillRect, new Color(0.031f, 0.047f, 0.071f, 0.82f * alpha), filled: true);
         DrawString(
-            UiKit.Font(),
-            new Vector2(rect.Position.X, MathF.Max(18f, rect.Position.Y - 6f)),
+            font,
+            textOrigin,
             label,
             HorizontalAlignment.Left,
             -1,

@@ -225,6 +225,10 @@ public partial class ArenaMap : Control
 
     private void OnMarkersChanged()
     {
+        if (!IsInstanceValid(this))
+        {
+            return;
+        }
         MarkersChanged?.Invoke();
         if (IsVisibleInTree())
         {
@@ -262,8 +266,8 @@ public partial class ArenaMap : Control
             for (var i = 0; i < robots.Count; i++)
             {
                 var robot = robots[i];
-                var dead = robot.Health <= 0;
-                if (dead && robot.MapPosition == NormalizedPoint.Zero)
+                var dead = robot.IsDead;
+                if ((dead || (!robot.Online && !robot.HasHealthSample)) && robot.MapPosition == NormalizedPoint.Zero)
                 {
                     continue;
                 }
@@ -351,8 +355,9 @@ public partial class ArenaMap : Control
                 for (var i = 0; i < robots.Count; i++)
                 {
                     var robot = robots[i];
-                    var dead = robot.Health <= 0;
-                    if ((dead && robot.MapPosition == NormalizedPoint.Zero) || !robot.MapPosition.IsFinite)
+                    var dead = robot.IsDead;
+                    if (((dead || (!robot.Online && !robot.HasHealthSample)) && robot.MapPosition == NormalizedPoint.Zero)
+                        || !robot.MapPosition.IsFinite)
                     {
                         continue;
                     }

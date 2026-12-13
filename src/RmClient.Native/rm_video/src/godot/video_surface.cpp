@@ -126,9 +126,12 @@ void RmVideoSurface::clear() {
 void RmVideoSurface::detach_picture() {
     // Clear RS canvas commands now, before releasing the GPU publication. A
     // deferred queue_redraw alone could leave a future consumer of the old RID.
-    RenderingServer::get_singleton()->canvas_item_clear(get_canvas_item());
+    if (auto *rs = RenderingServer::get_singleton()) rs->canvas_item_clear(get_canvas_item());
     set_material(Ref<Material>());
-    material_->set_shader_parameter("plane_u", Variant()); material_->set_shader_parameter("plane_v", Variant());
+    if (material_.is_valid()) {
+        material_->set_shader_parameter("plane_u", Variant());
+        material_->set_shader_parameter("plane_v", Variant());
+    }
     shown_.reset();
 }
 void RmVideoSurface::retire_upload() {
@@ -137,8 +140,10 @@ void RmVideoSurface::retire_upload() {
         if(upload_->published && session_.is_valid())session_->core().presentation_event(rm::PresentationEvent::PublicationStale);
         upload_->published.reset();}
     if(upload_->gpu_registered) {
-        Ref<RmCpuUpload> work;work.instantiate();work->state=upload_;work->session=session_;work->close_only=true;
-        RenderingServer::get_singleton()->call_on_render_thread(callable_mp(work.ptr(),&RmCpuUpload::run).bind(work));
+        if (auto *rs = RenderingServer::get_singleton()) {
+            Ref<RmCpuUpload> work;work.instantiate();work->state=upload_;work->session=session_;work->close_only=true;
+            rs->call_on_render_thread(callable_mp(work.ptr(),&RmCpuUpload::run).bind(work));
+        }
     }
 }
 Dictionary RmVideoSurface::get_metrics(bool detailed) const {
@@ -167,8 +172,8 @@ void RmVideoSurface::_process(double) {
     if (session_.is_null()) return;
     session_->poll_stop();
     if(upload_->gpu_registered) {
-        auto status=session_->core().snapshot();
-        if(status.state=="Stopping"||status.state=="Stopped"||status.state=="Faulted")clear();
+        auto status=session_->core().quick_status();
+        if(status.stopped)clear();
         else if(status.gpu_disabled) {
             // Detach every old consumer before queuing bridge retirement. CPU
             // uploads follow it on the same render queue; no second GPU probe.

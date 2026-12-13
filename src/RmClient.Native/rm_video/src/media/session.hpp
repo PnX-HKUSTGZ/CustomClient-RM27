@@ -74,6 +74,8 @@ public:
     void presentation_attempted();
     // Returns true only for a recoverable automatic GPU -> CPU transition.
     bool presentation_failed(const std::string &error, bool gpu_failure = false);
+    struct QuickStatus { bool stopped = false; bool gpu_disabled = false; };
+    QuickStatus quick_status() const;
     MediaSnapshot snapshot() const;
     LearnedParameters hevc_parameters() const;
 private:

@@ -43,7 +43,9 @@ public sealed class CalibrationSession
         if (!Cv2.FindCirclesGrid(image, new Size(board.Columns, board.Rows), out Point2f[] points, FindCirclesGridFlags.SymmetricGrid | FindCirclesGridFlags.Clustering, detector))
             return Status("未找到完整圆阵。");
         // Measure sharpness on the board, so background details cannot rescue a blurred pattern.
-        using var region = new Mat(image, Cv2.BoundingRect(points));
+        var roi = Cv2.BoundingRect(points).Intersect(new Rect(0, 0, image.Cols, image.Rows));
+        if (roi.Width <= 0 || roi.Height <= 0) return Status("圆阵超出画面边界。");
+        using var region = new Mat(image, roi);
         using var edges = new Mat();
         Cv2.Laplacian(region, edges, MatType.CV_32F);
         Cv2.MeanStdDev(edges, out _, out Scalar contrast);
@@ -52,6 +54,7 @@ public sealed class CalibrationSession
         var tl = points[0]; var tr = points[board.Columns - 1];
         var bl = points[^board.Columns]; var br = points[^1];
         double top = tl.DistanceTo(tr), bottom = bl.DistanceTo(br), left = tl.DistanceTo(bl), right = tr.DistanceTo(br);
+        if (left + right <= 0 || top + bottom <= 0) return Status("圆阵几何退化，请重新对准。");
         var view = new View(frame.Sequence, points, points.Average(p => (double)p.X) / size.Width,
             points.Average(p => (double)p.Y) / size.Height, Math.Sqrt((top + bottom) * (left + right) / (4 * size.Width * (double)size.Height)),
             (left - right) / (left + right), (top - bottom) / (top + bottom));

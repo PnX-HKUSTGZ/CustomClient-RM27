@@ -32,6 +32,7 @@ std::string TransportConfig::validate() const {
     if (!max_queue_frames || max_queue_frames > 64) return "max_queue_frames must be 1..64";
     if (!max_pending_bytes || max_pending_bytes > 256 * 1024 * 1024) return "max_pending_bytes must be 1..256 MiB";
     if (!max_queue_bytes || max_queue_bytes > 256 * 1024 * 1024) return "max_queue_bytes must be 1..256 MiB";
+    if (max_frame_bytes > max_pending_bytes || max_frame_bytes > max_queue_bytes) return "max_frame_bytes must not exceed pending/queue byte budgets";
     if (sequence_window < max_pending_frames || sequence_window > 1024) return "sequence_window must be pending_frames..1024";
     if (deadline_ms < 1 || deadline_ms > 1000) return "deadline_ms must be 1..1000";
     if (startup_reorder_ms < 0 || startup_reorder_ms >= deadline_ms) return "startup_reorder_ms must be below deadline_ms";
@@ -170,7 +171,7 @@ void ProtocolCore::drain(Millis now) {
             for (const auto &item : entries_) first_future = std::min(first_future, item.second.first);
             if (now - first_future < config_.deadline_ms) break;
             stats_.missing += nearest->first - expected_;
-            expected_ = nearest->first; discontinuity_ = true;
+            expected_ = nearest->first; discontinuity_ = true; emitted_ = true;
             continue;
         }
         auto &entry = found->second;

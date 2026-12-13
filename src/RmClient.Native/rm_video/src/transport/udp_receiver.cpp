@@ -14,7 +14,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -75,16 +75,24 @@ struct UdpReceiver::Impl {
         try {
             std::array<uint8_t, datagram_bytes + 1> buffer{};
             while (!quit.load()) {
+#ifdef _WIN32
                 fd_set reads;
                 FD_ZERO(&reads); FD_SET(socket, &reads);
                 timeval wait{0, 5000};
                 int ready = select(static_cast<int>(socket + 1), &reads, nullptr, nullptr, &wait);
                 if (ready < 0) {
-#ifndef _WIN32
-                    if (errno == EINTR) continue;
-#endif
                     throw std::runtime_error(socket_error("select"));
                 }
+#else
+                pollfd pfd{};
+                pfd.fd = socket;
+                pfd.events = POLLIN;
+                int ready = ::poll(&pfd, 1, 5);
+                if (ready < 0) {
+                    if (errno == EINTR) continue;
+                    throw std::runtime_error(socket_error("poll"));
+                }
+#endif
                 if (ready > 0) {
                     // A bounded drain makes timers and cancellation independent
                     // of an always-busy sender.
@@ -157,7 +165,6 @@ bool UdpReceiver::start(const TransportConfig &config) {
         u_long nonblocking = 1;
         if (ioctlsocket(self.socket, FIONBIO, &nonblocking)) throw std::runtime_error(socket_error("nonblocking"));
 #else
-        if (self.socket >= FD_SETSIZE) throw std::runtime_error("Socket exceeds select descriptor limit");
         if (fcntl(self.socket, F_SETFL, O_NONBLOCK) < 0) throw std::runtime_error(socket_error("nonblocking"));
 #endif
         int requested_buffer = 2 * 1024 * 1024;

@@ -137,7 +137,6 @@ void RmCudaGlBridge::allocate(Slot &slot,int width,int height) {
     int binding=0,unpack=0; gl_.GetIntegerv(0x8069,&binding); gl_.GetIntegerv(0x88EF,&unpack);
     gl_.BindBuffer(0x88EC,0);
     try {
-        slot.width=width;slot.height=height;
         gl_.GenTextures(2,slot.textures.data());
         gl_.GenTextures(2,slot.interop_textures.data());
         for (int i=0;i<2;++i) {
@@ -178,7 +177,9 @@ void RmCudaGlBridge::allocate(Slot &slot,int width,int height) {
                 if(auto cleanup_error=gl_.GetError())timing_error(false,"failed query allocation cleanup "+std::to_string(cleanup_error));
             } else {std::lock_guard<std::mutex> lock(timing_mutex_);timing_.queries_live+=2;}
         }
+        slot.width=width;slot.height=height;
     } catch (...) {
+        try { destroy(slot); } catch (...) {}
         gl_.BindTexture(texture_2d,binding);gl_.BindBuffer(0x88EC,unpack);throw;
     }
     gl_.BindTexture(texture_2d,binding);gl_.BindBuffer(0x88EC,unpack);
@@ -201,7 +202,10 @@ void RmCudaGlBridge::destroy(Slot &slot) {
         if(slot.resources[i])cuda_.check(cuda_.cuGraphicsUnregisterResource(slot.resources[i]),"unregister GL plane");
         slot.resources[i]=nullptr;
         if(slot.wrappers[i].is_valid()) {
-            RenderingServer::get_singleton()->free_rid(slot.wrappers[i]->rid);slot.wrappers[i]->rid=RID();slot.wrappers[i].unref();
+            if(slot.wrappers[i]->rid.is_valid()) {
+                if(auto *rs = RenderingServer::get_singleton()) rs->free_rid(slot.wrappers[i]->rid);
+            }
+            slot.wrappers[i]->rid=RID();slot.wrappers[i].unref();
         }
     }
     gl_.DeleteTextures(2,slot.textures.data());slot.textures={};slot.width=slot.height=0;

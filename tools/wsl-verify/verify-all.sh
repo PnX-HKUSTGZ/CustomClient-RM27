@@ -78,7 +78,19 @@ echo ""
 echo "================================================================"
 echo "[Stage 2/6] Linux .NET 8 build & unit tests"
 echo "================================================================"
-if "$DOTNET_BIN" build "$LINUX_REPO_DIR/RmClient.sln" --verbosity minimal && \
+NUGET_CACHE="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+OFFLINE_NUGET="$OUT_DIR/offline-nuget.config"
+cat > "$OFFLINE_NUGET" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="local-cache" value="$NUGET_CACHE" />
+  </packageSources>
+</configuration>
+EOF
+if "$DOTNET_BIN" restore "$LINUX_REPO_DIR/RmClient.sln" --configfile "$OFFLINE_NUGET" --verbosity minimal && \
+   "$DOTNET_BIN" build "$LINUX_REPO_DIR/RmClient.sln" --no-restore --verbosity minimal && \
    "$DOTNET_BIN" test "$LINUX_REPO_DIR/RmClient.sln" --no-build --verbosity minimal; then
     record_stage "2. Linux .NET Build & Unit Tests" "PASS"
 else
@@ -91,7 +103,9 @@ echo "================================================================"
 echo "[Stage 3/6] Live C# <-> C++ MQTT E2E"
 echo "================================================================"
 HARNESS_PROJ="$LINUX_REPO_DIR/tools/wsl-verify/E2eHarness/RmClient.WslVerify.E2eHarness.csproj"
-if "$DOTNET_BIN" run --project "$HARNESS_PROJ" -- \
+if "$DOTNET_BIN" restore "$HARNESS_PROJ" --configfile "$OFFLINE_NUGET" --verbosity minimal && \
+   "$DOTNET_BIN" build "$HARNESS_PROJ" --no-restore --verbosity minimal && \
+   "$DOTNET_BIN" run --no-build --project "$HARNESS_PROJ" -- \
     --host 127.0.0.1 \
     --base-port 13510 \
     --backend-root "$BACKEND_ROOT" \
@@ -152,10 +166,14 @@ else
 
     cleanup_live() {
         kill "$MOCK_PID" "$VTX_PID" 2>/dev/null || true
+        sleep 0.5
+        kill -9 "$MOCK_PID" "$VTX_PID" 2>/dev/null || true
         wait "$MOCK_PID" "$VTX_PID" 2>/dev/null || true
         rm -f "$LIVE_CONFIG"
     }
-    trap cleanup_live EXIT INT TERM
+    trap cleanup_live EXIT
+    trap 'cleanup_live; exit 130' INT
+    trap 'cleanup_live; exit 143' TERM
 
     sleep 1.0
     LIVE_RC=0

@@ -42,8 +42,11 @@ inline void *symbol(const char *library, const char *name, bool gl = false) {
     static void *graphics = dlopen("libGL.so.1",RTLD_NOW|RTLD_LOCAL);
     (void)library; auto module = gl ? graphics : cuda;
     if (!module) return nullptr;
-    auto get = reinterpret_cast<void *(*)(const unsigned char *)>(dlsym(module,"glXGetProcAddressARB"));
-    return gl && get ? get(reinterpret_cast<const unsigned char *>(name)) : dlsym(module,name);
+    if (gl) {
+        auto get = reinterpret_cast<void *(*)(const unsigned char *)>(dlsym(module,"glXGetProcAddressARB"));
+        if (void *fn = get ? get(reinterpret_cast<const unsigned char *>(name)) : nullptr) return fn;
+    }
+    return dlsym(module,name);
 #endif
 }
 struct Driver {

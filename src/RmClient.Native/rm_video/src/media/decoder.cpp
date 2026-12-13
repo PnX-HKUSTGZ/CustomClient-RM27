@@ -88,6 +88,7 @@ Decoder::Decoder(MediaConfig config, Output output, bool defer_backend) : config
         parser_ = av_parser_init(AV_CODEC_ID_HEVC);
         packet_ = av_packet_alloc(); scratch_ = av_frame_alloc();
         if (!parser_ || !packet_ || !scratch_) throw std::bad_alloc();
+        parser_->flags |= PARSER_FLAG_COMPLETE_FRAMES;
     } catch (...) {
         close_codec();
         if (parser_) av_parser_close(parser_);
@@ -158,6 +159,7 @@ void Decoder::reset(uint64_t generation, uint64_t configuration_generation) {
     if (parser_) av_parser_close(parser_);
     parser_ = av_parser_init(AV_CODEC_ID_HEVC);
     if (!parser_) throw std::bad_alloc();
+    parser_->flags |= PARSER_FLAG_COMPLETE_FRAMES;
     if (avcodec_is_open(codec_)) avcodec_flush_buffers(codec_);
     if (configuration_generation_ != configuration_generation) {
         // Automatic persisted hints are scoped by IPv4 rather than an
@@ -178,18 +180,6 @@ void Decoder::reset(uint64_t generation, uint64_t configuration_generation) {
     generation_ = generation; ++resources_; ++counters_.resets;
     parser_bytes_ = 0; parser_input_offset_ = 0; input_history_.clear();
     awaiting_key_ = true; discard_rasl_ = false;
-    auto configuration = parameters_.all();
-    if (!configuration.empty()) {
-        int length = static_cast<int>(configuration.size());
-        configuration.resize(configuration.size()+AV_INPUT_BUFFER_PADDING_SIZE, 0);
-        uint8_t *output = nullptr; int output_size = 0;
-        int consumed = av_parser_parse2(parser_, codec_, &output, &output_size, configuration.data(), length,
-            AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
-        check(consumed, "restore parser parameters");
-        if (consumed != length || output_size) throw MediaError(MediaFailure::Input, "Invalid cached parser configuration");
-        parser_bytes_ = length;
-        parser_input_offset_ = length;
-    }
 }
 void Decoder::recover() {
     // Failed parameter updates must not poison subsequent recovery. Only a
@@ -257,6 +247,7 @@ void Decoder::send(const uint8_t *data, int size, FrameTiming timing) {
     Micros prepare_started = config_.diagnostics ? monotonic_us() : 0;
     ++counters_.parser_packets;
     auto picture = parameters_.observe(data, size);
+    if (!picture.has_vcl) return;
     if (timing.enabled && picture.first_slices != 1) timing.unknown(Correlation::NotSinglePicture);
     if(timing.correlated())counters_.dequeue_to_packet.observe(timing.packet_ready_us-timing.dequeued_us);
     std::vector<uint8_t> prefixed;
@@ -341,7 +332,9 @@ void Decoder::receive() {
         FrameInfo info;
         info.stream_generation = generation_; info.output_sequence = ++output_sequence_;
         info.coded_width = f.width; info.coded_height = f.height;
-        if (f.crop_left+f.crop_right >= size_t(f.width) || f.crop_top+f.crop_bottom >= size_t(f.height))
+        if (f.width <= 0 || f.height <= 0 ||
+            f.crop_left >= size_t(f.width) || f.crop_right >= size_t(f.width) - f.crop_left ||
+            f.crop_top >= size_t(f.height) || f.crop_bottom >= size_t(f.height) - f.crop_top)
             throw MediaError(MediaFailure::Input, "Invalid visible crop");
         info.crop_left = static_cast<int>(f.crop_left); info.crop_top = static_cast<int>(f.crop_top);
         info.crop_right = static_cast<int>(f.crop_right); info.crop_bottom = static_cast<int>(f.crop_bottom);
@@ -383,9 +376,12 @@ void Decoder::receive() {
     }
 }
 void Decoder::finish() {
-    uint8_t *data = nullptr; int size = 0;
-    check(av_parser_parse2(parser_, codec_, &data, &size, nullptr, 0, AV_NOPTS_VALUE, AV_NOPTS_VALUE, parser_input_offset_), "finish parser");
-    send(data, size, packet_timing(size, true));
+    if (parser_bytes_ > 0) {
+        uint8_t *data = nullptr; int size = 0;
+        check(av_parser_parse2(parser_, codec_, &data, &size, nullptr, 0, AV_NOPTS_VALUE, AV_NOPTS_VALUE, parser_input_offset_), "finish parser");
+        parser_bytes_ = 0;
+        send(data, size, packet_timing(size, true));
+    }
     if (!avcodec_is_open(codec_)) return;
     int result = avcodec_send_packet(codec_, nullptr);
     if (result == AVERROR(EAGAIN)) { receive(); result = avcodec_send_packet(codec_, nullptr); }

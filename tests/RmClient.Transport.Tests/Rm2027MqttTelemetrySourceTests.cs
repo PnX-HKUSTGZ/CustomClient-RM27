@@ -856,6 +856,34 @@ public sealed class Rm2027MqttTelemetrySourceTests
         Assert.False(src.IsConnected);
     }
 
+    [Fact]
+    public async Task UplinksAreAcceptedWhileSubscribeAllIsInFlight()
+    {
+        var store = new TerminalStore();
+        var dispatcher = new ImmediateDispatcher();
+        var fake = new FakeMqttAdapter();
+        var subscribeStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowSubscribeFinish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.SubscribeTaskFactory = () =>
+        {
+            subscribeStarted.TrySetResult(true);
+            return allowSubscribeFinish.Task;
+        };
+
+        using var src = new Rm2027MqttTelemetrySource(store, dispatcher, new MqttTransportOptions(), fake);
+        src.Start();
+        await subscribeStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // MQTT is connected and already accepting early downlinks even before SUBACKs complete.
+        var markerResult = src.SubmitMapMarker(new NormalizedPoint(0.5f, 0.5f), MapMarkerKind.Attack, TerminalCommands.TeamReceiver, TeamSide.Red);
+        Assert.True(markerResult.Accepted, markerResult.Message);
+        await WaitUntilAsync(() => fake.PublishedCount(Rm2027Topics.MapClickCmd) == 1, TimeSpan.FromSeconds(2));
+
+        allowSubscribeFinish.TrySetResult(true);
+        await WaitUntilAsync(() => src.IsConnected, TimeSpan.FromSeconds(2));
+        src.Stop();
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -907,6 +935,7 @@ public sealed class Rm2027MqttTelemetrySourceTests
         public string? FailingTopic { get; init; }
         public int FailNextPublishes { get; set; }
         public Action? OnSubscribe { get; set; }
+        public Func<Task>? SubscribeTaskFactory { get; set; }
 
         public event Action<string, byte[]>? MessageReceived;
         public event Action<string>? Disconnected;
@@ -946,7 +975,7 @@ public sealed class Rm2027MqttTelemetrySourceTests
             SubscribeCalls++;
             LastSubscribedTopics = topics;
             OnSubscribe?.Invoke();
-            return Task.CompletedTask;
+            return SubscribeTaskFactory?.Invoke() ?? Task.CompletedTask;
         }
 
         public async Task PublishAsync(string topic, byte[] payload, CancellationToken cancellationToken)

@@ -86,7 +86,8 @@ public sealed class TeamCoordinationTests
         // Tactical macro ascii='F', enemyId=103 restores team focus and normalizes opponent ID to 3
         store.Bus.Publish(new RemoteMapMarkerReceivedEvent(new NormalizedPoint(0.7f, 0.25f), MapMarkerKind.Attack, EnemyId: 103, Mode: 4, MarkType: 2, AsciiCode: 'F'));
         Assert.NotNull(macroEvent);
-        Assert.Equal(TacticalMacroKind.FocusTarget, macroEvent!.Signal.Kind);
+        Assert.False(macroEvent!.IsLocalOrigin);
+        Assert.Equal(TacticalMacroKind.FocusTarget, macroEvent.Signal.Kind);
         Assert.Equal(3, store.State.TeamCoordination.ActiveFocus?.EnemyId);
     }
 
@@ -103,10 +104,10 @@ public sealed class TeamCoordinationTests
         using var client = new LanHubCoordinationTransport(clientStore, new ImmediateDispatcher(), "127.0.0.1", host.BoundPort, isHost: false);
         client.Start();
 
-        var macroReceived = new TaskCompletionSource<TacticalMacroSignal>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var macroReceived = new TaskCompletionSource<TacticalMacroReceivedEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
         var aimReceived = new TaskCompletionSource<TeamCoordinationState>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var sub1 = clientStore.Bus.Subscribe<TacticalMacroReceivedEvent>(e => macroReceived.TrySetResult(e.Signal));
+        using var sub1 = clientStore.Bus.Subscribe<TacticalMacroReceivedEvent>(e => macroReceived.TrySetResult(e));
         using var sub2 = hostStore.Bus.Subscribe<TeamCoordinationUpdatedEvent>(e =>
         {
             if (e.State.PeerAims.ContainsKey(4))
@@ -142,11 +143,12 @@ public sealed class TeamCoordinationTests
         client.PublishLocalAim(peerAim);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        var gotSignal = await macroReceived.Task.WaitAsync(cts.Token);
+        var gotEvent = await macroReceived.Task.WaitAsync(cts.Token);
         var gotHostState = await aimReceived.Task.WaitAsync(cts.Token);
 
-        Assert.Equal(TacticalMacroKind.FocusTarget, gotSignal.Kind);
-        Assert.Equal(1, gotSignal.EnemyId);
+        Assert.False(gotEvent.IsLocalOrigin);
+        Assert.Equal(TacticalMacroKind.FocusTarget, gotEvent.Signal.Kind);
+        Assert.Equal(1, gotEvent.Signal.EnemyId);
         Assert.Equal(1, clientStore.State.TeamCoordination.ActiveFocus?.EnemyId);
         Assert.True(gotHostState.PeerAims.TryGetValue(4, out var syncedAim));
         Assert.Equal((byte)1, syncedAim!.LockedEnemyId);
@@ -167,18 +169,24 @@ public sealed class TeamCoordinationTests
             IsHighSpeedSpin: true);
 
         var bytes = LanHubCoordinationTransport.EncodeMacro(signal);
-        Assert.Equal(34 + bytes[33], bytes.Length);
+        Assert.Equal(35 + bytes[33], bytes.Length);
         Assert.True(LanHubCoordinationTransport.TryDecodeMacro(bytes, out var decoded));
         Assert.True(decoded.IsHighSpeedSpin);
         Assert.Equal(TacticalMacroKind.FocusTarget, decoded.Kind);
         Assert.DoesNotContain('\uFFFD', decoded.Note);
+        Assert.StartsWith("中", decoded.Note);
+
+        var nonSpinMention = LanHubCoordinationTransport.EncodeMacro(signal with { Note = "未开陀螺", IsHighSpeedSpin = false });
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro(nonSpinMention, out var nonSpinDecoded));
+        Assert.False(nonSpinDecoded.IsHighSpeedSpin);
+        Assert.Equal("未开陀螺", nonSpinDecoded.Note);
 
         var plain = LanHubCoordinationTransport.EncodeMacro(signal with { Note = "plain", IsHighSpeedSpin = false });
-        Assert.Equal(39, plain.Length);
+        Assert.Equal(40, plain.Length);
         Assert.True(LanHubCoordinationTransport.TryDecodeMacro(plain, out var plainDecoded));
         Assert.False(plainDecoded.IsHighSpeedSpin);
-        Assert.True(LanHubCoordinationTransport.TryDecodeMacro([.. plain, 1], out var extendedDecoded));
-        Assert.True(extendedDecoded.IsHighSpeedSpin);
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro(plain[..39], out var legacyDecoded));
+        Assert.False(legacyDecoded.IsHighSpeedSpin);
     }
 
     [Fact]

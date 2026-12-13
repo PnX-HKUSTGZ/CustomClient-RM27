@@ -179,4 +179,34 @@ public sealed class PeripheralHubTests
         Assert.Equal(0, first.SubscriptionCount);
         Assert.Equal(0, second.SubscriptionCount);
     }
+
+    private sealed class QueuedDispatcher : RmClient.Transport.Abstractions.IMainThreadDispatcher
+    {
+        private readonly System.Collections.Generic.Queue<Action> _queue = new();
+        public void Post(Action action) => _queue.Enqueue(action);
+        public void Drain()
+        {
+            while (_queue.Count > 0) _queue.Dequeue()();
+        }
+    }
+
+    [Fact]
+    public void UnregisterDeliversDisconnectEventUnderAsyncDispatcher()
+    {
+        var bus = new EventBus();
+        var dispatcher = new QueuedDispatcher();
+        var events = new System.Collections.Generic.List<bool>();
+        using var sub = bus.Subscribe<PeripheralConnectionChangedEvent>(e => events.Add(e.Connected));
+
+        using var hub = new PeripheralHub(bus, dispatcher);
+        var dev = new FakePeripheral("async-dev");
+        Assert.True(hub.Register(dev));
+        hub.StartAll();
+        dispatcher.Drain();
+        Assert.Equal(new[] { true }, events);
+
+        hub.Unregister("async-dev");
+        dispatcher.Drain();
+        Assert.Equal(new[] { true, false }, events);
+    }
 }

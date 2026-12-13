@@ -61,4 +61,32 @@ public sealed class TopicFreshnessTrackerTests
         Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.TechCoreMotionStateSync);
         Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.RobotInjuryStat);
     }
+
+    [Fact]
+    public void ConditionalTopicsStayFreshAfterStopping()
+    {
+        var now = 200.0;
+        var tracker = new TopicFreshnessTracker(() => now);
+        tracker.MarkConnected();
+
+        tracker.RecordReceived(Rm2027Topics.RobotInjuryStat);
+        tracker.RecordReceived(Rm2027Topics.TechCoreMotionStateSync);
+        tracker.RecordReceived(Rm2027Topics.GlobalSpecialMechanism);
+        tracker.RecordReceived(Rm2027Topics.RobotRespawnStatus);
+        tracker.RecordReceived(Rm2027Topics.RobotPerformanceSelectionSync);
+        Assert.Empty(tracker.Evaluate());
+
+        now += 10.0;
+        var changes = tracker.Evaluate();
+        Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.RobotInjuryStat);
+        Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.TechCoreMotionStateSync);
+        Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.GlobalSpecialMechanism);
+        Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.RobotRespawnStatus);
+        Assert.DoesNotContain(changes, c => c.Topic == Rm2027Topics.RobotPerformanceSelectionSync);
+        Assert.False(tracker.IsTopicStale(Rm2027Topics.RobotInjuryStat));
+        Assert.False(tracker.IsTopicStale(Rm2027Topics.TechCoreMotionStateSync));
+        Assert.False(tracker.IsTopicStale(Rm2027Topics.GlobalSpecialMechanism));
+        Assert.False(tracker.IsTopicStale(Rm2027Topics.RobotRespawnStatus));
+        Assert.False(tracker.IsTopicStale(Rm2027Topics.RobotPerformanceSelectionSync));
+    }
 }

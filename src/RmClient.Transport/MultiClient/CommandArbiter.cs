@@ -327,7 +327,22 @@ public sealed class CommandArbiter
             _recentCommands[key] = now;
         }
 
-        var result = execute();
+        CommandDispatchResult result;
+        try
+        {
+            result = execute();
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                if (_recentCommands.TryGetValue(key, out var recordedAt) && recordedAt.Equals(now))
+                {
+                    _recentCommands.Remove(key);
+                }
+            }
+            throw;
+        }
         if (!result.Accepted)
         {
             lock (_gate)

@@ -56,6 +56,20 @@ function Invoke-Checked {
     }
 }
 
+function Invoke-Godot {
+    param(
+        [string]$GodotBin,
+        [string[]]$ArgumentList
+    )
+    $quoted = ($ArgumentList | ForEach-Object {
+        if ($_ -match '\s') { "`"$_`"" } else { $_ }
+    }) -join ' '
+    $proc = Start-Process -FilePath $GodotBin -ArgumentList $quoted -Wait -PassThru -NoNewWindow
+    if ($proc.ExitCode -ne 0) {
+        throw "Godot failed with exit code $($proc.ExitCode): $GodotBin $quoted"
+    }
+}
+
 function Ensure-WindowsExportTemplates([string]$TemplatesDir, [string]$CacheRoot) {
     $required = @(
         "windows_release_x86_64.exe",
@@ -73,19 +87,43 @@ function Ensure-WindowsExportTemplates([string]$TemplatesDir, [string]$CacheRoot
 
     $wslHasTpz = $false
     if (Get-Command "wsl" -ErrorAction SilentlyContinue) {
-        $null = wsl -d Ubuntu-24.04 -- bash -c 'test -s "$HOME/.cache/rm27-release-build/Godot_v4.7.2-stable_mono_export_templates.tpz"' 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $wslHasTpz = $true
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $null = wsl -d Ubuntu-24.04 -- bash -c 'test -s "$HOME/.cache/rm27-release-build/Godot_v4.7.2-stable_mono_export_templates.tpz"' 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $wslHasTpz = $true
+            }
+        }
+        finally {
+            $ErrorActionPreference = $prevPref
         }
     }
 
     if ($wslHasTpz) {
         $winPathForward = ($TemplatesDir -replace '\\', '/')
-        $wslDest = wsl -d Ubuntu-24.04 -- wslpath -u "$winPathForward"
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($wslDest)) {
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $wslDestLines = wsl -d Ubuntu-24.04 -- wslpath -u "$winPathForward" 2>$null
+            $wslExit = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevPref
+        }
+        $wslDest = ($wslDestLines | Where-Object { $_ -match '^/' } | Select-Object -Last 1)
+        if ($wslExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($wslDest)) {
             $wslDest = $wslDest.Trim()
-            wsl -d Ubuntu-24.04 -- bash -c "unzip -oq -j `"`$HOME/.cache/rm27-release-build/Godot_v4.7.2-stable_mono_export_templates.tpz`" `"templates/windows_*x86_64*.exe`" `"templates/version.txt`" -d `"$wslDest`""
-            if ($LASTEXITCODE -eq 0) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                wsl -d Ubuntu-24.04 -- bash -c 'unzip -oq -j "$HOME/.cache/rm27-release-build/Godot_v4.7.2-stable_mono_export_templates.tpz" "templates/windows_*x86_64*.exe" "templates/version.txt" -d "$1"' _ "$wslDest" 2>$null
+                $unzipExit = $LASTEXITCODE
+            }
+            finally {
+                $ErrorActionPreference = $prevPref
+            }
+            if ($unzipExit -eq 0) {
                 return
             }
         }
@@ -96,7 +134,14 @@ function Ensure-WindowsExportTemplates([string]$TemplatesDir, [string]$CacheRoot
     if (-not (Test-Path $tpzPath -PathType Leaf)) {
         New-Item -ItemType Directory -Force -Path $CacheRoot | Out-Null
         Write-Host "Downloading export templates from $tpzUrl ..."
-        Invoke-WebRequest -Uri $tpzUrl -OutFile "$tpzPath.part"
+        $prevProg = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            Invoke-WebRequest -Uri $tpzUrl -OutFile "$tpzPath.part"
+        }
+        finally {
+            $ProgressPreference = $prevProg
+        }
         Move-Item -Force "$tpzPath.part" $tpzPath
     }
 
@@ -176,8 +221,8 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($presetsPath, ($presetsContent -replace "`r`n", "`n"), $utf8NoBom)
 
-    Invoke-Checked $godotBin @("--headless", "--path", $appDir, "--import")
-    Invoke-Checked $godotBin @("--headless", "--path", $appDir, "--export-release", "Windows Desktop", (Join-Path $appStage "RmClient.exe"))
+    Invoke-Godot $godotBin @("--headless", "--path", $appDir, "--import")
+    Invoke-Godot $godotBin @("--headless", "--path", $appDir, "--export-release", "Windows Desktop", (Join-Path $appStage "RmClient.exe"))
 }
 finally {
     if (-not $hadPresets -and (Test-Path $presetsPath)) {

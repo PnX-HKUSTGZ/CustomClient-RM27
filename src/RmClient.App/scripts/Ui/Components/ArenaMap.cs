@@ -225,6 +225,10 @@ public partial class ArenaMap : Control
 
     private void OnMarkersChanged()
     {
+        if (!IsInstanceValid(this))
+        {
+            return;
+        }
         MarkersChanged?.Invoke();
         if (IsVisibleInTree())
         {

@@ -597,6 +597,53 @@ public sealed class LocalRelayMultiClientTests
         await WaitUntilAsync(() => replicaStore.State.RoundIndex == 2 && replicaStore.State.RemainingSeconds == 180, TimeSpan.FromSeconds(3));
     }
 
+    [Fact]
+    public async Task LateJoiningReplicaReceivesCachedTriggeredSyncTopicsSnapshot()
+    {
+        var stubTransport = new StubLiveTransport();
+        var primaryId = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Primary);
+        using var server = new LocalRelayServer(new CommandArbiter(stubTransport, primaryId.InstanceId), 0, IPAddress.Loopback);
+        server.Start();
+
+        server.BroadcastDownlink(Rm2027Topics.RobotRespawnStatus, new RobotRespawnStatus
+        {
+            IsPendingRespawn = true,
+            CurrentRespawnProgress = 42,
+            TotalRespawnProgress = 100,
+            CanFreeRespawn = true,
+            GoldCostForRespawn = 120,
+            CanPayForRespawn = true,
+        }.ToByteArray());
+        server.BroadcastDownlink(Rm2027Topics.RuneStatusSync, new RuneStatusSync
+        {
+            RuneStatus = 2,
+            ActivatedArms = 3,
+            AverageRings = 7.5f,
+        }.ToByteArray());
+        server.BroadcastDownlink(Rm2027Topics.SentryStatusSync, new SentryStatusSync
+        {
+            PostureId = 2,
+            IsWeakened = true,
+        }.ToByteArray());
+
+        var replicaStore = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var replicaId = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary);
+        using var replica = new ReplicaTelemetrySource(
+            replicaStore,
+            new ImmediateDispatcher(),
+            replicaId,
+            "127.0.0.1",
+            server.BoundPort);
+        replica.Start();
+
+        await WaitUntilAsync(() =>
+            replicaStore.State.IsPendingRespawn
+            && replicaStore.State.RespawnProgress == 42
+            && replicaStore.State.Rune.RuneStatus == 2
+            && replicaStore.State.Sentry.PostureId == 2,
+            TimeSpan.FromSeconds(3));
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         var sw = Stopwatch.StartNew();

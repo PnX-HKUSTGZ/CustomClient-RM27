@@ -11,8 +11,6 @@ namespace RmClient.App.Bootstrap;
 /// </summary>
 public sealed class GodotMainThreadDispatcher : IMainThreadDispatcher
 {
-    private const int MaxActionsPerDrain = 256;
-
     private readonly ConcurrentQueue<Action> _pending = new();
     private readonly Callable _drainCallable;
     private int _drainScheduled;
@@ -52,11 +50,8 @@ public sealed class GodotMainThreadDispatcher : IMainThreadDispatcher
         Interlocked.Exchange(ref _drainScheduled, 0);
         try
         {
-            var budget = Math.Clamp(_pending.Count, 1, MaxActionsPerDrain);
-            var processed = 0;
-            while (!_shuttingDown && processed < budget && _pending.TryDequeue(out var action))
+            while (!_shuttingDown && _pending.TryDequeue(out var action))
             {
-                processed++;
                 action();
             }
         }

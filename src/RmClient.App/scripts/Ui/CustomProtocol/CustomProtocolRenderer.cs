@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using Godot;
 using RmClient.App.Theme;
@@ -292,7 +293,7 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
                 var fontSize = Math.Clamp((int)(p.DetailsA * strokeScale), 10, 64);
                 var digits = p.DetailsB == 0 ? 3 : Math.Clamp((int)p.DetailsB, 1, 6);
                 var pos = start + new Vector2(0f, font.GetAscent(fontSize));
-                DrawString(font, pos, value.ToString($"F{digits}"), HorizontalAlignment.Left, -1, fontSize, color);
+                DrawString(font, pos, value.ToString($"F{digits}", CultureInfo.InvariantCulture), HorizontalAlignment.Left, -1, fontSize, color);
                 break;
             }
 

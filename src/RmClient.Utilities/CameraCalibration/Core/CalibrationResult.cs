@@ -32,7 +32,7 @@ public sealed record CalibrationResult(int Version, CircleBoard Board, int Width
             File.WriteAllText(temp, JsonSerializer.Serialize(this, Json));
             File.Move(temp, path, true);
         }
-        finally { File.Delete(temp); }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
     public static CalibrationResult Load(string path)

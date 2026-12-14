@@ -52,12 +52,12 @@ public sealed class UserSettingsTests
         Assert.Equal(100f, data.Sensitivity);
         Assert.Equal(50f, data.Volume);
         Assert.Equal(1000, data.FpsLimit);
-        Assert.Equal(65535, data.VideoPort);
+        Assert.Equal(3334, data.VideoPort);
         Assert.Equal("0.0.0.0", data.VideoBindAddress);
         Assert.Equal("192.168.12.1", data.VideoSourceAddress);
         Assert.Equal("software", data.VideoDecoder);
         Assert.Equal("auto", data.VideoTransfer);
-        Assert.Equal("官方客户端", data.ControlSource);
+        Assert.Equal("自定义终端", data.ControlSource);
     }
 
     [Fact]
@@ -608,11 +608,21 @@ public sealed class UserSettingsTests
         var data = new UserSettingsData();
         data.ApplyRawValues(new Dictionary<string, object?>
         {
-            ["hotkey.map"] = "W",
+            [UserSettingsData.CustomHotkeyPrefix + "map"] = "W",
+            [UserSettingsData.CustomHotkeyPrefix + "settings"] = "Ctrl+Shift",
+            [UserSettingsData.CustomHotkeyPrefix + "rune"] = "Alt",
+            [UserSettingsData.CustomHotkeyPrefix + "help"] = "Ctrl+A+B",
             ["sensitivity"] = float.NaN,
             ["mqtt_host"] = "10.0.0.2",
         });
         Assert.Equal("M", data.GetHotkey("map"));
+        Assert.Equal("P", data.GetHotkey("settings"));
+        Assert.Equal("U", data.GetHotkey("rune"));
+        Assert.Equal("F12", data.GetHotkey("help"));
+        Assert.True(UserSettingsData.IsCombatControlKey("Control"));
+        Assert.True(HotkeyRules.IsDisallowedKey("Ctrl+Shift"));
+        Assert.True(HotkeyRules.IsDisallowedKey("Alt"));
+        Assert.Equal(string.Empty, HotkeyRules.NormalizeCanonical("Ctrl+A+B"));
         Assert.True(float.IsFinite(data.Sensitivity));
 
         var raw = data.ToRawValues();

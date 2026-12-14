@@ -28,6 +28,7 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
     private CheckButton _lanHubIsHost = null!;
 
     private OptionButton _clientRoleChoice = null!;
+    private bool _mqttNetworkErrorPending;
     private LineEdit _relayHost = null!;
     private LineEdit _relayPort = null!;
     private Label _relayStatus = null!;
@@ -145,7 +146,7 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
 
         _isCommanderToggle = SettingsUiBuilder.CreateToggle(
             right,
-            "本机设为指挥手客户端",
+            "本机设为指挥手终端",
             pressed => UpdateSetting(cfg => cfg.IsCommanderClient = pressed),
             fontSize: 16);
         _commanderOnlyBroadcastToggle = SettingsUiBuilder.CreateToggle(
@@ -260,11 +261,13 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
         {
             return;
         }
-        if (enabled && !ApplyMqttNetworkFields())
+        if (enabled && (_mqttNetworkErrorPending || !ApplyMqttNetworkFields()))
         {
+            _mqttNetworkErrorPending = false;
             _mqttEnabled.SetPressedNoSignal(false);
             return;
         }
+        _mqttNetworkErrorPending = false;
         settings.Current.MqttEnabled = enabled;
         Ctx.ScheduleSave();
     }
@@ -283,6 +286,7 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
         var rawHost = _mqttHost.Text.Trim();
         var rawPortValid = int.TryParse(_mqttPort.Text.Trim(), out var parsedPort) && parsedPort is >= 1 and <= 65535;
         var allValid = UserSettingsData.IsValidHost(rawHost) && rawPortValid;
+        _mqttNetworkErrorPending = !allValid;
         var changed = false;
         changed |= SettingsUiBuilder.TryApplyStringField(
             _mqttHost, settings.Current.MqttHost, UserSettingsData.IsValidHost,

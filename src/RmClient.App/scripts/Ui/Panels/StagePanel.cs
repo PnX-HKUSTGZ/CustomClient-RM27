@@ -11,7 +11,7 @@ public partial class StagePanel : TerminalPanel
 {
     private static readonly string[] DartTargets =
     {
-        "前哨站",
+        "前哨",
         "固定目标",
         "随机固定目标",
         "随机移动目标",
@@ -31,6 +31,7 @@ public partial class StagePanel : TerminalPanel
     private Button _dartLaunchButton = null!;
     private bool _dartMode;
     private int _selectedDartTarget = 1;
+    private bool _enemyBaseSampled;
     private RuneStatusUpdatedEvent? _lastRuneStatus;
 
     public bool IsDartMode => _dartMode;
@@ -41,8 +42,18 @@ public partial class StagePanel : TerminalPanel
         SubscribeRefresh<MatchClockUpdatedEvent>();
         SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<ActiveRobotChangedEvent>();
-        SubscribeRefresh<BaseHealthUpdatedEvent>();
-        SubscribeRefresh<DartStatusUpdatedEvent>();
+        Subscribe<BaseHealthUpdatedEvent>(e =>
+        {
+            if (Store is not null)
+            {
+                var enemySide = Store.State.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+                if (e.Side == enemySide)
+                {
+                    _enemyBaseSampled = true;
+                }
+            }
+            RefreshIfReady();
+        });
         Subscribe<RuneStatusUpdatedEvent>(e =>
         {
             _lastRuneStatus = e;
@@ -52,6 +63,7 @@ public partial class StagePanel : TerminalPanel
         {
             _lastRuneStatus = null;
             _selectedDartTarget = 1;
+            _enemyBaseSampled = false;
             RefreshIfReady();
         });
     }
@@ -105,15 +117,33 @@ public partial class StagePanel : TerminalPanel
         RefreshIfReady();
     }
 
+    private bool IsEnemyOutpostAlive(MatchState state)
+    {
+        var enemySide = state.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+        var enemy = state.GetTeam(enemySide);
+        if (state.IsLiveMode && !_enemyBaseSampled && enemy.OutpostHealth == 0 && enemy.BaseHealth == 0)
+        {
+            return true;
+        }
+        return enemy.OutpostHealth > 0;
+    }
+
     public void CycleDartTarget()
     {
         if (Store is null)
         {
             return;
         }
-        var enemySide = Store.State.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
-        var enemyOutpostAlive = Store.State.GetTeam(enemySide).OutpostHealth > 0;
-        _selectedDartTarget = enemyOutpostAlive ? 1 : (_selectedDartTarget % DartTargets.Length) + 1;
+        if (IsEnemyOutpostAlive(Store.State))
+        {
+            _selectedDartTarget = 1;
+        }
+        else
+        {
+            _selectedDartTarget = _selectedDartTarget < 2 || _selectedDartTarget >= DartTargets.Length
+                ? 2
+                : _selectedDartTarget + 1;
+        }
         RefreshIfReady();
     }
 
@@ -162,9 +192,8 @@ public partial class StagePanel : TerminalPanel
 
         if (_dartMode)
         {
-            var enemySide = state.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
-            var outpostAlive = state.GetTeam(enemySide).OutpostHealth > 0;
-            _selectedDartTarget = outpostAlive ? 1 : Math.Clamp(_selectedDartTarget, 1, DartTargets.Length);
+            var outpostAlive = IsEnemyOutpostAlive(state);
+            _selectedDartTarget = outpostAlive ? 1 : Math.Clamp(_selectedDartTarget < 2 ? 2 : _selectedDartTarget, 2, DartTargets.Length);
             var targetIndex = _selectedDartTarget - 1;
             _dartTargetChoice.Select(targetIndex);
             _dartTargetChoice.Disabled = outpostAlive;
@@ -176,7 +205,7 @@ public partial class StagePanel : TerminalPanel
                 2 => "已开启",
                 _ => "已关闭",
             };
-            var limitHint = outpostAlive ? "敌方前哨站存活，目标锁定为前哨站。" : "敌方前哨站已摧毁，可按 J 切换基地目标。";
+            var limitHint = outpostAlive ? "敌方前哨存活，目标锁定为前哨。" : "敌方前哨已摧毁，可按 J 切换基地目标。";
             _dartStatusLabel.Text = $"当前目标：{DartTargets[targetIndex]} · 闸门状态：{gateText} (同步目标 #{state.Dart.TargetId})\n{limitHint}";
             _dartGateButton.Text = gateOpen ? "关闭飞镖闸门" : "开启飞镖闸门（需二次确认）";
             return;

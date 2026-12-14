@@ -7,11 +7,18 @@ namespace rm {
 MediaSession::~MediaSession() { stop(); }
 bool MediaSession::start(const TransportConfig &network, const MediaConfig &media) {
     poll_stop();
-    if (!done_.load()) return false;
+    if (!done_.load()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        state_.error = "Previous session worker is still stopping";
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if(state_.upload_requested != state_.submitted_total+state_.upload_stale_before+
-            state_.upload_stale_after+state_.gpu_slot_drops+state_.upload_failures) return false;
+            state_.upload_stale_after+state_.gpu_slot_drops+state_.upload_failures) {
+            state_.error = "Previous surface uploads have not retired yet";
+            return false;
+        }
     }
     auto invalid = media.validate();
     if (!media.initial_parameters.empty() && !network.source_address && !media.initial_parameters_source)
@@ -90,6 +97,7 @@ std::optional<GraySample> MediaSession::take_gray_sample() {
 }
 void MediaSession::sample_gray(MediaConfig config) {
     config.transfer = "yuv";
+    CpuPreparer preparer(config);
     for (;;) {
         FrameLease source;
         uint64_t epoch;
@@ -103,7 +111,6 @@ void MediaSession::sample_gray(MediaConfig config) {
         GraySample sample;
         try {
             // Reuse the presenter's hardware download and visible-crop handling.
-            CpuPreparer preparer(config);
             auto frame = preparer.prepare(std::move(source));
             sample.info = frame->info;
             auto &plane = frame->planes.front();
@@ -116,12 +123,20 @@ void MediaSession::sample_gray(MediaConfig config) {
                 }
             }
         } catch (const std::exception &error) { sample.error = error.what(); }
+        catch (...) { sample.error = "Unexpected gray sampler failure"; }
         std::lock_guard<std::mutex> lock(mutex_);
         if (epoch == sample_epoch_ && !quit_.load()) {
             sample_result_ = std::move(sample);
             sample_state_ = SampleState::Ready;
         }
     }
+}
+MediaSession::QuickStatus MediaSession::quick_status() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return {
+        state_.state == "Stopping" || state_.state == "Stopped" || state_.state == "Faulted",
+        state_.gpu_disabled
+    };
 }
 MediaSnapshot MediaSession::snapshot() const {
     MediaSnapshot snapshot;
@@ -288,9 +303,12 @@ void MediaSession::run(MediaConfig config) noexcept {
                 }
                 if (sample_state_ == SampleState::Requested) {
                     if (!sampler_.joinable()) sampler_ = std::thread([this, config] { sample_gray(config); });
-                    sample_source_ = frame;
+                    // Exclusively route this decoded frame to the gray sampler so hardware frames
+                    // are never read back concurrently with CPU preparation or CUDA/GL upload.
+                    sample_source_ = std::move(frame);
                     sample_state_ = SampleState::Converting;
                     sample_ready_.notify_one();
+                    return;
                 }
                 epoch = preparation_epoch_;
                 gpu = config.transfer == "gpu" || (config.transfer == "auto" && !state_.gpu_disabled);
@@ -391,7 +409,11 @@ void MediaSession::run(MediaConfig config) noexcept {
         quit_.store(true); state_.error = "Unexpected decoder failure"; state_.state = "Faulted";
         discard_pending(Discard::Failure);
     }
-    quit_.store(true); prepare_ready_.notify_all();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        quit_.store(true);
+    }
+    prepare_ready_.notify_all();
     sample_ready_.notify_one();
     if (sampler_.joinable()) sampler_.join();
     if (preparer_.joinable()) preparer_.join();

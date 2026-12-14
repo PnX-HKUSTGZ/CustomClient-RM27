@@ -26,7 +26,8 @@ public sealed record VideoLinkStatus(
     float Fps,
     int FrameAgeMs,
     int Packets,
-    int Port);
+    int Port,
+    int SubmittedFrames = 0);
 
 /// <summary>
 /// Image-transmission adapter around the rm_video GDExtension
@@ -54,6 +55,7 @@ public partial class VideoLink : Node
     private VideoStreamConfig? _config;
     private bool _running;
     private long _stoppingSince = -1;
+    private bool _stopTimedOut;
     private double _elapsed;
     private ulong _rateClockMs;
     private int _lastDecoded;
@@ -81,6 +83,7 @@ public partial class VideoLink : Node
     }
 
     public bool IsRunning => _running;
+    public bool HasStopTimedOut => _stopTimedOut;
 
     public bool IsStopping => _stoppingSince >= 0;
 
@@ -113,7 +116,7 @@ public partial class VideoLink : Node
             Publish(CreateIdleStatus("视频组件未加载"));
             return false;
         }
-        if (_running || _stoppingSince >= 0)
+        if (_running || _stoppingSince >= 0 || _stopTimedOut)
         {
             return false;
         }
@@ -124,7 +127,6 @@ public partial class VideoLink : Node
             return false;
         }
 
-        _config = config;
         ApplyParameterCache(native);
         foreach (var surface in _surfaces)
         {
@@ -141,6 +143,7 @@ public partial class VideoLink : Node
         _submitFps = 0f;
         _rateClockMs = Time.GetTicksMsec();
         _running = _session.Call("start", native).AsBool();
+        _config = _running ? config : null;
         Poll();
         return _running;
     }
@@ -223,6 +226,13 @@ public partial class VideoLink : Node
         }
         if (releaseSession)
         {
+            foreach (var surface in _surfaces)
+            {
+                if (IsInstanceValid(surface))
+                {
+                    surface.Call("set_session", default(Variant));
+                }
+            }
             _surfaces.Clear();
             if (_session is not RefCounted)
             {
@@ -248,6 +258,7 @@ public partial class VideoLink : Node
             if (stopTerminal || waited >= StopDeadlineMs)
             {
                 _stoppingSince = -1;
+                _stopTimedOut = !stopTerminal;
                 var note = stopTerminal ? string.Empty : "停止超时，资源保留至进程退出";
                 var err = !string.IsNullOrEmpty(note) ? note : GetString(data, "render_retirement_error");
                 Publish(CreateIdleStatus("已停止", err));
@@ -263,6 +274,7 @@ public partial class VideoLink : Node
         var error = GetString(data, "error");
         var live = _running && age >= 0 && age < LiveFrameAgeMs && state != "Faulted";
         var packets = GetInt(data, "packets");
+        var submittedFrames = GetInt(data, "submitted_total");
         var boundPort = GetInt(data, "bound_port", _config?.Port ?? 3334);
 
         string label;
@@ -313,7 +325,8 @@ public partial class VideoLink : Node
             Fps: _submitFps,
             FrameAgeMs: age,
             Packets: packets,
-            Port: boundPort));
+            Port: boundPort,
+            SubmittedFrames: submittedFrames));
     }
 
     private void UpdateRates(GodotDict data)

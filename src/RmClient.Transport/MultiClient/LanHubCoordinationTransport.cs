@@ -137,7 +137,7 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
                 var ct = _cts.Token;
                 var sessionId = Interlocked.Increment(ref _sessionId);
                 IsActive = true;
-                _workerTask = Task.Run(() => AcceptLoopAsync(listener, sessionId, ct), ct);
+                _workerTask = Task.Run(() => AcceptLoopAsync(listener, sessionId, ct), CancellationToken.None);
             }
             else
             {
@@ -158,7 +158,7 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
                 var ct = _cts.Token;
                 var sessionId = Interlocked.Increment(ref _sessionId);
                 IsActive = true;
-                _workerTask = Task.Run(() => ClientConnectLoopAsync(sessionId, ct), ct);
+                _workerTask = Task.Run(() => ClientConnectLoopAsync(sessionId, ct), CancellationToken.None);
             }
         }
     }
@@ -294,19 +294,7 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
             return;
         }
 
-        var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
-        if (ReferenceEquals(completed, shutdownTask))
-        {
-            cts?.Dispose();
-        }
-        else if (cts is not null)
-        {
-            _ = shutdownTask.ContinueWith(
-                _ => cts.Dispose(),
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+        await TransportShutdown.AwaitAndDisposeCtsAsync(shutdownTask, cts, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
     }
 
     private void EnqueueOutbound(byte[] frame, long excludeClientId)
@@ -549,8 +537,12 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
                 {
                     return;
                 }
-                _store.ApplyTacticalMacro(signal);
-                _store.Bus.Publish(new TacticalMacroReceivedEvent(signal));
+                var now = _store.NowUnixSeconds();
+                var normalized = signal.ExpiresAtUnixSeconds <= now || signal.ExpiresAtUnixSeconds > now + MapClickCoordinationTransport.DefaultMacroTtlSeconds
+                    ? signal with { ExpiresAtUnixSeconds = now + MapClickCoordinationTransport.DefaultMacroTtlSeconds }
+                    : signal;
+                _store.ApplyTacticalMacro(normalized, now);
+                _store.Bus.Publish(new TacticalMacroReceivedEvent(normalized));
             });
             return true;
         }
@@ -562,7 +554,11 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
                 {
                     return;
                 }
-                _store.UpdatePeerAimSummary(summary);
+                var now = _store.NowUnixSeconds();
+                var normalized = Math.Abs(now - summary.UpdatedUnixSeconds) > TeamCoordinationState.PeerAimTtlSeconds
+                    ? summary with { UpdatedUnixSeconds = now }
+                    : summary;
+                _store.UpdatePeerAimSummary(normalized);
             });
             return true;
         }
@@ -587,11 +583,6 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
     public static byte[] EncodeMacro(TacticalMacroSignal s)
     {
         var note = s.Note ?? string.Empty;
-        // Carry spin in the note so both legacy and current peers can receive the macro.
-        if (s.IsHighSpeedSpin && (!note.Contains("陀螺", StringComparison.Ordinal) || Encoding.UTF8.GetByteCount(note) > 255))
-        {
-            note = $"[陀螺] {note}";
-        }
         var noteBytes = Encoding.UTF8.GetBytes(note);
         var noteLen = Math.Min(noteBytes.Length, 255);
         if (noteLen < noteBytes.Length)
@@ -601,8 +592,8 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
                 noteLen--;
             }
         }
-        // 1 (Kind) + 4 (Sender) + 4 (Enemy) + 4 (X) + 4 (Y) + 8 (Clock) + 8 (Expires) + 1 (NoteLen) + noteLen
-        var buf = new byte[34 + noteLen];
+        // 1 (Kind) + 4 (Sender) + 4 (Enemy) + 4 (X) + 4 (Y) + 8 (Clock) + 8 (Expires) + 1 (NoteLen) + noteLen + 1 (Flags)
+        var buf = new byte[35 + noteLen];
         buf[0] = (byte)s.Kind;
         BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(1, 4), s.SenderRobotId);
         BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(5, 4), s.EnemyId);
@@ -615,6 +606,7 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
         {
             noteBytes.AsSpan(0, noteLen).CopyTo(buf.AsSpan(34));
         }
+        buf[34 + noteLen] = s.IsHighSpeedSpin ? (byte)1 : (byte)0;
         return buf;
     }
 
@@ -646,8 +638,9 @@ public sealed class LanHubCoordinationTransport : ICoordinationTransport, IAsync
             return false;
         }
         var note = noteLen > 0 ? Encoding.UTF8.GetString(data.Slice(34, noteLen)) : string.Empty;
-        var isSpin = (data.Length == 35 + noteLen && (data[34 + noteLen] & 1) != 0)
-            || note.Contains("陀螺", StringComparison.Ordinal);
+        var isSpin = data.Length == 35 + noteLen
+            ? (data[34 + noteLen] & 1) != 0
+            : note.Contains("陀螺", StringComparison.Ordinal);
         signal = new TacticalMacroSignal(
             kind,
             sender,

@@ -126,29 +126,26 @@ public static class Rm2027Topics
             Down(GameStatus, 5.0, 5.0, isTriggered: false, isCoreHeartbeat: true),
             Down(GlobalUnitStatus, 1.0, 1.0, isTriggered: false, isCoreHeartbeat: true),
             Down(GlobalLogisticsStatus, 1.0, 1.0, isTriggered: false),
-            Down(GlobalSpecialMechanism, 1.0, 1.0, isTriggered: false),
+            // Conditional/role-specific 1Hz sync topics stop outside active windows or across robot switches.
+            Down(GlobalSpecialMechanism, 1.0, 1.0, isTriggered: true),
             Down(Event, 0.0, 0.0, isTriggered: true),
-            // RobotInjuryStat is only pushed on damage/death windows, so keep triggered semantics to avoid false stale flags.
-            Down(RobotInjuryStat, 1.0, 1.0, isTriggered: true, cacheInRelaySnapshot: true),
-            Down(RobotRespawnStatus, 1.0, 1.0, isTriggered: false),
+            Down(RobotInjuryStat, 1.0, 1.0, isTriggered: true),
+            Down(RobotRespawnStatus, 1.0, 1.0, isTriggered: true),
             Down(RobotStaticStatus, 1.0, 1.0, isTriggered: false, isCoreHeartbeat: true),
             Down(RobotDynamicStatus, 10.0, 10.0, isTriggered: false, isCoreHeartbeat: true),
             Down(RobotModuleStatus, 1.0, 1.0, isTriggered: false),
             Down(RobotPosition, 1.0, 1.0, isTriggered: false),
-            // Buff starts on trigger and repeats at 1Hz only while active, so keep triggered semantics to avoid false stale flags.
             Down(Buff, 1.0, 1.0, isTriggered: true),
             Down(PenaltyInfo, 0.0, 0.0, isTriggered: true),
             Down(RobotPathPlanInfo, 0.0, 0.0, isTriggered: true),
             Down(MapClickInfo, 0.0, 0.0, isTriggered: true),
-            Down(RadarInfoToClient, 0.0, 0.0, isTriggered: true, cacheInRelaySnapshot: true),
-            // CustomByteBlock (0x0310) is robot-initiated on demand rather than a continuous match heartbeat.
+            Down(RadarInfoToClient, 0.0, 0.0, isTriggered: true),
             Down(CustomByteBlock, 0.0, 50.0, isTriggered: true),
-            // TechCoreMotionStateSync is only active during Heavy robot assembly windows.
-            Down(TechCoreMotionStateSync, 1.0, 1.0, isTriggered: true, cacheInRelaySnapshot: true),
-            Down(RobotPerformanceSelectionSync, 1.0, 1.0, isTriggered: false),
-            Down(RuneStatusSync, 1.0, 1.0, isTriggered: false),
-            Down(SentryStatusSync, 1.0, 1.0, isTriggered: false),
-            Down(DartSelectTargetStatusSync, 1.0, 1.0, isTriggered: false),
+            Down(TechCoreMotionStateSync, 1.0, 1.0, isTriggered: true),
+            Down(RobotPerformanceSelectionSync, 1.0, 1.0, isTriggered: true),
+            Down(RuneStatusSync, 1.0, 1.0, isTriggered: true),
+            Down(SentryStatusSync, 1.0, 1.0, isTriggered: true),
+            Down(DartSelectTargetStatusSync, 1.0, 1.0, isTriggered: true),
             Down(SentryCtrlResult, 0.0, 0.0, isTriggered: true),
         };
 

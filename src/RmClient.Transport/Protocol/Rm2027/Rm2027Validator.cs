@@ -59,7 +59,7 @@ public static class Rm2027Validator
                 return ValidationResult.Ok();
 
             case MapClickInfo m:
-                if (m.RobotId.Length != MapClickRobotIdBytes)
+                if (m.RobotId.Length != MapClickRobotIdBytes && !(m.IsSendAll != 0 && m.RobotId.Length == 0))
                 {
                     return ValidationResult.Fail($"MapClickInfo.robot_id length {m.RobotId.Length} must be {MapClickRobotIdBytes} bytes (§2.2.17)");
                 }
@@ -99,7 +99,7 @@ public static class Rm2027Validator
                 {
                     return ValidationResult.Fail($"AssemblyCommand.operation {m.Operation} 必须在 0..2 之间 (§2.2.21)");
                 }
-                if (m.Difficulty is < 1 or > 4)
+                if (m.Operation == 1 ? m.Difficulty is < 1 or > 4 : m.Difficulty > 4)
                 {
                     return ValidationResult.Fail($"AssemblyCommand.difficulty {m.Difficulty} 必须在 1..4 之间 (§2.2.21)");
                 }

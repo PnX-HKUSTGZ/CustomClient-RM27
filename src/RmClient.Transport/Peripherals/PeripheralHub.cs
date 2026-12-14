@@ -61,7 +61,7 @@ public sealed class PeripheralHub : IDisposable
         Action<bool> onConnection = connected =>
             _dispatcher.Post(() =>
             {
-                if (!IsDisposed && entry is not null && !Volatile.Read(ref entry.Unregistered))
+                if (!IsDisposed && entry is not null && (!Volatile.Read(ref entry.Unregistered) || !connected))
                     _bus.Publish(new PeripheralConnectionChangedEvent(id, connected));
             });
         Action<string, object?> onInput = (channel, value) =>
@@ -183,12 +183,23 @@ public sealed class PeripheralHub : IDisposable
             {
                 continue;
             }
-            if (!entry.Source.Start())
+            try
+            {
+                if (!entry.Source.Start())
+                {
+                    _dispatcher.Post(() =>
+                    {
+                        if (!IsDisposed && !Volatile.Read(ref entry.Unregistered))
+                            _bus.Publish(new PeripheralFaultEvent(entry.Source.PeripheralId, "外设启动失败"));
+                    });
+                }
+            }
+            catch (Exception ex)
             {
                 _dispatcher.Post(() =>
                 {
                     if (!IsDisposed && !Volatile.Read(ref entry.Unregistered))
-                        _bus.Publish(new PeripheralFaultEvent(entry.Source.PeripheralId, "外设启动失败"));
+                        _bus.Publish(new PeripheralFaultEvent(entry.Source.PeripheralId, $"外设启动异常: {ex.Message}"));
                 });
             }
         }

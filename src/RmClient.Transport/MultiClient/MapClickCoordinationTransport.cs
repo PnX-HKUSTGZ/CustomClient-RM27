@@ -9,7 +9,7 @@ namespace RmClient.Transport.MultiClient;
 
 /// <summary>
 /// Competition-compliant cross-vehicle coordination transport riding on RM2027 MapClickCmd/MapClickInfo
-/// ASCII tactical macro codes ('F'/'E'/'B'/'H'). Never opens any network listener or port.
+/// ASCII tactical macro codes ('F'/'E'/'L'/'H'). Never opens any network listener or port.
 /// </summary>
 public sealed class MapClickCoordinationTransport : ICoordinationTransport
 {
@@ -99,7 +99,7 @@ public sealed class MapClickCoordinationTransport : ICoordinationTransport
 
         var localEnemyId = Rm2027Ids.TryParseProtocolRobotId(e.EnemyId, out _, out var parsedId)
             ? parsedId
-            : Math.Max(0, e.EnemyId);
+            : 0;
 
         var now = _store.NowUnixSeconds();
         var recent = _store.State.TeamCoordination.RecentMacros;

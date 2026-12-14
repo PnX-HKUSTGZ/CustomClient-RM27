@@ -47,6 +47,25 @@ internal sealed class RelayTelemetrySnapshot
         }
     }
 
+    public static bool IsCacheableTopic(string topic) => topic is
+        Rm2027Topics.GameStatus
+        or Rm2027Topics.GlobalUnitStatus
+        or Rm2027Topics.GlobalLogisticsStatus
+        or Rm2027Topics.GlobalSpecialMechanism
+        or Rm2027Topics.RobotInjuryStat
+        or Rm2027Topics.RobotRespawnStatus
+        or Rm2027Topics.RobotStaticStatus
+        or Rm2027Topics.RobotDynamicStatus
+        or Rm2027Topics.RobotModuleStatus
+        or Rm2027Topics.RobotPosition
+        or Rm2027Topics.Buff
+        or Rm2027Topics.RadarInfoToClient
+        or Rm2027Topics.TechCoreMotionStateSync
+        or Rm2027Topics.RobotPerformanceSelectionSync
+        or Rm2027Topics.RuneStatusSync
+        or Rm2027Topics.SentryStatusSync
+        or Rm2027Topics.DartSelectTargetStatusSync;
+
     public void Observe(string topic, byte[] payload, long receivedAt)
     {
         if (Rm2027Topics.TryGetMetadata(topic, out var meta) && !meta.CacheInRelaySnapshot)
@@ -366,6 +385,7 @@ internal sealed class RelayTelemetrySnapshot
             _entries.Remove((Rm2027Topics.GlobalLogisticsStatus, 0));
             _entries.Remove((Rm2027Topics.GlobalSpecialMechanism, 0));
             _entries.Remove((Rm2027Topics.TechCoreMotionStateSync, 0));
+            _entries.Remove((Rm2027Topics.RuneStatusSync, 0));
             _entries.Remove((Rm2027Topics.RadarInfoToClient, 0));
             if (_entries.TryGetValue((Rm2027Topics.GlobalUnitStatus, 0), out var unitEntry)
                 && unitEntry.Merged is GlobalUnitStatus cachedUnits)
@@ -395,6 +415,16 @@ internal sealed class RelayTelemetrySnapshot
         SwapOptionalUInt32(
             units.HasTotalCPAlly, units.TotalCPAlly, v => units.TotalCPAlly = v, units.ClearTotalCPAlly,
             units.HasTotalCPEnemy, units.TotalCPEnemy, v => units.TotalCPEnemy = v, units.ClearTotalCPEnemy);
+
+        // RM2027 §2.2.4: outpost_R_status / outpost_B_status are fixed field sides whose 1..4 values are ally/enemy relative (1<->4, 2<->3).
+        if (units.HasOutpostRStatus)
+        {
+            units.OutpostRStatus = MirrorOutpostControlStatus(units.OutpostRStatus);
+        }
+        if (units.HasOutpostBStatus)
+        {
+            units.OutpostBStatus = MirrorOutpostControlStatus(units.OutpostBStatus);
+        }
 
         // Ally bullets belong to the previous active team and do not describe the new active team.
         units.RobotBullets.Clear();
@@ -429,6 +459,8 @@ internal sealed class RelayTelemetrySnapshot
             units.RobotHealth.Clear();
         }
     }
+
+    private static uint MirrorOutpostControlStatus(uint status) => status is >= 1 and <= 4 ? 5u - status : status;
 
     private static void SwapOptionalUInt32(
         bool hasA, uint valA, Action<uint> setA, Action clearA,
@@ -482,15 +514,16 @@ internal sealed class RelayTelemetrySnapshot
     {
         if ((update.HasX && !float.IsFinite(update.X)) || (update.HasY && !float.IsFinite(update.Y)))
         {
-            return;
+            update.ClearX();
+            update.ClearY();
         }
         if (update.HasYaw && !float.IsFinite(update.Yaw))
         {
             update.ClearYaw();
-            if (!update.HasX && !update.HasY)
-            {
-                return;
-            }
+        }
+        if (!update.HasX && !update.HasY && !update.HasYaw)
+        {
+            return;
         }
 
         uint unit;

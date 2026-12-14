@@ -79,15 +79,20 @@ public static class VehicleProfileRegistry
             return baseProfile;
         }
 
+        var localId = robotId >= 100 ? robotId - 100 : robotId;
         var left = baseProfile.UpperLeftWidgetId;
         var right = baseProfile.UpperRightWidgetId;
 
-        if (slotOverrides.TryGetValue($"{robotId}.upper_left", out var leftOverride) && !string.IsNullOrWhiteSpace(leftOverride))
+        if ((slotOverrides.TryGetValue($"{robotId}.upper_left", out var leftOverride)
+                || (localId != robotId && slotOverrides.TryGetValue($"{localId}.upper_left", out leftOverride)))
+            && !string.IsNullOrWhiteSpace(leftOverride))
         {
             var trimmed = leftOverride.Trim();
             left = string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
         }
-        if (slotOverrides.TryGetValue($"{robotId}.upper_right", out var rightOverride) && !string.IsNullOrWhiteSpace(rightOverride))
+        if ((slotOverrides.TryGetValue($"{robotId}.upper_right", out var rightOverride)
+                || (localId != robotId && slotOverrides.TryGetValue($"{localId}.upper_right", out rightOverride)))
+            && !string.IsNullOrWhiteSpace(rightOverride))
         {
             var trimmed = rightOverride.Trim();
             right = string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase) ? null : trimmed;

@@ -77,6 +77,7 @@ public partial class HudLayoutEditOverlay : Control
         BuildPanelQuickBar();
         BuildToolbar();
         UpdateQuickBarSelection();
+        Resized += OnOverlayResized;
     }
 
     public void Initialize(HudLayoutController controller, UserSettingsService settings)
@@ -87,7 +88,29 @@ public partial class HudLayoutEditOverlay : Control
 
     public override void _ExitTree()
     {
+        Resized -= OnOverlayResized;
         FlushPendingLayoutSave();
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what == MainLoop.NotificationApplicationFocusOut && _draggingId is not null)
+        {
+            _draggingId = null;
+            _snappedCenterX = false;
+            _snappedCenterY = false;
+            MouseDefaultCursorShape = CursorShape.Arrow;
+            QueueRedraw();
+        }
+    }
+
+    private void OnOverlayResized()
+    {
+        if (Visible)
+        {
+            RefreshChromeWidth();
+            QueueRedraw();
+        }
     }
 
     public void SetActive(bool active)
@@ -310,7 +333,9 @@ public partial class HudLayoutEditOverlay : Control
         var pillW = textWidth + 14f;
         const float pillH = 20f;
         var pillX = Mathf.Clamp(rect.Position.X, 2f, Mathf.Max(2f, Size.X - pillW - 2f));
-        var pillY = rect.Position.Y >= pillH + 4f ? rect.Position.Y - pillH - 2f : rect.Position.Y + 4f;
+        var pillY = id == HudElementIds.UpperRightSlot
+            ? rect.End.Y + 2f
+            : (rect.Position.Y >= pillH + 4f ? rect.Position.Y - pillH - 2f : rect.End.Y + 2f);
         var pillRect = new Rect2(pillX, pillY, pillW, pillH);
 
         DrawRect(pillRect, new Color(0.03f, 0.05f, 0.08f, 0.90f));

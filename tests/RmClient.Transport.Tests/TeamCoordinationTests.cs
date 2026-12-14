@@ -169,18 +169,24 @@ public sealed class TeamCoordinationTests
             IsHighSpeedSpin: true);
 
         var bytes = LanHubCoordinationTransport.EncodeMacro(signal);
-        Assert.Equal(34 + bytes[33], bytes.Length);
+        Assert.Equal(35 + bytes[33], bytes.Length);
         Assert.True(LanHubCoordinationTransport.TryDecodeMacro(bytes, out var decoded));
         Assert.True(decoded.IsHighSpeedSpin);
         Assert.Equal(TacticalMacroKind.FocusTarget, decoded.Kind);
         Assert.DoesNotContain('\uFFFD', decoded.Note);
+        Assert.StartsWith("中", decoded.Note);
+
+        var nonSpinMention = LanHubCoordinationTransport.EncodeMacro(signal with { Note = "未开陀螺", IsHighSpeedSpin = false });
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro(nonSpinMention, out var nonSpinDecoded));
+        Assert.False(nonSpinDecoded.IsHighSpeedSpin);
+        Assert.Equal("未开陀螺", nonSpinDecoded.Note);
 
         var plain = LanHubCoordinationTransport.EncodeMacro(signal with { Note = "plain", IsHighSpeedSpin = false });
-        Assert.Equal(39, plain.Length);
+        Assert.Equal(40, plain.Length);
         Assert.True(LanHubCoordinationTransport.TryDecodeMacro(plain, out var plainDecoded));
         Assert.False(plainDecoded.IsHighSpeedSpin);
-        Assert.True(LanHubCoordinationTransport.TryDecodeMacro([.. plain, 1], out var extendedDecoded));
-        Assert.True(extendedDecoded.IsHighSpeedSpin);
+        Assert.True(LanHubCoordinationTransport.TryDecodeMacro(plain[..39], out var legacyDecoded));
+        Assert.False(legacyDecoded.IsHighSpeedSpin);
     }
 
     [Fact]

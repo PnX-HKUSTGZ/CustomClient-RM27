@@ -138,4 +138,24 @@ public sealed class CustomByteBlockDemuxerTests
         Assert.True(store.State.VehicleCustom.HasData);
         Assert.InRange(store.NowUnixSeconds() - store.State.VehicleCustom.LastUpdatedUnixSeconds, 0.0, 2.0);
     }
+
+    [Fact]
+    public void DemuxerResetsSequenceCountersOnActiveRobotChanged()
+    {
+        var now = 100.0;
+        var store = new TerminalStore();
+        using var demux = new CustomByteBlockDemuxer(store, () => now);
+        var common = new CommonVehicleExtension(24000, 90, 1, 0, 0, 0);
+
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaCommon, 50, common, null, null, null, null, null, out var f50, out _));
+        store.Bus.Publish(new CustomByteBlockReceivedEvent(f50));
+        Assert.Equal(1, store.State.VehicleCustom.ReceivedFrames);
+
+        // Switching robots immediately resets sequence tracking without 1.5s blackout.
+        Assert.True(store.SelectRobot(1, TeamSide.Red));
+        Assert.True(PnxBinCodec.TryEncodeDownlink(PnxBinCodec.SchemaCommon, 10, common, null, null, null, null, null, out var f10, out _));
+        store.Bus.Publish(new CustomByteBlockReceivedEvent(f10));
+        Assert.Equal(1, store.State.VehicleCustom.ReceivedFrames);
+        Assert.Equal(10, store.State.VehicleCustom.LastSequence);
+    }
 }

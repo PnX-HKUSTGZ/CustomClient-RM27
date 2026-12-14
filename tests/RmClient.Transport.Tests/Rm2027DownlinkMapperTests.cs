@@ -388,5 +388,20 @@ public sealed class Rm2027DownlinkMapperTests
         });
         Assert.Equal(2, store.State.PerformanceSelection.Shooter);
         Assert.Equal(1, store.State.PerformanceSelection.Chassis);
+
+        // Non-infantry RobotPerformanceSelectionSync still updates SentryControl while ignoring Shooter/Chassis.
+        Rm2027DownlinkMapper.Apply(store, new RobotPerformanceSelectionSync
+        {
+            Shooter = 1,
+            Chassis = 2,
+            SentryControl = 1,
+        });
+        Assert.Equal(2, store.State.PerformanceSelection.Shooter);
+        Assert.Equal(1, store.State.PerformanceSelection.Chassis);
+        Assert.Equal(1, store.State.PerformanceSelection.SentryControl);
+
+        // RobotPosition with NaN X still preserves valid Yaw.
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 1, X = float.NaN, Yaw = 123.5f });
+        Assert.Equal(123.5f, store.State.Red.FindRobot(1)!.YawDegrees, 2);
     }
 }

@@ -247,7 +247,6 @@ void Decoder::send(const uint8_t *data, int size, FrameTiming timing) {
     Micros prepare_started = config_.diagnostics ? monotonic_us() : 0;
     auto picture = parameters_.observe(data, size);
     if (!picture.has_vcl) return;
-    ++counters_.parser_packets;
     if (timing.enabled && picture.first_slices != 1) timing.unknown(Correlation::NotSinglePicture);
     if(timing.correlated())counters_.dequeue_to_packet.observe(timing.packet_ready_us-timing.dequeued_us);
     std::vector<uint8_t> prefixed;
@@ -332,7 +331,9 @@ void Decoder::receive() {
         FrameInfo info;
         info.stream_generation = generation_; info.output_sequence = ++output_sequence_;
         info.coded_width = f.width; info.coded_height = f.height;
-        if (f.crop_left+f.crop_right >= size_t(f.width) || f.crop_top+f.crop_bottom >= size_t(f.height))
+        if (f.width <= 0 || f.height <= 0 ||
+            f.crop_left >= size_t(f.width) || f.crop_right >= size_t(f.width) - f.crop_left ||
+            f.crop_top >= size_t(f.height) || f.crop_bottom >= size_t(f.height) - f.crop_top)
             throw MediaError(MediaFailure::Input, "Invalid visible crop");
         info.crop_left = static_cast<int>(f.crop_left); info.crop_top = static_cast<int>(f.crop_top);
         info.crop_right = static_cast<int>(f.crop_right); info.crop_bottom = static_cast<int>(f.crop_bottom);

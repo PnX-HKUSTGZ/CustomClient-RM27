@@ -222,7 +222,7 @@ public sealed class GlobalHotkeyRouter
         var handled = false;
         switch (key)
         {
-            case Key.Escape when !keyEvent.AltPressed && !keyEvent.MetaPressed && !(keyEvent.CtrlPressed && keyEvent.ShiftPressed):
+            case Key.Escape when noModifiers:
                 _persistentPanel = string.Empty;
                 _heldPanels.Clear();
                 _panels.CloseAll();
@@ -427,7 +427,7 @@ public sealed class GlobalHotkeyRouter
 
     private static bool IsMapPanelReservedKey(Key key, InputEventKey keyEvent) =>
         !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
-        && key is (>= Key.A and <= Key.Z) or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4;
+        && key is Key.A or Key.B or Key.I or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4;
 
     private bool ExecuteQuickMacro(QuickMacroBinding macro) => macro.ActionType switch
     {
@@ -465,7 +465,7 @@ public sealed class GlobalHotkeyRouter
 
         for (var i = 0; i < parts.Length; i++)
         {
-            var token = Ui.Panels.Settings.HotkeyFormatter.NormalizeKeyToken(parts[i]);
+            var token = HotkeyRules.NormalizeKeyToken(parts[i]);
             if (i < parts.Length - 1)
             {
                 if (token == "Ctrl")

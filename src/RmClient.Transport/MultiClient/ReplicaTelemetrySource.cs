@@ -269,7 +269,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
     public void Tick(double deltaSeconds)
     {
         var connection = _connection;
-        if (connection is null || IsPaused || !double.IsFinite(deltaSeconds) || deltaSeconds <= 0)
+        if (connection is null || !double.IsFinite(deltaSeconds) || deltaSeconds <= 0)
         {
             return;
         }
@@ -761,7 +761,7 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
         while (!token.IsCancellationRequested)
         {
             await Task.Delay(PingIntervalMs, token).ConfigureAwait(false);
-            connection.Outbound.TryWriteStream(pingFrame);
+            connection.Outbound.TryWriteBestEffort(pingFrame);
         }
     }
 
@@ -901,18 +901,6 @@ public sealed class ReplicaTelemetrySource : ITelemetrySource, ICommandTransport
             return;
         }
 
-        var completed = await Task.WhenAny(connectionTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
-        if (ReferenceEquals(completed, connectionTask))
-        {
-            cts?.Dispose();
-        }
-        else if (cts is not null)
-        {
-            _ = connectionTask.ContinueWith(
-                _ => cts.Dispose(),
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+        await TransportShutdown.AwaitAndDisposeCtsAsync(connectionTask, cts, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
     }
 }

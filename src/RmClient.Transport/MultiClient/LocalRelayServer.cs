@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using RmClient.Core.Commands;
+using RmClient.Transport.Abstractions;
 using RmClient.Transport.Protocol.Rm2027;
 
 namespace RmClient.Transport.MultiClient;
@@ -261,8 +262,7 @@ public sealed class LocalRelayServer : IDisposable, IAsyncDisposable
             {
                 persistentGraphic = _graphics.Observe(payload);
             }
-            else if (Rm2027Topics.TryGetMetadata(topic, out var meta)
-                && meta.Direction == TopicDirection.Downlink && meta.CacheInRelaySnapshot)
+            else if (RelayTelemetrySnapshot.IsCacheableTopic(topic))
             {
                 _telemetry.Observe(topic, payload, Environment.TickCount64);
             }
@@ -695,18 +695,6 @@ public sealed class LocalRelayServer : IDisposable, IAsyncDisposable
             return;
         }
 
-        var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
-        if (ReferenceEquals(completed, shutdownTask))
-        {
-            cts?.Dispose();
-        }
-        else if (cts is not null)
-        {
-            _ = shutdownTask.ContinueWith(
-                _ => cts.Dispose(),
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+        await TransportShutdown.AwaitAndDisposeCtsAsync(shutdownTask, cts, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
     }
 }

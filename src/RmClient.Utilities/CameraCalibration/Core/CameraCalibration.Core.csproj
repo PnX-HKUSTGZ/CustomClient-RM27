@@ -7,6 +7,14 @@
   <ItemGroup>
     <PackageReference Include="OpenCvSharp4" Version="$(OpenCvSharpVersion)" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="$(OpenCvSharpVersion)" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
-    <PackageReference Include="OpenCvSharp4.official.runtime.linux-x64" Version="$(OpenCvSharpVersion)" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
+    <PackageReference Include="OpenCvSharp4.official.runtime.ubuntu.24.04-x64" Version="$(OpenCvSharpVersion)" Condition="$([MSBuild]::IsOSPlatform('Linux'))" ExcludeAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <!-- .NET 8+ defaults UseRidGraph=false and skips ubuntu.24.04-x64 native assets, so stage the .so in the output directory directly. -->
+    <Content Include="$(PkgOpenCvSharp4_official_runtime_ubuntu_24_04-x64)/runtimes/ubuntu.24.04-x64/native/libOpenCvSharpExtern.so"
+             Link="libOpenCvSharpExtern.so"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest"
+             Visible="false" />
   </ItemGroup>
 </Project>

@@ -311,11 +311,16 @@ public sealed class TerminalCommands
         Action? extraOnAccepted = null)
     {
         var expectedState = _store.State;
+        var expectedTeam = expectedState.ActiveTeam;
+        var expectedRobot = expectedState.ActiveRobotId;
         return transport.SubmitMapMarker(
-            position, kind, receiverId, _store.State.ActiveTeam, enemyId, ascii,
+            position, kind, receiverId, expectedTeam, enemyId, ascii,
             () =>
             {
-                if (ReferenceEquals(_transport, transport) && ReferenceEquals(_store.State, expectedState))
+                if (ReferenceEquals(_transport, transport)
+                    && ReferenceEquals(_store.State, expectedState)
+                    && _store.State.ActiveTeam == expectedTeam
+                    && _store.State.ActiveRobotId == expectedRobot)
                 {
                     extraOnAccepted?.Invoke();
                     _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));

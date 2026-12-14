@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Godot;
 using RmClient.App.Theme;
+using RmClient.App.Ui.Components;
 using RmClient.App.Ui.Hud;
 using RmClient.Core.Commands;
 using RmClient.Core.Settings;
@@ -57,6 +58,12 @@ public partial class PanelHost : Control
     private UserSettingsService? _settings;
     private HudLayoutController? _layoutController;
     private bool _resizeHooked;
+    private int _prewarmStep;
+
+    private static readonly string[] PrewarmRefreshPanelIds = { Scoreboard, Modules, Map, Help };
+    private static readonly int[] DynamicGlyphSizes = { 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 24 };
+    private const string DynamicPrewarmChars =
+        "0123456789.:/%-+|—◉▶◆◇▰LvmsW红蓝己敌全队广播本机离线正常故障未知重装步兵空中哨兵飞镖雷达伤害控制度血量基地前哨";
 
     public string CurrentPanel => _current;
 
@@ -98,10 +105,33 @@ public partial class PanelHost : Control
         {
             ShowPanel(_current);
         }
-        if (DisplayServer.GetName() != "headless")
+        SetProcess(DisplayServer.GetName() != "headless");
+    }
+
+    public override void _Process(double delta)
+    {
+        var iconCount = RobotIconCatalog.PrewarmCount;
+        if (_prewarmStep < iconCount)
         {
-            Callable.From(PrewarmPanelGlyphs).CallDeferred();
+            RobotIconCatalog.PrewarmAt(_prewarmStep++);
+            return;
         }
+
+        if (_prewarmStep == iconCount)
+        {
+            _prewarmStep++;
+            foreach (var id in PrewarmRefreshPanelIds)
+            {
+                if (_panels.TryGetValue(id, out var panel) && IsInstanceValid(panel) && !panel.Visible)
+                {
+                    panel.Refresh();
+                }
+            }
+            return;
+        }
+
+        PrewarmPanelGlyphs();
+        SetProcess(false);
     }
 
     public override void _ExitTree()
@@ -247,6 +277,10 @@ public partial class PanelHost : Control
 
     public void CloseAll()
     {
+        if (string.IsNullOrEmpty(_current))
+        {
+            return;
+        }
         foreach (var panel in _panels.Values)
         {
             panel.SetActive(false);
@@ -316,6 +350,10 @@ public partial class PanelHost : Control
                 {
                     CollectControlGlyphs(panel, bucket);
                 }
+            }
+            foreach (var size in DynamicGlyphSizes)
+            {
+                AddChars(bucket, size, DynamicPrewarmChars);
             }
 
             foreach (var (fontSize, chars) in bucket)

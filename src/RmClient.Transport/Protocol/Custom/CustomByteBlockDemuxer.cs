@@ -20,6 +20,7 @@ public sealed class CustomByteBlockDemuxer : IDisposable
     private readonly Func<double> _sequenceClockSeconds;
     private readonly IDisposable _byteBlockSubscription;
     private readonly IDisposable _resetSubscription;
+    private readonly IDisposable _activeRobotSubscription;
 
     private const double SequenceResetTimeoutSeconds = 1.5;
 
@@ -41,6 +42,7 @@ public sealed class CustomByteBlockDemuxer : IDisposable
         _sequenceClockSeconds = clockSeconds ?? (() => Environment.TickCount64 / 1000.0);
         _byteBlockSubscription = _store.Bus.Subscribe<CustomByteBlockReceivedEvent>(OnCustomByteBlock);
         _resetSubscription = _store.Bus.Subscribe<DemoStateResetEvent>(_ => ResetCounters());
+        _activeRobotSubscription = _store.Bus.Subscribe<ActiveRobotChangedEvent>(_ => ResetCounters());
     }
 
     public void ResetCounters()
@@ -61,6 +63,7 @@ public sealed class CustomByteBlockDemuxer : IDisposable
         }
         _byteBlockSubscription.Dispose();
         _resetSubscription.Dispose();
+        _activeRobotSubscription.Dispose();
     }
 
     private void OnCustomByteBlock(CustomByteBlockReceivedEvent e)

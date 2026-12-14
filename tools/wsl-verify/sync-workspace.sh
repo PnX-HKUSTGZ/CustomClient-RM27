@@ -22,7 +22,6 @@ if command -v rsync >/dev/null 2>&1; then
         --exclude '/references/' \
         --exclude '/vendor/' \
         --exclude '/config/' \
-        --exclude '/artifacts/' \
         --exclude '/TestResults/' \
         --exclude '**/bin/' \
         --exclude '**/obj/' \

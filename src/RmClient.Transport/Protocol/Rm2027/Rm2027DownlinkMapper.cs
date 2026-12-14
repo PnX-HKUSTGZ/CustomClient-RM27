@@ -87,12 +87,13 @@ public static class Rm2027DownlinkMapper
                     m.HasRemainTimeStep ? (int)m.RemainTimeStep : cur.RemainTimeStepSeconds);
                 break;
             }
-            case RobotPerformanceSelectionSync m when store.State.ActiveRobotId is 3 or 4 or 5:
+            case RobotPerformanceSelectionSync m:
             {
                 var cur = store.State.PerformanceSelection;
+                var isInfantry = store.State.ActiveRobotId is 3 or 4 or 5;
                 store.UpdatePerformanceSelection(
-                    m.HasShooter ? (int)m.Shooter : cur.Shooter,
-                    m.HasChassis ? (int)m.Chassis : cur.Chassis,
+                    isInfantry && m.HasShooter ? (int)m.Shooter : cur.Shooter,
+                    isInfantry && m.HasChassis ? (int)m.Chassis : cur.Chassis,
                     m.HasSentryControl ? (int)m.SentryControl : cur.SentryControl);
                 break;
             }
@@ -413,22 +414,9 @@ public static class Rm2027DownlinkMapper
         {
             store.SetModuleStatus("light_strip", m.LightStrip == 1);
         }
-        if (m.HasSmallShooter)
-        {
-            store.SetModuleStatus("small_shooter", m.SmallShooter == 1);
-            store.State.SmallShooterFault = m.SmallShooter == 2;
-        }
-        if (m.HasBigShooter)
-        {
-            store.SetModuleStatus("big_shooter", m.BigShooter == 1);
-            store.State.BigShooterFault = m.BigShooter == 2;
-        }
-        if (m.HasSmallShooter || m.HasBigShooter)
-        {
-            var smallOnline = store.State.Modules.TryGetValue("small_shooter", out var s) && s;
-            var bigOnline = store.State.Modules.TryGetValue("big_shooter", out var b) && b;
-            store.SetModuleStatus("shooter", (smallOnline || bigOnline) && !store.State.SmallShooterFault && !store.State.BigShooterFault);
-        }
+        store.UpdateShooterModules(
+            m.HasSmallShooter ? (int)m.SmallShooter : null,
+            m.HasBigShooter ? (int)m.BigShooter : null);
         if (m.HasUwb)
         {
             store.SetModuleStatus("uwb", m.Uwb == 1);
@@ -472,12 +460,10 @@ public static class Rm2027DownlinkMapper
             robotId = parsedId;
         }
 
-        if (m.HasX || m.HasY)
+        if ((m.HasX || m.HasY)
+            && (!m.HasX || float.IsFinite(m.X))
+            && (!m.HasY || float.IsFinite(m.Y)))
         {
-            if ((m.HasX && !float.IsFinite(m.X)) || (m.HasY && !float.IsFinite(m.Y)))
-            {
-                return;
-            }
             var existing = store.State.GetTeam(side).FindRobot(robotId)?.MapPosition ?? NormalizedPoint.Zero;
             var mapped = Rm2027Ids.WorldMetersToNormalized(m.X, m.Y);
             var pos = new NormalizedPoint(
@@ -553,6 +539,28 @@ public static class Rm2027DownlinkMapper
         if (!float.IsFinite(m.MapX) || !float.IsFinite(m.MapY))
         {
             return;
+        }
+        if (m.HasIsSendAll && m.IsSendAll == 0 && m.RobotId.Length > 0)
+        {
+            var activeProtoId = (byte)Rm2027Ids.ToProtocolRobotId(store.State.ActiveTeam, store.State.ActiveRobotId);
+            var targeted = false;
+            var anyNonZero = false;
+            foreach (var b in m.RobotId)
+            {
+                if (b != 0)
+                {
+                    anyNonZero = true;
+                    if (b == activeProtoId)
+                    {
+                        targeted = true;
+                        break;
+                    }
+                }
+            }
+            if (anyNonZero && !targeted)
+            {
+                return;
+            }
         }
         var pos = Rm2027Ids.WorldMetersToNormalized(m.MapX, m.MapY);
         var kind = m.Mode switch

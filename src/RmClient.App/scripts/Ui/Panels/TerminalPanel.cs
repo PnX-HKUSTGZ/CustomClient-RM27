@@ -47,7 +47,6 @@ public abstract partial class TerminalPanel : Panel
 
         Theme = UiKit.PanelTheme();
         AddThemeStyleboxOverride("panel", UiKit.CreateStyle(new Color(0.031f, 0.047f, 0.071f, 0.985f), UiKit.Line));
-        AddThemeFontOverride("font", UiKit.Font());
         Resized += QueueRedraw;
 
         Body.MouseFilter = MouseFilterEnum.Ignore;

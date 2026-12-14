@@ -172,8 +172,7 @@ public partial class AppRoot : Control
 #endif
         if (DisplayServer.GetName() != "headless")
         {
-            DisplayServer.WindowSetTitle("RoboMaster · 自定义选手端");
-            Callable.From(() => DisplayServer.WindowSetTitle("RoboMaster · 自定义选手端")).CallDeferred();
+            Callable.From(() => DisplayServer.WindowSetTitle("RoboMaster · 自定义终端")).CallDeferred();
         }
     }
 
@@ -380,10 +379,6 @@ public partial class AppRoot : Control
 
     private void OnClearCustomUi()
     {
-        if (_customUiLayer is not null && IsInstanceValid(_customUiLayer))
-        {
-            _customUiLayer.ClearWidgets();
-        }
         if (CustomProtocolRenderer is not null && IsInstanceValid(CustomProtocolRenderer))
         {
             CustomProtocolRenderer.ClearAll();
@@ -538,7 +533,7 @@ public partial class AppRoot : Control
     private void OnVideoStatus(VideoLinkStatus status)
     {
         var text = status.Live
-            ? $"图传 · {status.Width}×{status.Height} · {status.Fps:F0} fps · {(string.IsNullOrEmpty(status.Mode) ? status.Decoder : $"{status.Decoder}/{status.Mode}")}"
+            ? $"图传 · {status.Width}×{status.Height} · {status.Fps:F0}fps · {status.Decoder}"
             : $"图传 · {status.Label}";
 
         if (status.Live != _videoLive)
@@ -556,7 +551,7 @@ public partial class AppRoot : Control
         _videoSurface.SetLiveState(status.Live, status.Width, status.Height);
         SetVideoText(text, status.Live, status.Error);
 
-        if (_videoRestartPending && !VideoStream.IsRunning && !VideoStream.IsStopping)
+        if (_videoRestartPending && !VideoStream.IsRunning && !VideoStream.IsStopping && !VideoStream.HasStopTimedOut)
         {
             _videoRestartPending = false;
             SyncVideo();

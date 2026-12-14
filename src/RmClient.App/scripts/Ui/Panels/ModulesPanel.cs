@@ -43,10 +43,11 @@ public partial class ModulesPanel : TerminalPanel
         var damage = Body.GetNode<Control>("Damage");
         TextAt(damage, "伤害统计", new Rect2(14f, 8f, 370f, 32f), 21);
         _damageRows.Clear();
-        string[] damageLabels = { "17 mm 弹丸", "42 mm 弹丸", "撞击 / 模块离线", "判罚 / 飞镖" };
+        string[] damageLabels = { "17 mm 弹丸", "42 mm 弹丸", "撞击 / 模块离线", "判罚 / 飞镖 / 击杀" };
         for (var i = 0; i < damageLabels.Length; i++)
         {
             var y = 48f + i * 32f;
+            TextAt(damage, damageLabels[i], new Rect2(14f, y, 168f, 28f), 16, UiKit.Muted);
             var valLbl = TextAt(damage, "—", new Rect2(186f, y, 92f, 28f), 17, UiKit.Text, HorizontalAlignment.Right);
             TextAt(damage, "|", new Rect2(284f, y, 14f, 28f), 15, UiKit.Dim, HorizontalAlignment.Center);
             var pctLbl = TextAt(damage, "—", new Rect2(302f, y, 82f, 28f), 17, UiKit.Cyan, HorizontalAlignment.Right);
@@ -78,7 +79,7 @@ public partial class ModulesPanel : TerminalPanel
             var s = state.InjuryStat;
             var total = System.Math.Max(s.TotalDamage, 1);
             var modAndCol = s.CollisionDamage + s.ModuleOfflineDamage + s.OfflineDamage;
-            var penaltyAndDart = s.PenaltyDamage + s.DartSplashDamage;
+            var penaltyAndDart = s.PenaltyDamage + s.DartSplashDamage + s.ServerKillDamage;
             var values = new[] { s.SmallProjectileDamage, s.LargeProjectileDamage, modAndCol, penaltyAndDart };
             for (var i = 0; i < _damageRows.Count && i < values.Length; i++)
             {
@@ -98,7 +99,7 @@ public partial class ModulesPanel : TerminalPanel
             UiKit.SetLabelText(_damageHint, "暂无伤害统计数据");
         }
 
-        SyncModuleRows(state.Modules);
+        SyncModuleRows(FilterDisplayModules(state.Modules));
 
         var robot = Store.State.GetActiveRobot();
         UiKit.SetLabelText(_robot, robot is not null
@@ -200,6 +201,31 @@ public partial class ModulesPanel : TerminalPanel
                 NameLabel = nameLabel,
             };
         }
+    }
+
+    private static IReadOnlyDictionary<string, bool> FilterDisplayModules(IReadOnlyDictionary<string, bool> modules)
+    {
+        var hasDetailedVideo = modules.ContainsKey("video_transmission");
+        var hasDetailedShooter = modules.ContainsKey("small_shooter") || modules.ContainsKey("big_shooter");
+        var hasDetailedPower = modules.ContainsKey("power_manager");
+        var hasDetailedMain = modules.ContainsKey("main_controller");
+        if (!hasDetailedVideo && !hasDetailedShooter && !hasDetailedPower && !hasDetailedMain)
+        {
+            return modules;
+        }
+        var filtered = new Dictionary<string, bool>(modules.Count, StringComparer.Ordinal);
+        foreach (var pair in modules)
+        {
+            if ((hasDetailedVideo && pair.Key == "video")
+                || (hasDetailedShooter && pair.Key == "shooter")
+                || (hasDetailedPower && pair.Key == "chassis")
+                || (hasDetailedMain && pair.Key == "referee"))
+            {
+                continue;
+            }
+            filtered[pair.Key] = pair.Value;
+        }
+        return filtered;
     }
 
     private static string GetModuleDisplayName(string key) => MatchTextFormatter.FormatModuleName(key);

@@ -172,9 +172,14 @@ public partial class AimOverlayWidget : Control, IHudWidget
             }
         }
 
+        var font = UiKit.Font();
+        var textSize = font.GetStringSize(label, HorizontalAlignment.Left, -1, 14);
+        var textOrigin = new Vector2(rect.Position.X, MathF.Max(20f, rect.Position.Y - 6f));
+        var pillRect = new Rect2(textOrigin.X - 4f, textOrigin.Y - textSize.Y + 1f, textSize.X + 8f, textSize.Y + 4f);
+        DrawRect(pillRect, new Color(0.031f, 0.047f, 0.071f, 0.82f * alpha), filled: true);
         DrawString(
-            UiKit.Font(),
-            new Vector2(rect.Position.X, MathF.Max(18f, rect.Position.Y - 6f)),
+            font,
+            textOrigin,
             label,
             HorizontalAlignment.Left,
             -1,

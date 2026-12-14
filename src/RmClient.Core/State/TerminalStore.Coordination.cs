@@ -19,7 +19,10 @@ public sealed partial class TerminalStore
             RefreshEnemyInvincibleMask(now);
             return;
         }
-        var next = State.TeamCoordination.PruneExpired(now).WithMacro(signal);
+        var mask = _invincibilityTracker.ComputeActiveMaskAndPrune(now);
+        var pruned = State.TeamCoordination.PruneExpired(now);
+        var next = (pruned.EnemyInvincibleMask == mask ? pruned : pruned with { EnemyInvincibleMask = mask })
+            .WithMacro(signal);
         if (signal.Kind == TacticalMacroKind.FocusTarget && signal.EnemyId > 0)
         {
             next = next.MergeFocusLww(new TeamFocusTarget(
@@ -34,18 +37,23 @@ public sealed partial class TerminalStore
         if (next != State.TeamCoordination)
         {
             State.TeamCoordination = next;
+            SyncEnemyRobotsInvincibility(mask);
             Bus.Publish(new TeamCoordinationUpdatedEvent(next));
+        }
+        else
+        {
+            SyncEnemyRobotsInvincibility(mask);
         }
     }
 
     public void UpdatePeerAimSummary(PeerAimSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
-        if (!double.IsFinite(summary.UpdatedUnixSeconds) || !float.IsFinite(summary.TargetOmegaRadS))
+        if (!double.IsFinite(summary.UpdatedUnixSeconds) || summary.UpdatedUnixSeconds <= 0.0 || !float.IsFinite(summary.TargetOmegaRadS))
         {
             return;
         }
-        var next = State.TeamCoordination.WithPeerAim(summary);
+        var next = State.TeamCoordination.PruneExpired(NowUnixSeconds()).WithPeerAim(summary);
         if (next != State.TeamCoordination)
         {
             State.TeamCoordination = next;
@@ -60,15 +68,19 @@ public sealed partial class TerminalStore
             return;
         }
         var mask = _invincibilityTracker.ComputeActiveMaskAndPrune(nowUnixSeconds);
-        SyncEnemyRobotsInvincibility(mask);
         var pruned = State.TeamCoordination.PruneExpired(nowUnixSeconds);
         var next = pruned.EnemyInvincibleMask == mask
             ? pruned
             : pruned with { EnemyInvincibleMask = mask };
 
-        if (next != State.TeamCoordination)
+        var coordChanged = next != State.TeamCoordination;
+        if (coordChanged)
         {
             State.TeamCoordination = next;
+        }
+        SyncEnemyRobotsInvincibility(mask);
+        if (coordChanged)
+        {
             Bus.Publish(new TeamCoordinationUpdatedEvent(next));
         }
     }

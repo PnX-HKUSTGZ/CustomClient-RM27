@@ -99,6 +99,7 @@ def main() -> int:
                 }, ensure_ascii=False) + "\n")
                 log_fp.flush()
 
+        outgoing = []
         with state.lock:
             if name == "CommonCommand":
                 cmd_type = int(data.get("cmd_type", 0))
@@ -127,24 +128,24 @@ def main() -> int:
                 state.sentry_mode = int(data.get("sentry_control", state.sentry_mode))
             elif name == "SentryCtrlCommand":
                 cmd_id = int(data.get("command_id", 1))
-                try:
-                    srv.send("SentryCtrlResult", {"command_id": cmd_id, "result_code": 0})
-                except Exception:
-                    pass
+                outgoing.append(("SentryCtrlResult", {"command_id": cmd_id, "result_code": 0}))
             elif name == "MapClickCmd":
-                try:
-                    srv.send("MapClickInfo", {
-                        "is_send_all": int(data.get("is_send_all", 2)),
-                        "robot_id": data.get("robot_id", "AAAAAAAAAA=="),
-                        "mode": int(data.get("mode", 1)),
-                        "enemy_id": int(data.get("enemy_id", 0)),
-                        "ascii": int(data.get("ascii", 0)),
-                        "type": int(data.get("type", 1)),
-                        "map_x": float(data.get("map_x", 14.0)),
-                        "map_y": float(data.get("map_y", 7.5)),
-                    })
-                except Exception:
-                    pass
+                outgoing.append(("MapClickInfo", {
+                    "is_send_all": int(data.get("is_send_all", 2)),
+                    "robot_id": data.get("robot_id", "AAAAAAAAAA=="),
+                    "mode": int(data.get("mode", 1)),
+                    "enemy_id": int(data.get("enemy_id", 0)),
+                    "ascii": int(data.get("ascii", 0)),
+                    "type": int(data.get("type", 1)),
+                    "map_x": float(data.get("map_x", 14.0)),
+                    "map_y": float(data.get("map_y", 7.5)),
+                }))
+
+        for out_topic, out_payload in outgoing:
+            try:
+                srv.send(out_topic, out_payload)
+            except Exception as exc:
+                print(f"[mock_server] failed to send {out_topic}: {exc}", flush=True)
 
     srv.on_message(on_uplink)
     srv.start()
@@ -219,7 +220,7 @@ def main() -> int:
                         "outpost_B_health": 1200,
                         "outpost_B_status": 1,
                         "robot_health": [450, state.health, 200, 600, 400, 190, 200, 580],
-                        "robot_bullets": [240, 210],
+                        "robot_bullets": [240, state.ammo, 180, 300],
                         "total_damage_ally": 1820 + state.tick * 12,
                         "total_damage_enemy": 1490 + state.tick * 8,
                         "total_CP_ally": 32,
@@ -258,8 +259,9 @@ def main() -> int:
                         "video_transmission": 1,
                         "capacitor": 1,
                         "main_controller": 1,
+                        "modular_42mm": 0,
                     })
-                    srv.send("RobotPosition", {"x": px, "y": py, "z": 0.0, "yaw": round(state.tick * 0.25, 2)})
+                    srv.send("RobotPosition", {"x": px, "y": py, "z": 0.0, "yaw": round(state.tick * 0.25, 2), "robot_id": 3})
                     srv.send("RadarInfoToClient", {
                         "radar_single_robot_info": [
                             {"target_pos_x": 620, "target_pos_y": 480, "is_high_light": 0},

@@ -67,7 +67,7 @@ public static class DemoScenario
             {
                 Id = id,
                 Title = LiveScenario.RobotTitle(id),
-                ExpRatio = id == 1 ? 0f : 0.65f,
+                ExpRatio = id is 3 or 4 or 5 ? 0.65f : 0f,
                 MaxHealth = maxHealth,
                 Health = maxHealth,
                 MapPosition = position,

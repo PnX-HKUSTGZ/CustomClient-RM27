@@ -36,6 +36,9 @@ if [[ "${RM27_FORCE_SW_GL:-0}" != "1" && -c /dev/dxg && -e /usr/lib/x86_64-linux
             *) export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
         esac
     fi
+    if [[ -z "${MESA_D3D12_DEFAULT_ADAPTER_NAME:-}" && -x /usr/lib/wsl/lib/nvidia-smi ]] && /usr/lib/wsl/lib/nvidia-smi -L >/dev/null 2>&1; then
+        export MESA_D3D12_DEFAULT_ADAPTER_NAME="NVIDIA"
+    fi
 fi
 
 resolve_godot_bin() {

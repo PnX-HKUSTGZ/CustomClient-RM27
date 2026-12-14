@@ -12,8 +12,47 @@ namespace RmClient.App.Ui.Components;
 public static class RobotIconCatalog
 {
     private static readonly Dictionary<string, Texture2D?> Cache = new(StringComparer.Ordinal);
+    private static readonly string[] PrewarmPaths =
+    {
+        "res://assets/portraits/heavy_red.png",
+        "res://assets/portraits/heavy_blue.png",
+        "res://assets/portraits/infantry_red.png",
+        "res://assets/portraits/infantry_blue.png",
+        "res://assets/portraits/aerial_red.png",
+        "res://assets/portraits/aerial_blue.png",
+        "res://assets/portraits/sentry_red.png",
+        "res://assets/portraits/sentry_blue.png",
+        "res://assets/portraits/dart_red.png",
+        "res://assets/portraits/dart_blue.png",
+        "res://assets/portraits/radar_red.png",
+        "res://assets/portraits/radar_blue.png",
+        "res://assets/icons/squad/heavy_red.png",
+        "res://assets/icons/squad/heavy_blue.png",
+        "res://assets/icons/squad/infantry_red.png",
+        "res://assets/icons/squad/infantry_blue.png",
+        "res://assets/icons/squad/aerial_red.png",
+        "res://assets/icons/squad/aerial_blue.png",
+        "res://assets/icons/squad/sentry_red.png",
+        "res://assets/icons/squad/sentry_blue.png",
+        "res://assets/icons/squad/dart_red.png",
+        "res://assets/icons/squad/dart_blue.png",
+        "res://assets/icons/squad/radar_red.png",
+        "res://assets/icons/squad/radar_blue.png",
+    };
 
-    public static string ResolveKind(int robotId) => robotId switch
+    public static int PrewarmCount => PrewarmPaths.Length;
+
+    public static void PrewarmAt(int index)
+    {
+        if (index < 0 || index >= PrewarmPaths.Length)
+        {
+            return;
+        }
+        var texture = LoadCached(PrewarmPaths[index]);
+        _ = texture?.GetRid();
+    }
+
+    public static string ResolveKind(int robotId) => (robotId >= 100 ? robotId - 100 : robotId) switch
     {
         1 => "heavy",
         3 or 4 or 5 => "infantry",

@@ -122,9 +122,7 @@ install_client() {
 
 verify_install() {
     if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
-        local user_home
-        user_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-        HOME="$user_home" "$1" --headless -- --static-demo --self-test
+        sudo -u "$SUDO_USER" -H "$1" --headless -- --static-demo --self-test
     else
         "$1" --headless -- --static-demo --self-test
     fi

@@ -20,19 +20,6 @@ public static class HudWidgetRegistry
         [VehicleProfileRegistry.OverlayAimBox] = () => new AimOverlayWidget(),
     };
 
-    public static void Register(string widgetId, Func<IHudWidget> factory)
-    {
-        if (string.IsNullOrWhiteSpace(widgetId))
-        {
-            throw new ArgumentException("Widget ID cannot be empty.", nameof(widgetId));
-        }
-        ArgumentNullException.ThrowIfNull(factory);
-        Factories[widgetId] = factory;
-    }
-
-    public static bool IsRegistered(string widgetId) =>
-        !string.IsNullOrWhiteSpace(widgetId) && Factories.ContainsKey(widgetId);
-
     public static IHudWidget? Create(string widgetId)
     {
         if (string.IsNullOrWhiteSpace(widgetId))

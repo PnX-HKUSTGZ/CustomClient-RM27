@@ -92,23 +92,16 @@ public static class HotkeyRules
         for (var i = 0; i < parts.Length; i++)
         {
             var normalized = NormalizeKeyToken(parts[i]);
-            if (i < parts.Length - 1)
+            if (normalized is "Ctrl" or "Alt" or "Shift")
             {
-                if (normalized == "Ctrl")
-                {
-                    ctrl = true;
-                    continue;
-                }
-                if (normalized == "Alt")
-                {
-                    alt = true;
-                    continue;
-                }
-                if (normalized == "Shift")
-                {
-                    shift = true;
-                    continue;
-                }
+                if (normalized == "Ctrl") ctrl = true;
+                else if (normalized == "Alt") alt = true;
+                else shift = true;
+                continue;
+            }
+            if (!string.IsNullOrEmpty(keyToken))
+            {
+                return string.Empty;
             }
             keyToken = normalized;
         }

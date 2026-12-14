@@ -66,7 +66,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
     private long _pendingReleaseEpoch;
     private long _pendingReleaseNextRetryAtMs;
     private int _pendingReleaseRetryDelayMs;
-    private bool _connectionAcceptingMessages;
+    private volatile bool _connectionAcceptingMessages;
 
     private double _freshnessAccumulator;
     private long _sessionId;
@@ -180,7 +180,10 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         }
 
         PostIfSessionActive(sessionId, () =>
-            _store.SetConnectionStatus($"MQTT · 连接中 ({_options.Host}:{_options.Port})", false));
+        {
+            ReconcileStoreStaleness();
+            _store.SetConnectionStatus($"MQTT · 连接中 ({_options.Host}:{_options.Port})", false);
+        });
     }
 
     public void Stop()
@@ -512,7 +515,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         long connGen;
         lock (_lifecycleGate)
         {
-            if (IsDisposed || !IsRunning || !_isConnected)
+            if (IsDisposed || !IsRunning || (!_isConnected && !_connectionAcceptingMessages))
             {
                 return new CommandDispatchResult(false, "MQTT 未连接，指令未发送");
             }
@@ -988,7 +991,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
 
     private async Task PublishOneAsync(long sessionId, OutboundItem item, CancellationToken token)
     {
-        if (!_isConnected || !_client.IsConnected || token.IsCancellationRequested)
+        if ((!_isConnected && !_connectionAcceptingMessages) || !_client.IsConnected || token.IsCancellationRequested)
         {
             TryRestorePendingRelease(sessionId, item, token, applyBackoff: false);
             ReportPublishFailure(sessionId, item, "MQTT 已断开，排队指令未发布");
@@ -1254,29 +1257,16 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
     {
         if (hasTasks)
         {
-            var completed = await Task.WhenAny(
-                shutdownTask,
-                Task.Delay(StopDisconnectTimeoutMs)).ConfigureAwait(false);
-            var exitedInTime = ReferenceEquals(completed, shutdownTask);
+            var timeout = TimeSpan.FromMilliseconds(StopDisconnectTimeoutMs);
+            var exitedInTime = await TransportShutdown.WaitWithTimeoutAsync(shutdownTask, timeout).ConfigureAwait(false);
             if (!exitedInTime)
             {
                 await SafeDisconnectAsync().ConfigureAwait(false);
-                var secondWait = await Task.WhenAny(
-                    shutdownTask,
-                    Task.Delay(StopDisconnectTimeoutMs)).ConfigureAwait(false);
-                exitedInTime = ReferenceEquals(secondWait, shutdownTask);
+                await TransportShutdown.AwaitAndDisposeCtsAsync(shutdownTask, cts, timeout).ConfigureAwait(false);
             }
-            if (exitedInTime)
+            else
             {
                 cts?.Dispose();
-            }
-            else if (cts is not null)
-            {
-                _ = shutdownTask.ContinueWith(
-                    _ => cts.Dispose(),
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
             }
         }
         _client.Dispose();

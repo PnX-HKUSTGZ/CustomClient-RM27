@@ -95,25 +95,30 @@ public sealed class UserSettingsData
         "W", "S", "A", "D", "Shift", "Ctrl", "Q", "E", "R", "F", "G", "Z", "X", "C", "V", "B",
     };
 
-    public static bool IsCombatControlKey(string? canonical) =>
-        !string.IsNullOrWhiteSpace(canonical)
-        && !canonical.Contains('+', StringComparison.Ordinal)
-        && CombatControlKeys.Contains(canonical.Trim());
+    public static bool IsCombatControlKey(string? canonical)
+    {
+        if (string.IsNullOrWhiteSpace(canonical) || canonical.Contains('+', StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var normalized = HotkeyRules.NormalizeKeyToken(canonical);
+        return CombatControlKeys.Contains(normalized);
+    }
 
     public static readonly (string ActionId, string DefaultKey, string DisplayName)[] DefaultHotkeyDefinitions =
     {
         ("settings", "P", "系统设置"),
-        ("map", "M", "战术小地图"),
-        ("supply17", "O", "17mm 补弹"),
-        ("supply42", "I", "42mm 补弹"),
+        ("map", "M", "战术地图"),
+        ("supply17", "O", "17mm 补给"),
+        ("supply42", "I", "42mm 补给"),
         ("exchange", "H", "远程兑换"),
         ("rune", "U", "能量机关"),
-        ("scoreboard", "Tab", "对局计分板"),
+        ("scoreboard", "Tab", "战况总览"),
         ("modules", "Quoteleft", "模块状态"),
         ("help", "F12", "按键帮助"),
         ("fullscreen", "F11", "切换全屏"),
         ("focus_macro", "F7", "一键集火宏"),
-        ("settlement", "F8", "赛后结算"),
+        ("settlement", "F8", "比赛结算"),
     };
 
     public static readonly string[] ValidVideoDecoders = { "auto", "cuda", "vaapi", "d3d11va", "software" };
@@ -183,7 +188,7 @@ public sealed class UserSettingsData
     public int FpsLimit { get; set; } = 60;
     public bool Fullscreen { get; set; }
     public bool ReverseVideo { get; set; }
-    public string ControlSource { get; set; } = "官方客户端";
+    public string ControlSource { get; set; } = "自定义终端";
 
     public bool VideoEnabled { get; set; } = true;
     public int StandardVideoPort { get; set; } = 3334;
@@ -403,7 +408,7 @@ public sealed class UserSettingsData
         FpsLimit = 60;
         Fullscreen = false;
         ReverseVideo = false;
-        ControlSource = "官方客户端";
+        ControlSource = "自定义终端";
         UseCommanderVideo = false;
 
         CustomStreamEnabled = true;
@@ -475,7 +480,7 @@ public sealed class UserSettingsData
 
         VideoEnabled = ReadBool(raw, "video_enabled", VideoEnabled);
         CommanderVideoPort = ReadPort(raw, "commander_video_port", CommanderVideoPort);
-        var legacyVideoPort = ReadInt(raw, "video_port", 0, 0, 65535);
+        var legacyVideoPort = ReadPort(raw, "video_port", 0);
         if (legacyVideoPort != 0)
         {
             // Older settings kept only the active port. Recover the standard port when available.
@@ -828,6 +833,10 @@ public sealed class UserSettingsData
                     return false;
                 }
                 param1 = Math.Clamp(param1, 1, TerminalCommands.MaxPurchaseAmount);
+                if (param2 == 17 && param1 % 10 != 0)
+                {
+                    param1 = Math.Clamp(((param1 + 5) / 10) * 10, 10, TerminalCommands.MaxPurchaseAmount);
+                }
                 break;
             case "remote_exchange":
                 if (!Enum.IsDefined(typeof(RemoteExchangeKind), param1))

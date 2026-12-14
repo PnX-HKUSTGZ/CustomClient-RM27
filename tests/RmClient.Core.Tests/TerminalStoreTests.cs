@@ -569,4 +569,46 @@ public sealed class TerminalStoreTests
         Assert.Equal(1, store.State.Red.Robots.Count(r => r.Id == 5));
         Assert.Equal(1, store.State.Blue.Robots.Count(r => r.Id == 5));
     }
+
+    [Fact]
+    public void Rm2027HasExperienceSignedMechanismTeamSwitchInvincibilityAndBlueSlotOverrideWork()
+    {
+        var now = 100.0;
+        var store = new TerminalStore(clockSeconds: () => now);
+
+        // RM2027: only Infantry (3/4/5) have experience.
+        Assert.False(store.State.Red.FindRobot(1)!.HasExperience);
+        Assert.True(store.State.Red.FindRobot(3)!.HasExperience);
+        Assert.True(store.State.Red.FindRobot(4)!.HasExperience);
+        Assert.False(store.State.Red.FindRobot(6)!.HasExperience);
+        Assert.False(store.State.Red.FindRobot(7)!.HasExperience);
+
+        // Signed mechanism_time_sec (<0 enemy progress) must be preserved without Math.Abs.
+        store.UpdateSpecialMechanisms(new[] { 1 }, new[] { -15 });
+        Assert.Equal(-15, store.State.SpecialMechanisms[0].TimeSeconds);
+
+        // RefreshEnemyInvincibleMask updates TeamCoordination before firing RobotInvincibilityUpdatedEvent.
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 0, 225, online: true);
+        store.UpdateRobotHealth(TeamSide.Blue, 3, 225, 225, online: true);
+        ushort? maskDuringEvent = null;
+        using (store.Bus.Subscribe<RobotInvincibilityUpdatedEvent>(_ =>
+            maskDuringEvent = store.State.TeamCoordination.EnemyInvincibleMask))
+        {
+            now = 110.0;
+            store.RefreshEnemyInvincibleMask(now);
+        }
+        Assert.Equal((ushort)0, maskDuringEvent);
+
+        // Cross-team SelectRobot clears invincibility on both teams.
+        store.UpdateRobotInvincibility(TeamSide.Red, 3, true, 1);
+        store.SelectRobot(3, TeamSide.Blue);
+        Assert.False(store.State.Red.FindRobot(3)!.IsInvincible);
+        Assert.Equal((ushort)0, store.State.TeamCoordination.EnemyInvincibleMask);
+
+        // Blue protocol ID normalizes when looking up slot override keys.
+        var profile = RmClient.Core.Profiles.VehicleProfileRegistry.ResolveProfile(
+            101,
+            new System.Collections.Generic.Dictionary<string, string> { ["1.upper_left"] = "none" });
+        Assert.Null(profile.UpperLeftWidgetId);
+    }
 }

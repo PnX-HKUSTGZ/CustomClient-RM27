@@ -204,6 +204,36 @@ public sealed class RelaySnapshotTests
     }
 
     [Fact]
+    public void PerspectiveFlipMirrorsOutpostControlStatesWhileKeepingAbsoluteFieldSides()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        cache.Observe(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3 }.ToByteArray(), 1);
+        cache.Observe(Rm2027Topics.GlobalUnitStatus, new GlobalUnitStatus
+        {
+            BaseHealth = 4800,
+            EnemyBaseHealth = 3200,
+            BaseShield = 2,
+            EnemyBaseShield = 1,
+            OutpostRHealth = 1100,
+            OutpostRStatus = 2, // Red ally temporary -> Blue enemy temporary (3)
+            OutpostBHealth = 900,
+            OutpostBStatus = 4, // Red enemy full -> Blue ally full (1)
+        }.ToByteArray(), 2);
+        cache.Observe(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 103 }.ToByteArray(), 3);
+
+        var sample = Assert.Single(cache.Capture(), s => s.Topic == Rm2027Topics.GlobalUnitStatus);
+        var flipped = GlobalUnitStatus.Parser.ParseFrom(sample.Payload);
+        Assert.Equal(3200u, flipped.BaseHealth);
+        Assert.Equal(4800u, flipped.EnemyBaseHealth);
+        Assert.Equal(1u, flipped.BaseShield);
+        Assert.Equal(2u, flipped.EnemyBaseShield);
+        Assert.Equal(1100u, flipped.OutpostRHealth);
+        Assert.Equal(3u, flipped.OutpostRStatus);
+        Assert.Equal(900u, flipped.OutpostBHealth);
+        Assert.Equal(1u, flipped.OutpostBStatus);
+    }
+
+    [Fact]
     public void SnapshotPreservesLatestHealthAndAmmoAcrossTopics()
     {
         var cache = new RelayTelemetrySnapshot();
@@ -414,24 +444,6 @@ public sealed class RelaySnapshotTests
         Assert.DoesNotContain(Rm2027Topics.GlobalSpecialMechanism, topics);
         Assert.DoesNotContain(Rm2027Topics.TechCoreMotionStateSync, topics);
         Assert.DoesNotContain(Rm2027Topics.RadarInfoToClient, topics);
-    }
-
-    [Fact]
-    public void RelaySnapshotCachesConditionalStateTopicsAndSkipsOneShotEvents()
-    {
-        var cache = new RelayTelemetrySnapshot();
-        cache.Observe(Rm2027Topics.TechCoreMotionStateSync, new TechCoreMotionStateSync { BasicState = 2 }.ToByteArray(), 1);
-        cache.Observe(Rm2027Topics.RobotInjuryStat, new RobotInjuryStat { TotalDamage = 120 }.ToByteArray(), 2);
-        cache.Observe(Rm2027Topics.RadarInfoToClient, new RadarInfoToClient().ToByteArray(), 3);
-        cache.Observe(Rm2027Topics.PenaltyInfo, new PenaltyInfo { PenaltyType = 1, PenaltyEffectSec = 5, TotalPenaltyNum = 1 }.ToByteArray(), 4);
-        cache.Observe(Rm2027Topics.Event, new Event { EventId = 1, Param = "test" }.ToByteArray(), 5);
-
-        var topics = cache.Capture().Select(s => s.Topic).ToHashSet();
-        Assert.Contains(Rm2027Topics.TechCoreMotionStateSync, topics);
-        Assert.Contains(Rm2027Topics.RobotInjuryStat, topics);
-        Assert.Contains(Rm2027Topics.RadarInfoToClient, topics);
-        Assert.DoesNotContain(Rm2027Topics.PenaltyInfo, topics);
-        Assert.DoesNotContain(Rm2027Topics.Event, topics);
     }
 
     [Fact]

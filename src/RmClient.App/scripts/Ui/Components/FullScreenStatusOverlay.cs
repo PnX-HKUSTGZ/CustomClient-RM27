@@ -221,7 +221,9 @@ public partial class FullScreenStatusOverlay : Control
         var typeName = e.PenaltyType switch
         {
             1 => "黄牌警告",
-            2 => "红牌罚下",
+            2 => "双黄牌警告",
+            3 => "红牌罚下",
+            4 => "判负",
             _ => $"判罚 #{e.PenaltyType}",
         };
         _penaltyLabel.Text = $"{typeName} · 时长 {e.EffectSeconds}s · 累计 {e.TotalPenaltyCount} 次";

@@ -649,6 +649,33 @@ public static class AppSelfTest
         renderer.ClearAll();
         Check(renderer.PrimitiveCount == 0, "CustomProtocolRenderer.ClearAll() resets primitive count to 0");
 
+        // 0x0110 character payload slices by details_b byte length before UTF-8 decoding
+        var zhBytes = System.Text.Encoding.UTF8.GetBytes("中文");
+        var zhBuf = new byte[47];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(zhBuf, 0x0110);
+        zhBuf[2] = 0x33;
+        var zhWord = 1u | (7u << 3) | (1u << 6) | (3u << 23); // details_b = 3 bytes ("中")
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(zhBuf.AsSpan(5), zhWord);
+        zhBytes.CopyTo(zhBuf.AsSpan(17));
+        root.Bus.Publish(new CustomByteBlockReceivedEvent(zhBuf));
+        Check(renderer.PrimitiveCount == 1
+              && renderer.TryGetPrimitiveText(1, 0x33, out var zhText)
+              && zhText == "中",
+            "CustomProtocolRenderer slices 0x0110 multi-byte UTF-8 payload by details_b byte length");
+
+        var charBuf = new byte[47];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(charBuf, 0x0110);
+        charBuf[2] = 0x34;
+        var word = 1u | (7u << 3) | (1u << 6) | (2u << 23); // details_b = 2 bytes
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(charBuf.AsSpan(5), word);
+        charBuf[17] = (byte)'O';
+        charBuf[18] = (byte)'K';
+        charBuf[19] = (byte)'X';
+        root.Bus.Publish(new CustomByteBlockReceivedEvent(charBuf));
+        Check(renderer.TryGetPrimitiveText(1, 0x34, out var asciiText) && asciiText == "OK",
+            "CustomProtocolRenderer registers and slices 0x0110 ASCII character primitive");
+        renderer.ClearAll();
+
         // 18. M3 MultiClientConfig round-trip, CommandArbiter idempotency & SettingsPanel multi-client controls
         var mcData = new UserSettingsData();
         mcData.ApplyRawValues(new Dictionary<string, object?>
@@ -851,6 +878,29 @@ public static class AppSelfTest
         Check(hud.StatusOverlay.IsRespawnVisible, "An explicit zero health sample shows respawn");
         root.Store.UpdateRobotHealth(TeamSide.Blue, 5, 180, 200, true);
         Check(!hud.StatusOverlay.IsRespawnVisible, "A positive health update hides respawn");
+
+        // Protocol blue IDs normalize cleanly and GPU video transfer requires CUDA even via CLI
+        Check(VehicleProfileRegistry.ResolveVehicleKind(101) == VehicleKind.Heavy
+              && VehicleProfileRegistry.ResolveVehicleKind(103) == VehicleKind.Infantry,
+            "VehicleProfileRegistry normalizes blue protocol robot IDs");
+        var videoOverrideCfg = StartupOptionsResolver.ResolveVideoConfig(
+            new UserSettingsData { VideoDecoder = "cuda", VideoTransfer = "gpu" },
+            ["--video-decoder=software"]);
+        Check(videoOverrideCfg.Decoder == "software" && videoOverrideCfg.Transfer == "auto",
+            "ResolveVideoConfig normalizes gpu transfer to auto when decoder is not cuda");
+
+        // TacticalUplinkPublisher throttles failed live retries and clears aim on robot switch
+        var uplinkStore = new TerminalStore();
+        var uplinkTransport = new SelfTestCommandTransport { AcceptCustomControl = false };
+        var uplinkCmds = new TerminalCommands(uplinkStore, uplinkTransport);
+        using var uplinkPub = new TacticalUplinkPublisher(uplinkStore, uplinkCmds, _ => { });
+        uplinkPub.Tick(0.2);
+        for (var i = 0; i < 10; i++)
+        {
+            uplinkPub.Tick(0.016);
+        }
+        Check(uplinkTransport.CustomControlCalls == 2,
+            $"TacticalUplinkPublisher throttles failed live retries to 10 Hz (calls={uplinkTransport.CustomControlCalls})");
 
         root.Store.ResetDemo();
         }
@@ -1194,9 +1244,13 @@ public static class AppSelfTest
 
         var fortress = hud.GetNode<Label>("%Fortress");
         store.UpdateSpecialMechanisms([3], [12]);
-        check(!fortress.Text.Contains("占领"), "Outpost progress does not appear as fortress occupation");
-        store.UpdateSpecialMechanisms([1], [12]);
-        check(fortress.Text.Contains("敌方占领 12s"), "Fortress mechanism 1 is enemy occupation even with positive time");
+        check(fortress.Text.Contains("R前哨 己方 12s"), "Outpost mechanism 3 positive time displays ally progress");
+        store.UpdateSpecialMechanisms([4], [-9]);
+        check(fortress.Text.Contains("B前哨 敌方 9s") && !fortress.Text.Contains("-9"), "Outpost mechanism 4 negative time displays enemy progress without minus sign");
+        store.UpdateSpecialMechanisms([1], [-12]);
+        check(fortress.Text.Contains("己方堡垒 敌方 12s") && !fortress.Text.Contains("-12"), "Fortress mechanism 1 negative time displays enemy progress without minus sign");
+        store.UpdateSpecialMechanisms([2], [18]);
+        check(fortress.Text.Contains("敌方堡垒 己方 18s"), "Fortress mechanism 2 positive time displays ally progress");
 
         store.UpdateRobotBuff(store.State.ActiveTeam, store.State.ActiveRobotId, 1, 10, 5, 5);
         check(hud.GetNode<Label>("LocalBuffStrip").Text.Contains("攻击+10"), "RM2027 buff type 1 displays attack");
@@ -1635,6 +1689,8 @@ public static class AppSelfTest
         public bool IsLive => true;
         public int PurchaseCalls { get; private set; }
         public bool AcceptKeyboard { get; set; } = true;
+        public bool AcceptCustomControl { get; set; } = true;
+        public int CustomControlCalls { get; private set; }
         public List<(int X, int Y, int Z, bool Left, bool Right, uint Keys, bool Middle)> KeyboardCalls { get; } = new();
 
         public CommandDispatchResult PurchaseAmmo(int amount, int caliber)
@@ -1656,6 +1712,10 @@ public static class AppSelfTest
             KeyboardCalls.Add((mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown));
             return new(AcceptKeyboard, AcceptKeyboard ? "ok" : "test rejection");
         }
-        public CommandDispatchResult SendCustomControl(byte[] data) => new(true, "ok");
+        public CommandDispatchResult SendCustomControl(byte[] data)
+        {
+            CustomControlCalls++;
+            return new(AcceptCustomControl, AcceptCustomControl ? "ok" : "rejected");
+        }
     }
 }

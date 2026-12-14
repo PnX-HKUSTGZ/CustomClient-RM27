@@ -96,7 +96,7 @@ UDP 数据报 → UdpReceiver → ProtocolCore → 有界 EncodedGroup 队列
 | 维护入口 | 职责与约束 |
 | --- | --- |
 | [UdpReceiver](src/transport/udp_receiver.cpp) 与 [ProtocolCore](src/transport/protocol.cpp) | 接收线程读 UDP，协议核心按来源、分片长度和序号校验、重组、排序。重组区和压缩队列分别限制组数和字节数。跳过缺失组或丢弃队列时，为后续组设置 `discontinuity_before` |
-| [Decoder](src/media/decoder.cpp) 与 [HevcConfiguration](src/media/hevc_config.cpp) | 解码线程将 `EncodedGroup` 字节交给 FFmpeg parser 确定访问单元边界，选择匹配的参数链和解码设备。码流不连续时重置 parser、刷新解码器，等待下一随机访问帧 |
+| [Decoder](src/media/decoder.cpp) 与 [HevcConfiguration](src/media/hevc_config.cpp) | 解码线程启用 `PARSER_FLAG_COMPLETE_FRAMES` 将每个 `EncodedGroup` 作为完整访问单元送入解码（低延迟出图，仅缓存非 VCL 参数集不计入帧包）；码流不连续时重置 parser、刷新解码器，等待下一随机访问帧 |
 | [MediaSession](src/media/session.cpp) 与 [CpuPreparer](src/media/cpu_preparer.cpp) | `FrameLease` 持有 `AVFrame` 引用。CPU 路径保留最新待准备帧，在独立线程中回读或转换。GPU 路径保留硬件帧供渲染线程使用。`take_frame()` 取走最新准备帧，同一会话的多个控件会竞争该帧 |
 | [RmVideoSession](src/godot/video_session.cpp) 与 [RmVideoSurface](src/godot/video_surface.cpp) | 会话绑定负责字典校验和快照导出。控件在 `_process()` 中取帧，通过 `call_on_render_thread` 上传，再于主线程接受纹理。YUV 着色器按帧的色彩矩阵和范围转 RGB |
 | [CUDA/OpenGL 桥接](src/godot/cuda_gl_bridge.cpp) | 三个槽位保存互操作资源。CUDA 事件标记生产端拷贝完成，OpenGL fence 保护仍在显示的纹理，槽位占满时丢弃本次提交。`clear()` 先断开画布引用，再安排渲染线程回收 |

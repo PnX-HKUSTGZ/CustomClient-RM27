@@ -774,19 +774,34 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
-        var fortress = state.SpecialMechanisms.Find(item => (item.MechanismId is 1 or 2) && item.TimeSeconds != 0);
-        if (fortress.MechanismId == 0)
+        var active = state.SpecialMechanisms.Find(item => (item.MechanismId is 1 or 2) && item.TimeSeconds != 0);
+        if (active.MechanismId == 0)
+        {
+            active = state.SpecialMechanisms.Find(item => (item.MechanismId is >= 3 and <= 6) && item.TimeSeconds != 0);
+        }
+        if (active.MechanismId == 0)
         {
             _fortress.Text = "◇  堡垒 —";
             SetFontColor(_fortress, UiKit.Muted);
             return;
         }
 
-        var allyOccupies = fortress.MechanismId == 2;
-        var redOccupies = allyOccupies == (state.ActiveTeam == TeamSide.Red);
-        var seconds = fortress.TimeSeconds;
-        _fortress.Text = $"◆  {(allyOccupies ? "己方" : "敌方")}占领 {seconds}s";
-        SetFontColor(_fortress, redOccupies ? UiKit.Red : UiKit.Blue);
+        // RM2027 §2.2.6: sign encodes direction (>0 ally progressing, <0 opponent progressing).
+        var allyProgressing = active.TimeSeconds > 0;
+        var redProgressing = allyProgressing == (state.ActiveTeam == TeamSide.Red);
+        var seconds = Math.Abs(active.TimeSeconds);
+        var zone = active.MechanismId switch
+        {
+            1 => "己方堡垒",
+            2 => "敌方堡垒",
+            3 => "R前哨",
+            4 => "B前哨",
+            5 => "R基地",
+            6 => "B基地",
+            _ => "阵地",
+        };
+        _fortress.Text = $"◆  {zone} {(allyProgressing ? "己方" : "敌方")} {seconds}s";
+        SetFontColor(_fortress, redProgressing ? UiKit.Red : UiKit.Blue);
     }
 
     private void OnRuneStatusUpdated(RuneStatusUpdatedEvent e)

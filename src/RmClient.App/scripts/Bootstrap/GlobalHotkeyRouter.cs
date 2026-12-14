@@ -222,7 +222,7 @@ public sealed class GlobalHotkeyRouter
         var handled = false;
         switch (key)
         {
-            case Key.Escape:
+            case Key.Escape when !keyEvent.AltPressed && !keyEvent.MetaPressed && !(keyEvent.CtrlPressed && keyEvent.ShiftPressed):
                 _persistentPanel = string.Empty;
                 _heldPanels.Clear();
                 _panels.CloseAll();

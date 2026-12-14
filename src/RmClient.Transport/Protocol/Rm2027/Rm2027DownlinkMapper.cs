@@ -416,20 +416,18 @@ public static class Rm2027DownlinkMapper
         if (m.HasSmallShooter)
         {
             store.SetModuleStatus("small_shooter", m.SmallShooter == 1);
-            store.SetModuleStatus("small_shooter_fault", m.SmallShooter == 2);
+            store.State.SmallShooterFault = m.SmallShooter == 2;
         }
         if (m.HasBigShooter)
         {
             store.SetModuleStatus("big_shooter", m.BigShooter == 1);
-            store.SetModuleStatus("big_shooter_fault", m.BigShooter == 2);
+            store.State.BigShooterFault = m.BigShooter == 2;
         }
         if (m.HasSmallShooter || m.HasBigShooter)
         {
             var smallOnline = store.State.Modules.TryGetValue("small_shooter", out var s) && s;
             var bigOnline = store.State.Modules.TryGetValue("big_shooter", out var b) && b;
-            var smallFault = store.State.Modules.TryGetValue("small_shooter_fault", out var sf) && sf;
-            var bigFault = store.State.Modules.TryGetValue("big_shooter_fault", out var bf) && bf;
-            store.SetModuleStatus("shooter", (smallOnline || bigOnline) && !smallFault && !bigFault);
+            store.SetModuleStatus("shooter", (smallOnline || bigOnline) && !store.State.SmallShooterFault && !store.State.BigShooterFault);
         }
         if (m.HasUwb)
         {

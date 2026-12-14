@@ -399,6 +399,42 @@ public sealed class RelaySnapshotTests
     }
 
     [Fact]
+    public void CrossTeamSwitchDropsTeamRelativeTopicsFromSnapshot()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        cache.Observe(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3 }.ToByteArray(), 1);
+        cache.Observe(Rm2027Topics.GlobalLogisticsStatus, new GlobalLogisticsStatus { RemainingEconomy = 500 }.ToByteArray(), 2);
+        cache.Observe(Rm2027Topics.GlobalSpecialMechanism, new GlobalSpecialMechanism { MechanismId = { 1 }, MechanismTimeSec = { 12 } }.ToByteArray(), 3);
+        cache.Observe(Rm2027Topics.TechCoreMotionStateSync, new TechCoreMotionStateSync { BasicState = 2 }.ToByteArray(), 4);
+        cache.Observe(Rm2027Topics.RadarInfoToClient, new RadarInfoToClient().ToByteArray(), 5);
+
+        cache.Observe(Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 103 }.ToByteArray(), 6);
+        var topics = cache.Capture().Select(s => s.Topic).ToHashSet();
+        Assert.DoesNotContain(Rm2027Topics.GlobalLogisticsStatus, topics);
+        Assert.DoesNotContain(Rm2027Topics.GlobalSpecialMechanism, topics);
+        Assert.DoesNotContain(Rm2027Topics.TechCoreMotionStateSync, topics);
+        Assert.DoesNotContain(Rm2027Topics.RadarInfoToClient, topics);
+    }
+
+    [Fact]
+    public void RelaySnapshotCachesConditionalStateTopicsAndSkipsOneShotEvents()
+    {
+        var cache = new RelayTelemetrySnapshot();
+        cache.Observe(Rm2027Topics.TechCoreMotionStateSync, new TechCoreMotionStateSync { BasicState = 2 }.ToByteArray(), 1);
+        cache.Observe(Rm2027Topics.RobotInjuryStat, new RobotInjuryStat { TotalDamage = 120 }.ToByteArray(), 2);
+        cache.Observe(Rm2027Topics.RadarInfoToClient, new RadarInfoToClient().ToByteArray(), 3);
+        cache.Observe(Rm2027Topics.PenaltyInfo, new PenaltyInfo { PenaltyType = 1, PenaltyEffectSec = 5, TotalPenaltyNum = 1 }.ToByteArray(), 4);
+        cache.Observe(Rm2027Topics.Event, new Event { EventId = 1, Param = "test" }.ToByteArray(), 5);
+
+        var topics = cache.Capture().Select(s => s.Topic).ToHashSet();
+        Assert.Contains(Rm2027Topics.TechCoreMotionStateSync, topics);
+        Assert.Contains(Rm2027Topics.RobotInjuryStat, topics);
+        Assert.Contains(Rm2027Topics.RadarInfoToClient, topics);
+        Assert.DoesNotContain(Rm2027Topics.PenaltyInfo, topics);
+        Assert.DoesNotContain(Rm2027Topics.Event, topics);
+    }
+
+    [Fact]
     public void SnapshotPreservesDerivedMaxHealthAndFiltersNonFiniteFloatsPerField()
     {
         var (aDrop, bDrop) = ReplaySnapshot(

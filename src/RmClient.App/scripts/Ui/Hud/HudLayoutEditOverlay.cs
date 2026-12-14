@@ -223,7 +223,7 @@ public partial class HudLayoutEditOverlay : Control
 
         if (_snappedCenterX)
         {
-            DrawDashedLine(new Vector2(center.X, 0f), new Vector2(center.X, Size.Y), guideColor, 1.8f);
+            DrawDashedLine(new Vector2(center.X, 0f), new Vector2(center.X, Size.Y), guideColor, width: 1.8f, dash: 10f);
             const string xText = "水平居中";
             var textW = font.GetStringSize(xText, HorizontalAlignment.Left, -1, fontSize).X;
             var pill = new Rect2(center.X + 8f, 10f, textW + 14f, 20f);
@@ -234,7 +234,7 @@ public partial class HudLayoutEditOverlay : Control
 
         if (_snappedCenterY)
         {
-            DrawDashedLine(new Vector2(0f, center.Y), new Vector2(Size.X, center.Y), guideColor, 1.8f);
+            DrawDashedLine(new Vector2(0f, center.Y), new Vector2(Size.X, center.Y), guideColor, width: 1.8f, dash: 10f);
             const string yText = "垂直居中";
             var textW = font.GetStringSize(yText, HorizontalAlignment.Left, -1, fontSize).X;
             var pill = new Rect2(10f, center.Y + 8f, textW + 14f, 20f);
@@ -254,23 +254,6 @@ public partial class HudLayoutEditOverlay : Control
                 new Vector2(center.X - r, center.Y),
             };
             DrawColoredPolygon(diamond, guideColor);
-        }
-    }
-
-    private void DrawDashedLine(Vector2 from, Vector2 to, Color color, float width, float dashLength = 10f, float gapLength = 6f)
-    {
-        var diff = to - from;
-        var totalLength = diff.Length();
-        if (totalLength <= 0.001f)
-        {
-            return;
-        }
-        var dir = diff / totalLength;
-        var step = dashLength + gapLength;
-        for (var dist = 0f; dist < totalLength; dist += step)
-        {
-            var segEnd = MathF.Min(dist + dashLength, totalLength);
-            DrawLine(from + dir * dist, from + dir * segEnd, color, width);
         }
     }
 

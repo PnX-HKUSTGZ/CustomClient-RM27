@@ -93,7 +93,7 @@ public partial class StagePanel : TerminalPanel
     {
         if (active && Store is not null)
         {
-            _dartMode = Store.State.ActiveRobotId == 6;
+            _dartMode = Store.State.ActiveRobotId is 6 or 8;
         }
         SetProcessUnhandledKeyInput(active);
         base.SetActive(active);

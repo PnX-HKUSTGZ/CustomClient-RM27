@@ -16,7 +16,8 @@ public sealed record TopicMetadata(
     double MaxHz,
     bool IsTriggered,
     double StaleTimeoutSeconds,
-    bool IsCoreHeartbeat = false);
+    bool IsCoreHeartbeat = false,
+    bool CacheInRelaySnapshot = false);
 
 /// <summary>
 /// Canonical RM2027 V1.0.0 MQTT topic names (equal to proto message names) and frequency table.
@@ -127,7 +128,8 @@ public static class Rm2027Topics
             Down(GlobalLogisticsStatus, 1.0, 1.0, isTriggered: false),
             Down(GlobalSpecialMechanism, 1.0, 1.0, isTriggered: false),
             Down(Event, 0.0, 0.0, isTriggered: true),
-            Down(RobotInjuryStat, 1.0, 1.0, isTriggered: false),
+            // RobotInjuryStat is only pushed on damage/death windows, so keep triggered semantics to avoid false stale flags.
+            Down(RobotInjuryStat, 1.0, 1.0, isTriggered: true, cacheInRelaySnapshot: true),
             Down(RobotRespawnStatus, 1.0, 1.0, isTriggered: false),
             Down(RobotStaticStatus, 1.0, 1.0, isTriggered: false, isCoreHeartbeat: true),
             Down(RobotDynamicStatus, 10.0, 10.0, isTriggered: false, isCoreHeartbeat: true),
@@ -138,10 +140,11 @@ public static class Rm2027Topics
             Down(PenaltyInfo, 0.0, 0.0, isTriggered: true),
             Down(RobotPathPlanInfo, 0.0, 0.0, isTriggered: true),
             Down(MapClickInfo, 0.0, 0.0, isTriggered: true),
-            Down(RadarInfoToClient, 0.0, 0.0, isTriggered: true),
+            Down(RadarInfoToClient, 0.0, 0.0, isTriggered: true, cacheInRelaySnapshot: true),
             // CustomByteBlock (0x0310) is robot-initiated on demand rather than a continuous match heartbeat.
             Down(CustomByteBlock, 0.0, 50.0, isTriggered: true),
-            Down(TechCoreMotionStateSync, 1.0, 1.0, isTriggered: false),
+            // TechCoreMotionStateSync is only active during Heavy robot assembly windows.
+            Down(TechCoreMotionStateSync, 1.0, 1.0, isTriggered: true, cacheInRelaySnapshot: true),
             Down(RobotPerformanceSelectionSync, 1.0, 1.0, isTriggered: false),
             Down(RuneStatusSync, 1.0, 1.0, isTriggered: false),
             Down(SentryStatusSync, 1.0, 1.0, isTriggered: false),
@@ -160,9 +163,15 @@ public static class Rm2027Topics
     private static TopicMetadata Up(string topic, double expectedHz, double maxHz, bool isTriggered) =>
         new(topic, TopicDirection.Uplink, expectedHz, maxHz, isTriggered, 0.0);
 
-    private static TopicMetadata Down(string topic, double expectedHz, double maxHz, bool isTriggered, bool isCoreHeartbeat = false)
+    private static TopicMetadata Down(
+        string topic,
+        double expectedHz,
+        double maxHz,
+        bool isTriggered,
+        bool isCoreHeartbeat = false,
+        bool? cacheInRelaySnapshot = null)
     {
         var timeout = isTriggered || expectedHz <= 0.0 ? 0.0 : Math.Max(3.0, 3.5 / expectedHz);
-        return new(topic, TopicDirection.Downlink, expectedHz, maxHz, isTriggered, timeout, isCoreHeartbeat);
+        return new(topic, TopicDirection.Downlink, expectedHz, maxHz, isTriggered, timeout, isCoreHeartbeat, cacheInRelaySnapshot ?? !isTriggered);
     }
 }

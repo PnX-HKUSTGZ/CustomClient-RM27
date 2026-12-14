@@ -29,6 +29,7 @@ public sealed class TacticalUplinkPublisher : IDisposable
     private double _uplinkTimer;
     private TacticalUplinkPayload? _pendingTactical;
     private TacticalUplinkPayload? _lastSentTactical;
+    private bool _hasAttemptedPending;
     private byte _uplinkSeq;
     private bool _disposed;
 
@@ -44,15 +45,19 @@ public sealed class TacticalUplinkPublisher : IDisposable
         _publishLocalAim = publishLocalAim;
 
         _subscriptions.Add(_store.Bus.Subscribe<AimOverlayFrameReceivedEvent>(OnAimOverlayFrameReceived));
-        _subscriptions.Add(_store.Bus.Subscribe<DemoStateResetEvent>(_ =>
-        {
-            _latestAimFrame = null;
-            _latestAimReceivedUnix = 0.0;
-            _pendingTactical = null;
-            _lastSentTactical = null;
-            _tacticalSyncTimer = 0.0;
-            _uplinkTimer = 0.0;
-        }));
+        _subscriptions.Add(_store.Bus.Subscribe<ActiveRobotChangedEvent>(_ => ResetState()));
+        _subscriptions.Add(_store.Bus.Subscribe<DemoStateResetEvent>(_ => ResetState()));
+    }
+
+    private void ResetState()
+    {
+        _latestAimFrame = null;
+        _latestAimReceivedUnix = 0.0;
+        _pendingTactical = null;
+        _lastSentTactical = null;
+        _hasAttemptedPending = false;
+        _tacticalSyncTimer = 0.0;
+        _uplinkTimer = 0.0;
     }
 
     public long TacticalFramesSent { get; private set; }
@@ -86,13 +91,18 @@ public sealed class TacticalUplinkPublisher : IDisposable
                     tacticalFlags |= 0x0001;
                 }
             }
-            _pendingTactical = new TacticalUplinkPayload(
+            var nextPending = new TacticalUplinkPayload(
                 FocusTargetId: focusId,
                 FocusPolicy: TacticalUplinkPayload.PolicyBoostPriority,
                 InvincibleMask: tc.EnemyInvincibleMask,
                 AimModeHint: 0,
                 FocusTtlDs: focusTtlDs,
                 TacticalFlags: tacticalFlags);
+            if (_pendingTactical != nextPending)
+            {
+                _pendingTactical = nextPending;
+                _hasAttemptedPending = false;
+            }
         }
 
         FlushTacticalUplink(delta);
@@ -119,10 +129,7 @@ public sealed class TacticalUplinkPublisher : IDisposable
                 ? activeRobot.MapPosition
                 : new NormalizedPoint(0.5f, 0.5f));
         var isSpin = _latestAimFrame.Mpc?.IsHighSpeedSpin ?? false;
-        if (_commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, pos, _latestAimFrame.TargetId, isHighSpeedSpin: isSpin))
-        {
-            _showFeedback($"已发送集火目标 #{_latestAimFrame.TargetId}{(isSpin ? " [陀螺]" : string.Empty)}");
-        }
+        _commands.SendTacticalMacro(TacticalMacroKind.FocusTarget, pos, _latestAimFrame.TargetId, isHighSpeedSpin: isSpin);
     }
 
     public void Dispose()
@@ -173,13 +180,14 @@ public sealed class TacticalUplinkPublisher : IDisposable
             return;
         }
         _uplinkTimer += deltaSeconds;
-        if (tactical == _lastSentTactical && _uplinkTimer < 0.1)
+        if ((tactical == _lastSentTactical || _hasAttemptedPending) && _uplinkTimer < 0.1)
         {
             return;
         }
         if (PnxBinCodec.TryEncodeTacticalUplink(_uplinkSeq, tactical, out var frame, out _))
         {
             _uplinkTimer = 0.0;
+            _hasAttemptedPending = true;
             if (_commands.SendCustomControl(frame, reportFeedback: false))
             {
                 _uplinkSeq = unchecked((byte)(_uplinkSeq + 1));

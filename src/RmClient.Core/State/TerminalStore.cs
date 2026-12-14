@@ -111,6 +111,9 @@ public sealed partial class TerminalStore
         State.OutOfCombatCountdown = 0;
         State.CanRemoteHeal = false;
         State.CanRemoteAmmo = false;
+        State.SmallShooterFault = false;
+        State.BigShooterFault = false;
+        UpdateVehicleCustomState(VehicleCustomState.Empty);
 
         if (wasPendingRespawn)
         {

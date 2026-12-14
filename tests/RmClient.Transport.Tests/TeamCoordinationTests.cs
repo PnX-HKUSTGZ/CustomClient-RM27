@@ -86,7 +86,8 @@ public sealed class TeamCoordinationTests
         // Tactical macro ascii='F', enemyId=103 restores team focus and normalizes opponent ID to 3
         store.Bus.Publish(new RemoteMapMarkerReceivedEvent(new NormalizedPoint(0.7f, 0.25f), MapMarkerKind.Attack, EnemyId: 103, Mode: 4, MarkType: 2, AsciiCode: 'F'));
         Assert.NotNull(macroEvent);
-        Assert.Equal(TacticalMacroKind.FocusTarget, macroEvent!.Signal.Kind);
+        Assert.False(macroEvent!.IsLocalOrigin);
+        Assert.Equal(TacticalMacroKind.FocusTarget, macroEvent.Signal.Kind);
         Assert.Equal(3, store.State.TeamCoordination.ActiveFocus?.EnemyId);
     }
 
@@ -103,10 +104,10 @@ public sealed class TeamCoordinationTests
         using var client = new LanHubCoordinationTransport(clientStore, new ImmediateDispatcher(), "127.0.0.1", host.BoundPort, isHost: false);
         client.Start();
 
-        var macroReceived = new TaskCompletionSource<TacticalMacroSignal>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var macroReceived = new TaskCompletionSource<TacticalMacroReceivedEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
         var aimReceived = new TaskCompletionSource<TeamCoordinationState>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var sub1 = clientStore.Bus.Subscribe<TacticalMacroReceivedEvent>(e => macroReceived.TrySetResult(e.Signal));
+        using var sub1 = clientStore.Bus.Subscribe<TacticalMacroReceivedEvent>(e => macroReceived.TrySetResult(e));
         using var sub2 = hostStore.Bus.Subscribe<TeamCoordinationUpdatedEvent>(e =>
         {
             if (e.State.PeerAims.ContainsKey(4))
@@ -142,11 +143,12 @@ public sealed class TeamCoordinationTests
         client.PublishLocalAim(peerAim);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        var gotSignal = await macroReceived.Task.WaitAsync(cts.Token);
+        var gotEvent = await macroReceived.Task.WaitAsync(cts.Token);
         var gotHostState = await aimReceived.Task.WaitAsync(cts.Token);
 
-        Assert.Equal(TacticalMacroKind.FocusTarget, gotSignal.Kind);
-        Assert.Equal(1, gotSignal.EnemyId);
+        Assert.False(gotEvent.IsLocalOrigin);
+        Assert.Equal(TacticalMacroKind.FocusTarget, gotEvent.Signal.Kind);
+        Assert.Equal(1, gotEvent.Signal.EnemyId);
         Assert.Equal(1, clientStore.State.TeamCoordination.ActiveFocus?.EnemyId);
         Assert.True(gotHostState.PeerAims.TryGetValue(4, out var syncedAim));
         Assert.Equal((byte)1, syncedAim!.LockedEnemyId);

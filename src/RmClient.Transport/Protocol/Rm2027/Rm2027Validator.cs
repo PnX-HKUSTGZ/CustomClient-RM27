@@ -149,5 +149,5 @@ public static class Rm2027Validator
     }
 
     public static bool IsAllowedMapClickAscii(int ascii) =>
-        ascii is (>= 'C' and <= 'L') or 'N' or 'O' or (>= 'Q' and <= 'Z');
+        RmClient.Core.State.DomainLabels.IsAllowedMapClickAscii(ascii);
 }

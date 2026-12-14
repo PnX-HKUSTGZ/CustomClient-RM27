@@ -103,6 +103,17 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
         }
     }
 
+    internal bool TryGetPrimitiveText(int layer, uint nameKey, out string text)
+    {
+        if (layer >= 0 && layer <= MaxLayerIndex && _storeLayers.GetLayer(layer).TryGetValue(nameKey, out var primitive))
+        {
+            text = primitive.Text;
+            return true;
+        }
+        text = string.Empty;
+        return false;
+    }
+
     public bool IngestPayload(ReadOnlySpan<byte> payload)
     {
         var changed = GraphicCommandReader.Apply(payload, this);
@@ -162,13 +173,10 @@ public partial class CustomProtocolRenderer : Control, IGraphicCommandSink
 
     bool IGraphicCommandSink.ApplyFigure(ReadOnlySpan<byte> figure, ReadOnlySpan<byte> text)
     {
-        var end = text.IndexOf((byte)0);
-        var decoded = Encoding.UTF8.GetString(end < 0 ? text : text[..end]);
         var detailsB = (int)((BinaryPrimitives.ReadUInt32LittleEndian(figure.Slice(3, 4)) >> 23) & 0x1FFu);
-        if (detailsB > 0 && detailsB < decoded.Length)
-        {
-            decoded = decoded[..detailsB];
-        }
+        var bounded = detailsB > 0 && detailsB < text.Length ? text[..detailsB] : text;
+        var end = bounded.IndexOf((byte)0);
+        var decoded = Encoding.UTF8.GetString(end < 0 ? bounded : bounded[..end]);
         return ApplyPrimitive(ParseFigure(figure, decoded));
     }
 

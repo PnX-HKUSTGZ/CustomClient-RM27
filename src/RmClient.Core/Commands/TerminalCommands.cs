@@ -274,7 +274,7 @@ public sealed class TerminalCommands
                 Note: note,
                 IsHighSpeedSpin: isHighSpeedSpin);
             _store.ApplyTacticalMacro(signal, now);
-            _bus.Publish(new TacticalMacroReceivedEvent(signal));
+            _bus.Publish(new TacticalMacroReceivedEvent(signal, IsLocalOrigin: true));
         }
 
         var transport = _transport;

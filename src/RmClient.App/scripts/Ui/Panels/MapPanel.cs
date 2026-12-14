@@ -593,6 +593,12 @@ public partial class MapPanel : TerminalPanel
                         SetFeedback($"字母 {(char)keyCode} 保留给战术宏，不能用作普通标记。", isError: true);
                         return true;
                     }
+                    if (!DomainLabels.IsAllowedMapClickAscii((int)keyCode))
+                    {
+                        _customAscii = 0;
+                        SetFeedback($"字母 {(char)keyCode} 不在协议允许的自定义标记范围内。", isError: true);
+                        return true;
+                    }
                     _customAscii = (int)keyCode;
                     SetFeedback($"已选中自定义标记字母 {(char)keyCode}，点击地图放置。");
                     return true;

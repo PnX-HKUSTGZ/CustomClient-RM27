@@ -196,7 +196,10 @@ public static class StartupOptionsResolver
             cfg.LanHubIsHost);
     }
 
-    public static VideoStreamConfig ResolveVideoConfig(UserSettingsData settings)
+    public static VideoStreamConfig ResolveVideoConfig(UserSettingsData settings) =>
+        ResolveVideoConfig(settings, OS.GetCmdlineUserArgs());
+
+    internal static VideoStreamConfig ResolveVideoConfig(UserSettingsData settings, string[] args)
     {
         var cfg = settings.ToVideoConfig();
         var port = cfg.Port;
@@ -204,7 +207,7 @@ public static class StartupOptionsResolver
         var source = cfg.SourceAddress;
         var decoder = cfg.Decoder;
         var transfer = cfg.Transfer;
-        foreach (var arg in OS.GetCmdlineUserArgs())
+        foreach (var arg in args)
         {
             if (arg.StartsWith("--video-port=", StringComparison.Ordinal)
                 && int.TryParse(arg["--video-port=".Length..], out var parsedPort)
@@ -244,6 +247,10 @@ public static class StartupOptionsResolver
                     transfer = candidate;
                 }
             }
+        }
+        if (transfer == "gpu" && decoder != "cuda")
+        {
+            transfer = "auto";
         }
         return cfg with { Port = port, BindAddress = bind, SourceAddress = source, Decoder = decoder, Transfer = transfer };
     }

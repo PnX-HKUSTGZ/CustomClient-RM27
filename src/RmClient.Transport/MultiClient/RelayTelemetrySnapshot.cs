@@ -49,6 +49,11 @@ internal sealed class RelayTelemetrySnapshot
 
     public void Observe(string topic, byte[] payload, long receivedAt)
     {
+        if (Rm2027Topics.TryGetMetadata(topic, out var meta) && !meta.CacheInRelaySnapshot)
+        {
+            return;
+        }
+
         try
         {
             switch (topic)
@@ -101,9 +106,6 @@ internal sealed class RelayTelemetrySnapshot
                     break;
                 case Rm2027Topics.RobotInjuryStat:
                     Merge(topic, Parse(payload, RobotInjuryStat.Parser), receivedAt);
-                    break;
-                case Rm2027Topics.PenaltyInfo:
-                    Merge(topic, Parse(payload, PenaltyInfo.Parser), receivedAt);
                     break;
                 default:
                     _entries[(topic, 0)] = new(null, (byte[])payload.Clone(), receivedAt, ++_order);
@@ -355,16 +357,21 @@ internal sealed class RelayTelemetrySnapshot
         _entries.Remove((Rm2027Topics.RobotModuleStatus, 0));
         _entries.Remove((Rm2027Topics.RobotRespawnStatus, 0));
         _entries.Remove((Rm2027Topics.RobotInjuryStat, 0));
-        _entries.Remove((Rm2027Topics.PenaltyInfo, 0));
         _entries.Remove((Rm2027Topics.RobotPerformanceSelectionSync, 0));
         _entries.Remove((Rm2027Topics.SentryStatusSync, 0));
         _entries.Remove((Rm2027Topics.DartSelectTargetStatusSync, 0));
 
-        if (nextTeam != _activeTeam
-            && _entries.TryGetValue((Rm2027Topics.GlobalUnitStatus, 0), out var unitEntry)
-            && unitEntry.Merged is GlobalUnitStatus cachedUnits)
+        if (nextTeam != _activeTeam)
         {
-            FlipGlobalUnitPerspective(cachedUnits);
+            _entries.Remove((Rm2027Topics.GlobalLogisticsStatus, 0));
+            _entries.Remove((Rm2027Topics.GlobalSpecialMechanism, 0));
+            _entries.Remove((Rm2027Topics.TechCoreMotionStateSync, 0));
+            _entries.Remove((Rm2027Topics.RadarInfoToClient, 0));
+            if (_entries.TryGetValue((Rm2027Topics.GlobalUnitStatus, 0), out var unitEntry)
+                && unitEntry.Merged is GlobalUnitStatus cachedUnits)
+            {
+                FlipGlobalUnitPerspective(cachedUnits);
+            }
         }
 
         _activeRobot = nextRobotId;

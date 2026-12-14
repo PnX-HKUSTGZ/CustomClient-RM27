@@ -136,7 +136,13 @@ public partial class AppRoot : Control
         _subscriptions.Add(Bus.Subscribe<CommandFeedbackEvent>(e => ShowFeedback(e.Message)));
         _subscriptions.Add(Bus.Subscribe<SettingsChangedEvent>(_ => ApplySettings()));
         _subscriptions.Add(Bus.Subscribe<DemoStateResetEvent>(_ => ProjectVideo()));
-        _subscriptions.Add(Bus.Subscribe<TacticalMacroReceivedEvent>(e => _sessionHost.PublishLocalMacro(e.Signal)));
+        _subscriptions.Add(Bus.Subscribe<TacticalMacroReceivedEvent>(e =>
+        {
+            if (e.IsLocalOrigin)
+            {
+                _sessionHost.PublishLocalMacro(e.Signal);
+            }
+        }));
 
         SetupVideo();
         SetupPeripherals();

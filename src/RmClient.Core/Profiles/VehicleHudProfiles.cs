@@ -51,15 +51,19 @@ public static class VehicleProfileRegistry
         [VehicleKind.Unknown] = new(VehicleKind.Unknown, WidgetChassisTelemetry, null, EmptyOverlays),
     };
 
-    public static VehicleKind ResolveVehicleKind(int robotId) => robotId switch
+    public static VehicleKind ResolveVehicleKind(int robotId)
     {
-        1 => VehicleKind.Heavy,
-        3 or 4 or 5 => VehicleKind.Infantry,
-        6 => VehicleKind.Aerial,
-        7 => VehicleKind.Sentry,
-        8 => VehicleKind.Dart,
-        _ => VehicleKind.Unknown,
-    };
+        var localId = robotId >= 100 ? robotId - 100 : robotId;
+        return localId switch
+        {
+            1 => VehicleKind.Heavy,
+            3 or 4 or 5 => VehicleKind.Infantry,
+            6 => VehicleKind.Aerial,
+            7 => VehicleKind.Sentry,
+            8 => VehicleKind.Dart,
+            _ => VehicleKind.Unknown,
+        };
+    }
 
     public static VehicleHudProfile GetDefaultProfile(int robotId)
     {

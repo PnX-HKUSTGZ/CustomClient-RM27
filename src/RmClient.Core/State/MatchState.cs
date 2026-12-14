@@ -126,6 +126,8 @@ public sealed class MatchState
     public TeamSide ActiveTeam { get; set; } = TeamSide.Red;
     public int ActiveRobotId { get; set; } = 3;
     public Dictionary<string, bool> Modules { get; } = new(StringComparer.Ordinal);
+    public bool SmallShooterFault { get; set; }
+    public bool BigShooterFault { get; set; }
     public Dictionary<string, bool> StaleTopics { get; } = new(StringComparer.Ordinal);
     public List<string> Events { get; } = new();
     public string RobotMessage { get; set; } = "就绪";

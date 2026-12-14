@@ -87,6 +87,23 @@ public sealed class LocalRelayMultiClientTests
             RemainingAmmo = 88,
             CurrentHeat = 42,
         }.ToByteArray());
+        server.BroadcastDownlink(Rm2027Topics.TechCoreMotionStateSync, new TechCoreMotionStateSync
+        {
+            MaximumDifficultyLevel = 3,
+            BasicState = 2,
+            RemainTimeAll = 45,
+        }.ToByteArray());
+        server.BroadcastDownlink(Rm2027Topics.RobotInjuryStat, new RobotInjuryStat
+        {
+            TotalDamage = 120,
+            SmallProjectileDamage = 90,
+        }.ToByteArray());
+        server.BroadcastDownlink(Rm2027Topics.PenaltyInfo, new PenaltyInfo
+        {
+            PenaltyType = 1,
+            PenaltyEffectSec = 5,
+            TotalPenaltyNum = 1,
+        }.ToByteArray());
 
         var store1 = new TerminalStore(new EventBus(), () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
         var identity1 = ClientSessionIdentity.Create("3", TeamSide.Red, ClientRole.Secondary);
@@ -105,8 +122,12 @@ public sealed class LocalRelayMultiClientTests
                   && store1.State.Red.Score == 1800
                   && store1.State.Blue.Score == 1500
                   && store1.State.GetTeam(TeamSide.Red).FindRobot(3)!.Health == 195
-                  && store1.State.GetTeam(TeamSide.Red).FindRobot(3)!.Ammo == 88,
+                  && store1.State.GetTeam(TeamSide.Red).FindRobot(3)!.Ammo == 88
+                  && store1.State.TechCoreMotion.BasicState == 2
+                  && store1.State.HasInjuryStat
+                  && store1.State.InjuryStat.TotalDamage == 120,
             TimeSpan.FromSeconds(4));
+        Assert.False(store1.State.HasPenalty);
 
         // Replica #1 forwards PurchaseAmmo (non-blocking); duplicate from Primary within 1.5s is rejected.
         var resReplica = replica1.PurchaseAmmo(20, 17);

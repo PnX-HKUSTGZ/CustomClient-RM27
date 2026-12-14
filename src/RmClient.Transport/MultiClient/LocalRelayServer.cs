@@ -262,7 +262,7 @@ public sealed class LocalRelayServer : IDisposable, IAsyncDisposable
                 persistentGraphic = _graphics.Observe(payload);
             }
             else if (Rm2027Topics.TryGetMetadata(topic, out var meta)
-                && meta.Direction == TopicDirection.Downlink && !meta.IsTriggered)
+                && meta.Direction == TopicDirection.Downlink && meta.CacheInRelaySnapshot)
             {
                 _telemetry.Observe(topic, payload, Environment.TickCount64);
             }

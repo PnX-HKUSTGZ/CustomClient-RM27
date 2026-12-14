@@ -504,14 +504,25 @@ public partial class SettingsPanel : TerminalPanel
         Settings.NotifyChanged();
         FlushSave(force: true);
         ClearRequested?.Invoke();
-        var isInfantry = Store?.State.ActiveRobotId is 3 or 4 or 5 or 103 or 104 or 105;
-        var perfApplied = !isInfantry || _matchPage.ApplyPerformance(new PerformanceSelectionState(1, 1, 0));
+        var isInfantry = Store?.State.ActiveRobotId is 3 or 4 or 5;
+        var canDispatchPerf = isInfantry && (!Store!.State.IsLiveMode || Store.State.IsConnected);
+        var perfApplied = canDispatchPerf && _matchPage.ApplyPerformance(new PerformanceSelectionState(1, 1, 0));
         RefreshIfReady();
         if (perfApplied)
         {
-            SetFeedback(isInfantry
-                ? "已一键重置界面、热键、HUD 布局与性能体系为默认值（保留网络与图传配置）。"
-                : "已一键重置界面、热键与 HUD 布局为默认值（当前非步兵，跳过性能体系下发；保留网络与图传配置）。");
+            SetFeedback("已一键重置界面、热键、HUD 布局与性能体系为默认值（保留网络与图传配置）。");
+        }
+        else if (!isInfantry)
+        {
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（当前非步兵，跳过性能体系下发；保留网络与图传配置）。");
+        }
+        else if (!canDispatchPerf)
+        {
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（当前未连接裁判系统，跳过性能体系下发；保留网络与图传配置）。");
+        }
+        else
+        {
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值，但性能体系下发未生效（保留网络与图传配置）。");
         }
     }
 

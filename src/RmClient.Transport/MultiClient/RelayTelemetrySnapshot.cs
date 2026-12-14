@@ -68,11 +68,6 @@ internal sealed class RelayTelemetrySnapshot
 
     public void Observe(string topic, byte[] payload, long receivedAt)
     {
-        if (Rm2027Topics.TryGetMetadata(topic, out var meta) && !meta.CacheInRelaySnapshot)
-        {
-            return;
-        }
-
         try
         {
             switch (topic)

@@ -22,7 +22,7 @@
       "runtime_commit": "bcebd8e322ac3197d455af58f3f55ecf0adda868",
       "source_manifest_sha256": "11c32f76662a6878052ed34797c576eedf12177d7d37925693ec5a29695aeaef",
       "library": "bin/librm_video.so",
-      "native_sha256": "2f56c11e968aa6b9a88ddedd116fd7cf2c98afe479602162cb0a70fa0550c0f2",
+      "native_sha256": "82c3cf59c0c47d798783db371e091189a85ee4e770546dfa0f261c4253bcf8e9",
       "native_bytes": 7551768,
       "dependency_kind": "developer",
       "dependency_lock_sha256": "bfb64e720cb6ee4d697f2dfc072d425b274c48164ab824c39413725ea6c5cd01",

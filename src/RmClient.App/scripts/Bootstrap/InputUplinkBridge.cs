@@ -321,7 +321,13 @@ public sealed class InputUplinkBridge : IDisposable
     {
         if (_commands.SendKeyboardMouse(x, y, z, left, right, keys, middle, reportFeedback: false))
         {
-            _heldInputSent = left || right || middle || keys != 0;
+            var hasActiveInput = x != 0 || y != 0 || z != 0 || left || right || middle || keys != 0;
+            _heldInputSent = hasActiveInput;
+            if (!hasActiveInput)
+            {
+                _pendingMouseDx = 0f;
+                _pendingMouseDy = 0f;
+            }
             _releaseFramesRemaining = 0;
             KeyboardFramesSent++;
         }

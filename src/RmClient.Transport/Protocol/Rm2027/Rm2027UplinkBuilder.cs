@@ -191,10 +191,10 @@ public static class Rm2027UplinkBuilder
         out RobotPerformanceSelectionCommand command,
         out string error)
     {
-        if (shooter is < 1 or > 2 || chassis is < 1 or > 2 || sentryControl is < 0 or > 1)
+        if (shooter is < 0 or > 2 || chassis is < 0 or > 2 || sentryControl is < 0 or > 1)
         {
             command = new RobotPerformanceSelectionCommand();
-            error = "发射/底盘性能体系须为 1 或 2，哨兵控制须为 0 或 1";
+            error = "发射/底盘性能体系须为 0..2，哨兵控制须为 0 或 1";
             return false;
         }
         command = new RobotPerformanceSelectionCommand

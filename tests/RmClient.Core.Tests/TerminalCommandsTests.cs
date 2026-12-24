@@ -142,6 +142,7 @@ public sealed class TerminalCommandsTests
         Assert.Equal(creditsBefore, store.State.Credits);
         Assert.Equal(ammoBefore, store.State.GetActiveRobot()!.Ammo);
 
+        store.UpdateRobotCombatState(isOutOfCombat: true, outOfCombatCountdown: 0, canRemoteHeal: true, canRemoteAmmo: true);
         Assert.True(commands.RemoteExchange(RemoteExchangeKind.Ammo));
         Assert.Equal("RemoteExchange:Ammo", fakeTransport.Calls[^1]);
 
@@ -209,7 +210,13 @@ public sealed class TerminalCommandsTests
         Assert.True(store.State.GetActiveRobot()!.IsInvincible);
         Assert.False(store.State.IsPendingRespawn);
 
+        // Assembly requires robot 1 (Heavy); non-1 is rejected.
+        Assert.False(commands.SendAssembly(1, 4));
+        store.SelectRobot(1, TeamSide.Red);
         Assert.False(commands.SendAssembly(9, 1));
+        Assert.True(commands.SendAssembly(0, 4));
+        Assert.Equal(3, store.State.TechCoreMotion.BasicState);
+        Assert.Equal(45, store.State.TechCoreMotion.RemainTimeAllSeconds);
         Assert.True(commands.SendAssembly(1, 4));
         Assert.Equal(2, store.State.TechCoreMotion.BasicState);
         Assert.Equal(45, store.State.TechCoreMotion.RemainTimeAllSeconds);
@@ -217,6 +224,7 @@ public sealed class TerminalCommandsTests
         Assert.Equal(1, store.State.TechCoreMotion.BasicState);
         Assert.Equal(0, store.State.TechCoreMotion.RemainTimeAllSeconds);
         Assert.Equal(0, store.State.TechCoreMotion.RemainTimeStepSeconds);
+        store.SelectRobot(3, TeamSide.Red);
 
         Assert.True(commands.SendPerformanceSelection(2, 1, 1));
         Assert.Equal(2, store.State.PerformanceSelection.Shooter);
@@ -262,6 +270,7 @@ public sealed class TerminalCommandsTests
 
         var liveTransport = new FakeCommandTransport();
         var liveCommands = new TerminalCommands(store, liveTransport);
+        store.UpdateRobotCombatState(isOutOfCombat: true, outOfCombatCountdown: 0, canRemoteHeal: true, canRemoteAmmo: true);
         Assert.True(liveCommands.PurchaseAmmo(100, 17));
         Assert.Equal("PurchaseAmmo:100:17", liveTransport.Calls[^1]);
         Assert.True(liveCommands.RemoteExchange(RemoteExchangeKind.Ammo));
@@ -315,9 +324,21 @@ public sealed class TerminalCommandsTests
             return new CommandDispatchResult(true, "sent rune");
         }
 
-        public CommandDispatchResult RequestRespawn(bool paid) => new(true, "ok");
-        public CommandDispatchResult SendAssembly(int operation, int difficulty) => new(true, "ok");
-        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
+        public CommandDispatchResult RequestRespawn(bool paid)
+        {
+            Calls.Add($"RequestRespawn:{paid}");
+            return new(true, "ok");
+        }
+        public CommandDispatchResult SendAssembly(int operation, int difficulty)
+        {
+            Calls.Add($"SendAssembly:{operation}:{difficulty}");
+            return new(true, "ok");
+        }
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl)
+        {
+            Calls.Add($"SendPerformanceSelection:{shooter}:{chassis}:{sentryControl}");
+            return new(true, "ok");
+        }
         public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
         public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
         public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) =>
@@ -387,16 +408,76 @@ public sealed class TerminalCommandsTests
         Assert.False(commands.SendCustomControl(new byte[TerminalCommands.MaxCustomControlBytes + 1]));
         Assert.True(commands.SendCustomControl(new byte[TerminalCommands.MaxCustomControlBytes]));
 
-        // Performance selection requires {1, 2} for shooter/chassis and Infantry active robot (3/4/5).
+        // Infantry (3/4/5) requires both shooter & chassis in {1, 2} or both 0 (sentry-only).
         Assert.False(commands.SendPerformanceSelection(0, 1, 0));
         Assert.False(commands.SendPerformanceSelection(1, 0, 0));
         Assert.False(commands.SendPerformanceSelection(3, 1, 0));
         Assert.True(commands.SendPerformanceSelection(1, 2, 1));
+        Assert.True(commands.SendPerformanceSelection(0, 0, 1));
 
-        store.SelectRobot(1, TeamSide.Red); // Heavy
+        // Heavy (1) allows melee/ranged (1..2) or 0 (unchanged) + sentry_control.
+        store.SelectRobot(1, TeamSide.Red);
         Assert.False(commands.SendPerformanceSelection(1, 2, 0));
-        store.SelectRobot(7, TeamSide.Red); // Sentry
+        Assert.True(commands.SendPerformanceSelection(1, 0, 0));
+        Assert.True(commands.SendPerformanceSelection(2, 0, 1));
+        Assert.True(commands.SendPerformanceSelection(0, 0, 1));
+
+        // Non-infantry/non-heavy (e.g. Sentry 7, Aerial 6) only allow sentry_control with shooter=0, chassis=0.
+        store.SelectRobot(7, TeamSide.Red);
         Assert.False(commands.SendPerformanceSelection(1, 2, 1));
+        Assert.False(commands.SendPerformanceSelection(1, 0, 1));
+        Assert.True(commands.SendPerformanceSelection(0, 0, 1));
+        Assert.True(commands.SendPerformanceSelection(0, 0, 0));
+    }
+
+    [Fact]
+    public void LiveModeGuardsRespawnRemoteExchangeAndAssemblyPreconditions()
+    {
+        var store = new TerminalStore();
+        var transport = new FakeCommandTransport();
+        var commands = new TerminalCommands(store, transport);
+        var feedbacks = new List<CommandFeedbackEvent>();
+        using var sub = store.Bus.Subscribe<CommandFeedbackEvent>(feedbacks.Add);
+
+        // Respawn blocked when flags are false.
+        Assert.False(commands.RequestRespawn(paid: false));
+        Assert.False(commands.RequestRespawn(paid: true));
+        Assert.Empty(transport.Calls);
+        Assert.False(feedbacks[^1].Accepted);
+
+        store.UpdateRobotRespawnStatus(true, 10, 10, canFreeRespawn: true, goldCost: 100, canPayRespawn: false);
+        Assert.True(commands.RequestRespawn(paid: false));
+        Assert.False(commands.RequestRespawn(paid: true));
+        Assert.Equal("RequestRespawn:False", Assert.Single(transport.Calls));
+
+        store.UpdateRobotRespawnStatus(true, 5, 10, canFreeRespawn: false, goldCost: 100, canPayRespawn: true);
+        Assert.False(commands.RequestRespawn(paid: false));
+        Assert.True(commands.RequestRespawn(paid: true));
+        Assert.Equal("RequestRespawn:True", transport.Calls[^1]);
+
+        // Remote exchange blocked when flags are false.
+        transport.Calls.Clear();
+        Assert.False(commands.RemoteExchange(RemoteExchangeKind.Ammo));
+        Assert.False(commands.RemoteExchange(RemoteExchangeKind.Health));
+        Assert.Empty(transport.Calls);
+
+        store.UpdateRobotCombatState(isOutOfCombat: true, outOfCombatCountdown: 0, canRemoteHeal: false, canRemoteAmmo: true);
+        Assert.True(commands.RemoteExchange(RemoteExchangeKind.Ammo));
+        Assert.False(commands.RemoteExchange(RemoteExchangeKind.Health));
+        Assert.Equal("RemoteExchange:Ammo", Assert.Single(transport.Calls));
+
+        store.UpdateRobotCombatState(isOutOfCombat: true, outOfCombatCountdown: 0, canRemoteHeal: true, canRemoteAmmo: false);
+        Assert.False(commands.RemoteExchange(RemoteExchangeKind.Ammo));
+        Assert.True(commands.RemoteExchange(RemoteExchangeKind.Health));
+        Assert.Equal("RemoteExchange:Health", transport.Calls[^1]);
+
+        // Assembly restricted to robot 1 (Heavy).
+        transport.Calls.Clear();
+        Assert.False(commands.SendAssembly(0, 1));
+        Assert.Empty(transport.Calls);
+        store.SelectRobot(1, TeamSide.Red);
+        Assert.True(commands.SendAssembly(0, 2));
+        Assert.Equal("SendAssembly:0:2", Assert.Single(transport.Calls));
     }
 
     private sealed class DeferredMarkerTransport : ICommandTransport
@@ -423,9 +504,21 @@ public sealed class TerminalCommandsTests
             return new(true, "queued");
         }
         public CommandDispatchResult TriggerRune() => new(true, "ok");
-        public CommandDispatchResult RequestRespawn(bool paid) => new(true, "ok");
-        public CommandDispatchResult SendAssembly(int operation, int difficulty) => new(true, "ok");
-        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
+        public CommandDispatchResult RequestRespawn(bool paid)
+        {
+            Calls.Add($"RequestRespawn:{paid}");
+            return new(true, "ok");
+        }
+        public CommandDispatchResult SendAssembly(int operation, int difficulty)
+        {
+            Calls.Add($"SendAssembly:{operation}:{difficulty}");
+            return new(true, "ok");
+        }
+        public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl)
+        {
+            Calls.Add($"SendPerformanceSelection:{shooter}:{chassis}:{sentryControl}");
+            return new(true, "ok");
+        }
         public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
         public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
         public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown) => new(true, "ok");

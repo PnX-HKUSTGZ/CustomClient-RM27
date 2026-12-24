@@ -121,6 +121,14 @@ public sealed class TerminalCommands
         var transport = _transport;
         if (transport is { IsLive: true })
         {
+            if (kind == RemoteExchangeKind.Ammo && !_store.State.CanRemoteAmmo)
+            {
+                return Reject("当前不可远程补弹（裁判系统未允许或条件未就绪）");
+            }
+            if (kind == RemoteExchangeKind.Health && !_store.State.CanRemoteHeal)
+            {
+                return Reject("当前不可远程回血（裁判系统未允许或条件未就绪）");
+            }
             return DispatchLive(transport.RemoteExchange(kind));
         }
         var robot = _store.State.GetActiveRobot();
@@ -373,6 +381,14 @@ public sealed class TerminalCommands
         var transport = _transport;
         if (transport is { IsLive: true })
         {
+            if (paid && !_store.State.CanPayRespawn)
+            {
+                return Reject("当前不可金币立即复活（裁判系统未允许或条件未就绪）");
+            }
+            if (!paid && !_store.State.CanFreeRespawn)
+            {
+                return Reject("当前不可免费复活（复活进度未完成或条件未就绪）");
+            }
             return DispatchLive(transport.RequestRespawn(paid));
         }
         var robot = _store.State.GetActiveRobot();
@@ -417,6 +433,11 @@ public sealed class TerminalCommands
 
     public bool SendAssembly(int operation, int difficulty)
     {
+        var localId = NormalizeLocalRobotId(_store.State.ActiveRobotId);
+        if (localId != 1)
+        {
+            return Reject("仅 1 号重装机器人支持装配能量单元指令");
+        }
         if (operation < 0 || operation > 2)
         {
             return Reject("装配操作码必须在 0..2");
@@ -430,26 +451,49 @@ public sealed class TerminalCommands
         {
             return DispatchLive(transport.SendAssembly(operation, difficulty));
         }
-        var basicState = operation == 1 ? 2 : 1;
-        var putIn = operation == 1 ? 1 : 0;
-        var move = operation == 1 && difficulty >= 2 ? 1 : 0;
-        var rotate = operation == 1 && difficulty >= 3 ? 1 : 0;
-        var isLevel4Confirm = operation == 1 && difficulty == 4;
-        _store.UpdateTechCoreMotion(4, basicState, putIn, move, rotate, 0, isLevel4Confirm ? 45 : 0, isLevel4Confirm ? 5 : 0);
-        _store.SetRobotMessage($"装配指令：操作 {operation} · 难度 {difficulty}");
-        return Accept($"重装装配操作 {operation}（难度 {difficulty} 级）");
+        var (basicState, putIn, move, rotate, remainAll, remainStep) = operation switch
+        {
+            0 => (3, 0, 0, 0, difficulty == 4 ? 45 : 30, 10),
+            1 => (2, 1, difficulty >= 2 ? 1 : 0, difficulty >= 3 ? 1 : 0, difficulty == 4 ? 45 : 0, difficulty == 4 ? 5 : 0),
+            _ => (1, 0, 0, 0, 0, 0),
+        };
+        var opLabel = operation switch
+        {
+            0 => "开始装配",
+            1 => "确认装配",
+            _ => "退出装配",
+        };
+        _store.UpdateTechCoreMotion(4, basicState, putIn, move, rotate, 0, remainAll, remainStep);
+        _store.SetRobotMessage($"装配指令：{opLabel} · 难度 {difficulty}");
+        return Accept($"重装{opLabel}（难度 {difficulty} 级）");
     }
 
     public bool SendPerformanceSelection(int shooter, int chassis, int sentryControl)
     {
-        var activeId = _store.State.ActiveRobotId;
-        if (activeId is not (3 or 4 or 5 or 103 or 104 or 105))
+        if (shooter is < 0 or > 2 || chassis is < 0 or > 2 || sentryControl is < 0 or > 1)
         {
-            return Reject("仅步兵机器人（3/4/5）支持性能体系选择");
+            return Reject("性能体系参数超出有效范围（发射/底盘须为 0..2，哨兵为 0..1）");
         }
-        if (shooter is not (1 or 2) || chassis is not (1 or 2) || sentryControl is < 0 or > 1)
+        var localId = NormalizeLocalRobotId(_store.State.ActiveRobotId);
+        var isInfantry = localId is 3 or 4 or 5;
+        var isHeavy = localId == 1;
+        if (isInfantry)
         {
-            return Reject("性能体系参数超出有效范围（发射/底盘须为 1..2，哨兵为 0..1）");
+            if ((shooter == 0) != (chassis == 0))
+            {
+                return Reject("步兵发射与底盘性能体系须同时选择 1..2，或均设为 0 仅同步哨兵控制");
+            }
+        }
+        else if (isHeavy)
+        {
+            if (chassis != 0 && chassis != shooter)
+            {
+                return Reject("1 号重装仅支持选择近战/远程优先（1..2）或 0 保持不变");
+            }
+        }
+        else if (shooter != 0 || chassis != 0)
+        {
+            return Reject("非步兵/重装车型仅支持下发哨兵控制模式（发射与底盘须为 0）");
         }
         var transport = _transport;
         if (transport is { IsLive: true })
@@ -457,9 +501,24 @@ public sealed class TerminalCommands
             return DispatchLive(transport.SendPerformanceSelection(shooter, chassis, sentryControl));
         }
         _store.UpdatePerformanceSelection(shooter, chassis, sentryControl);
+        var sentryLabel = sentryControl == 1 ? "半自动" : "自动";
+        if (shooter == 0 && chassis == 0)
+        {
+            _store.SetRobotMessage($"性能体系：哨兵控制 {sentryLabel}");
+            return Accept($"应用哨兵控制模式（{sentryLabel}）");
+        }
+        if (isHeavy)
+        {
+            var heavyLabel = shooter == 1 ? "近战优先" : "远程优先";
+            _store.SetRobotMessage($"性能体系：重装 {heavyLabel} / 哨兵 {sentryLabel}");
+            return Accept($"应用重装性能体系（{heavyLabel} / 哨兵 {sentryLabel}）");
+        }
         _store.SetRobotMessage($"性能体系：发射 {shooter} / 底盘 {chassis} / 哨兵 {sentryControl}");
         return Accept($"应用性能体系（发射 {shooter} / 底盘 {chassis} / 哨兵 {sentryControl}）");
     }
+
+    private static int NormalizeLocalRobotId(int robotId) =>
+        robotId >= 100 ? robotId - 100 : robotId;
 
     public bool SendSentryControl(int commandId)
     {

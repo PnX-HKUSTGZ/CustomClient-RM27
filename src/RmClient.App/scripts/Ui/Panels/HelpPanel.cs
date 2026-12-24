@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Godot;
 using RmClient.App.Theme;
 using RmClient.App.Ui.Panels.Settings;
@@ -7,6 +8,7 @@ namespace RmClient.App.Ui.Panels;
 public partial class HelpPanel : TerminalPanel
 {
     private readonly Label[] _keyLabels = new Label[12];
+    private Label? _macrosLabel;
     private Label? _footerLabel;
 
     protected override void BuildContent()
@@ -38,13 +40,17 @@ public partial class HelpPanel : TerminalPanel
             var col = i < 6 ? 0 : 1;
             var row = i < 6 ? i : i - 6;
             var x = 16f + col * 505f;
-            var y = 6f + row * 56f;
-            _keyLabels[i] = TextAt(section, keys[i], new Rect2(x, y, 152f, 48f), 16, UiKit.Cyan);
-            var desc = TextAt(section, descriptions[i], new Rect2(x + 156f, y, 336f, 48f), 14);
+            var y = 6f + row * 51f;
+            _keyLabels[i] = TextAt(section, keys[i], new Rect2(x, y, 152f, 46f), 16, UiKit.Cyan);
+            var desc = TextAt(section, descriptions[i], new Rect2(x + 156f, y, 336f, 46f), 14);
             desc.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             desc.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
             desc.ClipText = false;
         }
+
+        _macrosLabel = TextAt(section, "快捷买弹/远程宏：未启用", new Rect2(16f, 316f, 980f, 22f), 13, UiKit.Cyan);
+        _macrosLabel.ClipText = true;
+        _macrosLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
 
         _footerLabel = TextAt(Body, "扩展快捷键：F7 战术集火   /   F8 比赛结算   /   F11 全屏   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 426f, 1012f, 18f), 14, UiKit.Muted);
         TextAt(Body, $"按键提示：{HotkeyFormatter.CaptureRestrictionHint}。", new Rect2(24f, 445f, 1012f, 18f), 13, UiKit.Gold);
@@ -73,6 +79,27 @@ public partial class HelpPanel : TerminalPanel
         _keyLabels[6].Text = $"{K("exchange", "H")} → 1/2/3";
         _keyLabels[7].Text = $"{K("rune", "U")} / J";
         _keyLabels[9].Text = K("help", "F12");
+        if (_macrosLabel is not null)
+        {
+            var macroItems = new List<string>();
+            foreach (var macro in cfg.QuickMacros)
+            {
+                if (!macro.Enabled
+                    || string.IsNullOrWhiteSpace(macro.Hotkey)
+                    || macro.ActionType is not ("purchase_ammo" or "remote_exchange"))
+                {
+                    continue;
+                }
+                var keyLabel = HotkeyFormatter.ToDisplayLabel(macro.Hotkey);
+                if (!string.IsNullOrWhiteSpace(keyLabel))
+                {
+                    macroItems.Add($"[{keyLabel}] {macro.Name}");
+                }
+            }
+            _macrosLabel.Text = macroItems.Count > 0
+                ? $"快捷买弹/远程宏：{string.Join("   /   ", macroItems)}"
+                : "快捷买弹/远程宏：未启用（可在系统设置 → 快捷键中开启）";
+        }
         if (_footerLabel is not null)
         {
             _footerLabel.Text = $"扩展快捷键：{K("focus_macro", "F7")} 战术集火   /   {K("settlement", "F8")} 比赛结算   /   {K("fullscreen", "F11")} 全屏   /   F5 重置状态、F6 暂停计时";

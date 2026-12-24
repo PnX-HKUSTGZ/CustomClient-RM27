@@ -307,15 +307,21 @@ public sealed class Rm2027CodecAndValidatorTests
         Assert.Equal(104u, mapCmd.EnemyId);
         Assert.Equal((uint)'L', mapCmd.Ascii);
 
-        // RobotPerformanceSelectionCommand: Shooter/Chassis must be 1..2 (0 rejected per RM2027 §2.2.23).
+        // RobotPerformanceSelectionCommand: Shooter/Chassis in 0..2 (0 = unchanged/N/A for non-infantry), SentryControl in 0..1.
         Assert.True(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 2, SentryControl = 0 }).IsValid);
         Assert.True(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 2, Chassis = 1, SentryControl = 1 }).IsValid);
-        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 0, Chassis = 1, SentryControl = 0 }).IsValid);
-        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 0, SentryControl = 0 }).IsValid);
+        Assert.True(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 0, Chassis = 0, SentryControl = 1 }).IsValid);
+        Assert.True(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 0, SentryControl = 0 }).IsValid);
         Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 3, Chassis = 1, SentryControl = 0 }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 3, SentryControl = 0 }).IsValid);
         Assert.False(Rm2027Validator.Validate(new RobotPerformanceSelectionCommand { Shooter = 1, Chassis = 1, SentryControl = 2 }).IsValid);
-        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(0, 1, 0, out _, out _));
-        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(1, 0, 0, out _, out _));
+        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(-1, 0, 0, out _, out _));
+        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(3, 0, 0, out _, out _));
+        Assert.False(Rm2027UplinkBuilder.TryBuildPerformanceSelection(0, 0, 2, out _, out _));
+        Assert.True(Rm2027UplinkBuilder.TryBuildPerformanceSelection(0, 0, 1, out var sentryOnlyCmd, out _));
+        Assert.Equal(0u, sentryOnlyCmd.Shooter);
+        Assert.Equal(0u, sentryOnlyCmd.Chassis);
+        Assert.Equal(1u, sentryOnlyCmd.SentryControl);
         Assert.True(Rm2027UplinkBuilder.TryBuildPerformanceSelection(2, 1, 1, out var perfCmd, out _));
         Assert.Equal(2u, perfCmd.Shooter);
         Assert.Equal(1u, perfCmd.Chassis);

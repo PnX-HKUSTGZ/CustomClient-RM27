@@ -25,6 +25,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
     private OptionButton _perfShooter = null!;
     private OptionButton _perfChassis = null!;
     private OptionButton _perfSentry = null!;
+    private Label _perfShooterLabel = null!;
     private Label _perfStageHint = null!;
     private Button _applyPerfButton = null!;
 
@@ -33,6 +34,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
     private int _lastRobotId = -1;
     private bool _performanceDraftDirty;
     private bool _mqttChoices;
+    private bool? _lastPerfHeavyLayout;
     private PerformanceSelectionState _lastPerformanceSelection;
 
     public OptionButton TeamChoice => _teamChoice;
@@ -99,7 +101,8 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         _perfStageHint = SettingsUiBuilder.CreateHintLabel(right, "当前处于准备阶段，可修改性能体系。", UiKit.Green);
 
         _perfShooter = SettingsUiBuilder.CreateChoice(right, new[] { "发射: 初始设置", "发射: 冷却优先", "发射: 爆发优先" }, OnPerformanceEdited);
-        SettingsUiBuilder.CreateLabeledRow(right, "发射体系", _perfShooter, 108f);
+        var shooterRow = SettingsUiBuilder.CreateLabeledRow(right, "发射体系", _perfShooter, 108f);
+        _perfShooterLabel = (Label)shooterRow.GetChild(0);
 
         _perfChassis = SettingsUiBuilder.CreateChoice(right, new[] { "底盘: 初始设置", "底盘: 血量优先", "底盘: 功率优先" }, OnPerformanceEdited);
         SettingsUiBuilder.CreateLabeledRow(right, "底盘体系", _perfChassis, 108f);
@@ -152,17 +155,23 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         _lastPerformanceSelection = perf;
 
         var stageLocked = state.IsLiveMode && state.CurrentStage > 1;
-        var isInfantry = state.ActiveRobotId is 3 or 4 or 5;
-        _perfShooter.Disabled = stageLocked || !isInfantry;
+        var localId = state.ActiveRobotId >= 100 ? state.ActiveRobotId - 100 : state.ActiveRobotId;
+        var isInfantry = localId is 3 or 4 or 5;
+        var isHeavy = localId == 1;
+        UpdatePerformanceProfileLabels(isHeavy);
+
+        _perfShooter.Disabled = stageLocked || (!isInfantry && !isHeavy);
         _perfChassis.Disabled = stageLocked || !isInfantry;
         _perfSentry.Disabled = stageLocked;
         _perfStageHint.Text = stageLocked
             ? "比赛已开始（阶段 > 1），裁判系统已锁定性能体系修改。"
-            : !isInfantry
-                ? "仅步兵（3/4/5）支持发射/底盘体系选择；非步兵仅同步哨兵控制模式。"
-                : "当前处于准备阶段，可下发性能体系选择。";
-        _perfStageHint.AddThemeColorOverride("font_color", stageLocked ? UiKit.Red : (!isInfantry ? UiKit.Gold : UiKit.Green));
-        _applyPerfButton.Disabled = stageLocked || !isInfantry;
+            : isInfantry
+                ? "当前处于准备阶段，可下发步兵发射/底盘体系与哨兵控制模式。"
+                : isHeavy
+                    ? "当前处于准备阶段，1 号重装可选择近战/远程优先体系与哨兵控制模式。"
+                    : "非步兵/重装车型仅下发哨兵控制模式（发射与底盘保持不变）。";
+        _perfStageHint.AddThemeColorOverride("font_color", stageLocked ? UiKit.Red : (isInfantry || isHeavy ? UiKit.Green : UiKit.Gold));
+        _applyPerfButton.Disabled = stageLocked;
     }
 
     private void PopulateRobots(MatchState state)
@@ -240,17 +249,56 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         UiKit.SelectOption(_perfSentry, Math.Clamp(selection.SentryControl, 0, 1));
     }
 
-    private void OnApplyPerformance()
+    private void UpdatePerformanceProfileLabels(bool isHeavy)
     {
-        var shooter = Math.Clamp(_perfShooter.Selected, 0, 2);
-        var chassis = Math.Clamp(_perfChassis.Selected, 0, 2);
-        var sentry = Math.Clamp(_perfSentry.Selected, 0, 1);
-        if (shooter is not (1 or 2) || chassis is not (1 or 2))
+        if (_lastPerfHeavyLayout == isHeavy)
         {
-            Ctx.SetFeedback("请先为发射与底盘选择具体性能体系（不可为初始设置）。", true);
             return;
         }
-        ApplyPerformance(new PerformanceSelectionState(shooter, chassis, sentry));
+        _lastPerfHeavyLayout = isHeavy;
+        _perfShooterLabel.Text = isHeavy ? "重装体系" : "发射体系";
+        if (isHeavy)
+        {
+            _perfShooter.SetItemText(0, "重装: 初始设置");
+            _perfShooter.SetItemText(1, "重装: 近战优先");
+            _perfShooter.SetItemText(2, "重装: 远程优先");
+        }
+        else
+        {
+            _perfShooter.SetItemText(0, "发射: 初始设置");
+            _perfShooter.SetItemText(1, "发射: 冷却优先");
+            _perfShooter.SetItemText(2, "发射: 爆发优先");
+        }
+    }
+
+    private void OnApplyPerformance()
+    {
+        var state = Ctx.GetStore()?.State;
+        var activeId = state?.ActiveRobotId ?? 0;
+        var localId = activeId >= 100 ? activeId - 100 : activeId;
+        var isInfantry = localId is 3 or 4 or 5;
+        var isHeavy = localId == 1;
+
+        var sentry = Math.Clamp(_perfSentry.Selected, 0, 1);
+        if (isInfantry)
+        {
+            var shooter = Math.Clamp(_perfShooter.Selected, 0, 2);
+            var chassis = Math.Clamp(_perfChassis.Selected, 0, 2);
+            if ((shooter == 0) != (chassis == 0))
+            {
+                Ctx.SetFeedback("步兵发射与底盘体系须同时选择具体项，或均保持初始设置以仅同步哨兵控制。", true);
+                return;
+            }
+            ApplyPerformance(new PerformanceSelectionState(shooter, chassis, sentry));
+            return;
+        }
+        if (isHeavy)
+        {
+            var heavyProfile = Math.Clamp(_perfShooter.Selected, 0, 2);
+            ApplyPerformance(new PerformanceSelectionState(heavyProfile, 0, sentry));
+            return;
+        }
+        ApplyPerformance(new PerformanceSelectionState(0, 0, sentry));
     }
 
     internal bool ApplyPerformance(PerformanceSelectionState selection)

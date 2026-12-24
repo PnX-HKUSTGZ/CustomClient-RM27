@@ -106,7 +106,7 @@ public static class Rm2027Validator
                 return ValidationResult.Ok();
 
             case RobotPerformanceSelectionCommand m:
-                if (m.Shooter is < 1 or > 2 || m.Chassis is < 1 or > 2 || m.SentryControl > 1)
+                if (m.Shooter > 2 || m.Chassis > 2 || m.SentryControl > 1)
                 {
                     return ValidationResult.Fail("RobotPerformanceSelectionCommand values exceed RM2027 ranges (§2.2.23)");
                 }

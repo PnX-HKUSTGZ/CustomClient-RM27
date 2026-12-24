@@ -181,10 +181,7 @@ public sealed class GlobalHotkeyRouter
         {
             if (MatchesAction(actionId, keyEvent, key))
             {
-                if (_panels.CurrentPanel == Ui.Panels.PanelHost.Map
-                    && (_panels.GetPanel(Ui.Panels.PanelHost.Map) as Ui.Panels.MapPanel)?.IsSentryMode != true
-                    && actionId is not ("map" or "settings")
-                    && IsMapPanelReservedKey(key, keyEvent))
+                if (IsActivePanelReservedKey(actionId, key, keyEvent))
                 {
                     return false;
                 }
@@ -431,9 +428,51 @@ public sealed class GlobalHotkeyRouter
         return string.Empty;
     }
 
+    private bool IsActivePanelReservedKey(string actionId, Key key, InputEventKey keyEvent)
+    {
+        if (actionId == "settings")
+        {
+            return false;
+        }
+        return _panels.CurrentPanel switch
+        {
+            PanelHost.Map => actionId != "map"
+                && (_panels.GetPanel(PanelHost.Map) as MapPanel)?.IsSentryMode != true
+                && IsMapPanelReservedKey(key, keyEvent),
+            PanelHost.Exchange => actionId != "exchange"
+                && IsExchangePanelReservedKey(
+                    key,
+                    keyEvent,
+                    (_panels.GetPanel(PanelHost.Exchange) as ExchangePanel)?.IsAssemblyMode == true),
+            PanelHost.Rune => actionId != "rune"
+                && (_panels.GetPanel(PanelHost.Rune) as StagePanel)?.IsDartMode == true
+                && IsDartPanelReservedKey(key, keyEvent),
+            _ => false,
+        };
+    }
+
     private static bool IsMapPanelReservedKey(Key key, InputEventKey keyEvent) =>
         !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
         && key is Key.A or Key.B or Key.I or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4;
+
+    private static bool IsExchangePanelReservedKey(Key key, InputEventKey keyEvent, bool isAssemblyMode)
+    {
+        if (keyEvent.CtrlPressed || keyEvent.AltPressed || keyEvent.ShiftPressed || keyEvent.MetaPressed)
+        {
+            return false;
+        }
+        if (isAssemblyMode)
+        {
+            return key is Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4
+                or Key.Kp1 or Key.Kp2 or Key.Kp3 or Key.Kp4
+                or Key.K or Key.L;
+        }
+        return key is Key.Key1 or Key.Key2 or Key.Key3 or Key.Kp1 or Key.Kp2 or Key.Kp3;
+    }
+
+    private static bool IsDartPanelReservedKey(Key key, InputEventKey keyEvent) =>
+        !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
+        && key == Key.J;
 
     private void ClearPendingRemoteMacro()
     {

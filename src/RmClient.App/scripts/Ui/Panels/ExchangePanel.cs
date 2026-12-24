@@ -12,17 +12,44 @@ namespace RmClient.App.Ui.Panels;
 
 public partial class ExchangePanel : TerminalPanel
 {
-    private static readonly RemoteExchangeKind[] Kinds =
-    {
-        RemoteExchangeKind.Ammo,
-        RemoteExchangeKind.Health,
-    };
+    private const double ConfirmWindowSeconds = 2.5;
+    private const ulong ConfirmWindowMsec = 2500;
 
-    private static readonly string[] Titles = { "弹量 +50", "血量 +100" };
+    private enum ExchangeSlotKind
+    {
+        RemoteHealth = 0,
+        RemoteAmmo17 = 1,
+        PurchaseAmmo42 = 2,
+    }
+
+    private sealed record ExchangeOption(
+        ExchangeSlotKind SlotKind,
+        int HotkeyNumber,
+        string Title,
+        string EffectText);
+
+    private sealed class ExchangeCardUi
+    {
+        public required Button Button { get; init; }
+        public required Label KeyLabel { get; init; }
+        public required Label StatusLabel { get; init; }
+        public required Label TitleLabel { get; init; }
+        public required Label EffectLabel { get; init; }
+        public required Label CostLabel { get; init; }
+        public required Label PromptLabel { get; init; }
+    }
+
+    private static readonly ExchangeOption[] Options =
+    {
+        new(ExchangeSlotKind.RemoteHealth, 1, "远程补血", "血量 +100"),
+        new(ExchangeSlotKind.RemoteAmmo17, 2, "远程补弹 (17mm)", "17mm 弹量 +50"),
+        new(ExchangeSlotKind.PurchaseAmmo42, 3, "42mm 补弹", "42mm 弹药 +10 发"),
+    };
 
     private Label _balance = null!;
     private Label _note = null!;
-    private readonly List<Button> _buttons = new();
+    private Label _modeHint = null!;
+    private readonly List<ExchangeCardUi> _cards = new();
     private Control _remoteContainer = null!;
     private Control _assemblyContainer = null!;
     private Button _tabRemote = null!;
@@ -31,6 +58,20 @@ public partial class ExchangePanel : TerminalPanel
     private Label _assemblyStateLabel = null!;
     private int _selectedDifficulty = 1;
     private bool _assemblyMode;
+
+    private int _armedIndex = -1;
+    private ulong _armedDeadlineMsec;
+    private int _armedRobotId;
+    private TeamSide _armedTeam;
+
+    private StyleBoxFlat _cardNormalStyle = null!;
+    private StyleBoxFlat _cardHoverStyle = null!;
+    private StyleBoxFlat _cardPressedStyle = null!;
+    private StyleBoxFlat _cardArmedStyle = null!;
+    private StyleBoxFlat _cardArmedHoverStyle = null!;
+    private StyleBoxFlat _tabRemoteActiveStyle = null!;
+    private StyleBoxFlat _tabAssemblyActiveStyle = null!;
+    private StyleBoxFlat _tabInactiveStyle = null!;
 
     public bool IsAssemblyMode => _assemblyMode;
 
@@ -46,24 +87,79 @@ public partial class ExchangePanel : TerminalPanel
 
     protected override void BuildContent()
     {
-        _tabRemote = ButtonAt(Body, "远程兑换", new Rect2(24f, 66f, 160f, 28f), () => SetAssemblyMode(false));
-        _tabAssembly = ButtonAt(Body, "重装装配能量单元", new Rect2(192f, 66f, 200f, 28f), () => SetAssemblyMode(true));
+        InitStyles();
+
+        _tabRemote = ButtonAt(Body, "远程兑换", new Rect2(24f, 66f, 180f, 34f), () => SetAssemblyMode(false));
+        _tabRemote.AddThemeFontSizeOverride("font_size", 16);
+
+        var tabDivider = new ColorRect
+        {
+            Color = UiKit.LineStrong,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        Body.AddChild(tabDivider);
+        UiKit.SetRect(tabDivider, 214f, 72f, 2f, 22f);
+
+        _tabAssembly = ButtonAt(Body, "重装装配能量单元", new Rect2(226f, 66f, 220f, 34f), () => SetAssemblyMode(true));
+        _tabAssembly.AddThemeFontSizeOverride("font_size", 16);
+
+        _modeHint = TextAt(
+            Body,
+            string.Empty,
+            new Rect2(460f, 68f, 476f, 30f),
+            14,
+            UiKit.Muted,
+            HorizontalAlignment.Right);
 
         var section = Body.GetNode<Control>("Exchange");
+
         _remoteContainer = new Control { Name = "RemoteContainer" };
         section.AddChild(_remoteContainer);
         _remoteContainer.SetAnchorsPreset(LayoutPreset.FullRect);
 
-        _balance = TextAt(_remoteContainer, string.Empty, new Rect2(20f, 6f, 832f, 40f), 23, UiKit.Cyan);
-
-        for (var i = 0; i < Kinds.Length; i++)
+        var remoteStripe = new ColorRect
         {
-            var kind = Kinds[i];
-            var title = Titles[i];
-            _buttons.Add(ButtonAt(_remoteContainer, title, new Rect2(20f + i * 428f, 76f, 404f, 110f), () => RequestExchange(kind, title)));
+            Color = UiKit.Cyan,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _remoteContainer.AddChild(remoteStripe);
+        UiKit.SetRect(remoteStripe, 0f, 0f, 912f, 3f);
+
+        _balance = TextAt(_remoteContainer, string.Empty, new Rect2(20f, 14f, 872f, 38f), 24, UiKit.Cyan);
+
+        _cards.Clear();
+        for (var i = 0; i < Options.Length; i++)
+        {
+            var idx = i;
+            var option = Options[i];
+            var btn = ButtonAt(_remoteContainer, string.Empty, new Rect2(20f + i * 296f, 64f, 280f, 212f), () => TriggerExchangeSlot(idx));
+            btn.TooltipText = $"[{option.HotkeyNumber}] {option.Title}（连按两次确认）";
+
+            var keyLabel = TextAt(btn, $"[{option.HotkeyNumber}]", new Rect2(16f, 14f, 72f, 32f), 22, UiKit.Cyan);
+            var statusLabel = TextAt(btn, string.Empty, new Rect2(92f, 16f, 172f, 28f), 16, UiKit.Green, HorizontalAlignment.Right);
+            var titleLabel = TextAt(btn, option.Title, new Rect2(16f, 58f, 248f, 38f), 26, UiKit.Text);
+            var effectLabel = TextAt(btn, option.EffectText, new Rect2(16f, 100f, 248f, 28f), 18, UiKit.Cyan);
+            var costLabel = TextAt(btn, string.Empty, new Rect2(16f, 134f, 248f, 30f), 20, UiKit.Gold);
+            var promptLabel = TextAt(btn, string.Empty, new Rect2(16f, 172f, 248f, 28f), 15, UiKit.Muted);
+
+            _cards.Add(new ExchangeCardUi
+            {
+                Button = btn,
+                KeyLabel = keyLabel,
+                StatusLabel = statusLabel,
+                TitleLabel = titleLabel,
+                EffectLabel = effectLabel,
+                CostLabel = costLabel,
+                PromptLabel = promptLabel,
+            });
         }
 
-        _note = TextAt(_remoteContainer, "远程兑换需二次确认（快捷键 Ctrl+1/2/3）；最终结果以反馈或裁判系统下行遥测为准。", new Rect2(20f, 218f, 832f, 56f), 16, UiKit.Muted);
+        _note = TextAt(
+            _remoteContainer,
+            "按单键 1 / 2 / 3 或点击卡片：第一次进入待确认，2.5 秒内再按一次立即发送，防误触且不与车控 Ctrl 冲突。",
+            new Rect2(20f, 294f, 872f, 60f),
+            16,
+            UiKit.Muted);
         _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _note.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
         _note.VerticalAlignment = VerticalAlignment.Top;
@@ -72,31 +168,97 @@ public partial class ExchangePanel : TerminalPanel
         section.AddChild(_assemblyContainer);
         _assemblyContainer.SetAnchorsPreset(LayoutPreset.FullRect);
 
-        TextAt(_assemblyContainer, "重装机器人 · 科技核心装配能量单元 (1-4 难度 / K 开始 / Enter 确认 / L 退出)", new Rect2(20f, 8f, 832f, 32f), 20, UiKit.Cyan);
+        var assemblyStripe = new ColorRect
+        {
+            Color = UiKit.Gold,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _assemblyContainer.AddChild(assemblyStripe);
+        UiKit.SetRect(assemblyStripe, 0f, 0f, 912f, 3f);
+
+        TextAt(
+            _assemblyContainer,
+            "重装机器人 · 科技核心装配能量单元 (1-4 难度 / K 开始 / Enter 确认 / L 退出)",
+            new Rect2(20f, 14f, 872f, 32f),
+            20,
+            UiKit.Gold);
         for (var i = 0; i < 4; i++)
         {
             var diff = i + 1;
-            _diffButtons[i] = ButtonAt(_assemblyContainer, $"[{diff}] {diff} 级难度", new Rect2(20f + i * 210f, 52f, 198f, 56f), () => SelectDifficulty(diff));
+            _diffButtons[i] = ButtonAt(
+                _assemblyContainer,
+                $"[{diff}] {diff} 级难度",
+                new Rect2(20f + i * 220f, 58f, 206f, 58f),
+                () => SelectDifficulty(diff));
         }
-        _assemblyStateLabel = TextAt(_assemblyContainer, "等待科技核心状态同步...", new Rect2(20f, 124f, 832f, 118f), 17, UiKit.Text);
+        _assemblyStateLabel = TextAt(_assemblyContainer, "等待科技核心状态同步...", new Rect2(20f, 134f, 872f, 142f), 17, UiKit.Text);
         _assemblyStateLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _assemblyStateLabel.VerticalAlignment = VerticalAlignment.Top;
-        ButtonAt(_assemblyContainer, "开始装配 [K]", new Rect2(20f, 256f, 264f, 48f), StartAssembly);
-        ButtonAt(_assemblyContainer, "确认装配 [Enter]", new Rect2(304f, 256f, 264f, 48f), ConfirmAssembly);
-        ButtonAt(_assemblyContainer, "退出装配 [L]", new Rect2(588f, 256f, 264f, 48f), CancelAssembly);
+        ButtonAt(_assemblyContainer, "开始装配 [K]", new Rect2(20f, 296f, 276f, 50f), StartAssembly);
+        ButtonAt(_assemblyContainer, "确认装配 [Enter]", new Rect2(318f, 296f, 276f, 50f), ConfirmAssembly);
+        ButtonAt(_assemblyContainer, "退出装配 [L]", new Rect2(616f, 296f, 276f, 50f), CancelAssembly);
+
+        SetProcess(false);
         SetProcessInput(false);
         SetProcessUnhandledKeyInput(false);
     }
 
+    private void InitStyles()
+    {
+        _cardNormalStyle = UiKit.CreateStyle(new Color(0.075f, 0.105f, 0.145f, 0.94f), new Color(UiKit.Cyan, 0.35f), radius: 4);
+        _cardNormalStyle.BorderWidthLeft = 4;
+
+        _cardHoverStyle = UiKit.CreateStyle(new Color(0.105f, 0.145f, 0.195f, 0.97f), new Color(UiKit.Cyan, 0.85f), radius: 4);
+        _cardHoverStyle.BorderWidthLeft = 4;
+
+        _cardPressedStyle = UiKit.CreateStyle(new Color(0.12f, 0.17f, 0.22f, 0.98f), UiKit.Cyan, radius: 4);
+        _cardPressedStyle.BorderWidthLeft = 4;
+
+        _cardArmedStyle = UiKit.CreateStyle(new Color(0.22f, 0.16f, 0.06f, 0.97f), UiKit.Gold, radius: 4);
+        _cardArmedStyle.SetBorderWidthAll(2);
+        _cardArmedStyle.BorderWidthLeft = 5;
+
+        _cardArmedHoverStyle = UiKit.CreateStyle(new Color(0.27f, 0.20f, 0.08f, 0.99f), UiKit.Gold, radius: 4);
+        _cardArmedHoverStyle.SetBorderWidthAll(2);
+        _cardArmedHoverStyle.BorderWidthLeft = 5;
+
+        _tabRemoteActiveStyle = UiKit.CreateButtonStyle(new Color(0.08f, 0.16f, 0.20f, 0.96f), UiKit.Cyan);
+        _tabAssemblyActiveStyle = UiKit.CreateButtonStyle(new Color(0.20f, 0.15f, 0.06f, 0.96f), UiKit.Gold);
+        _tabInactiveStyle = UiKit.CreateButtonStyle(new Color(0.06f, 0.08f, 0.11f, 0.85f), new Color(UiKit.Muted, 0.35f));
+    }
+
     public override void SetActive(bool active)
     {
-        if (active && Store is not null)
+        if (!active)
+        {
+            ClearArmed();
+        }
+        else if (Store is not null)
         {
             _assemblyMode = Store.State.ActiveRobotId == 1;
+            ClearArmed();
         }
         SetProcessInput(active);
         SetProcessUnhandledKeyInput(active);
         base.SetActive(active);
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_armedIndex < 0)
+        {
+            SetProcess(false);
+            return;
+        }
+        var now = Time.GetTicksMsec();
+        if (now > _armedDeadlineMsec)
+        {
+            ClearArmed();
+            RefreshIfReady();
+            SetFeedback("待确认已超时取消。");
+            return;
+        }
+        UpdateArmedCountdown(now);
     }
 
     public override void _Input(InputEvent @event)
@@ -123,6 +285,10 @@ public partial class ExchangePanel : TerminalPanel
 
     public void SetAssemblyMode(bool assembly)
     {
+        if (_assemblyMode != assembly)
+        {
+            ClearArmed();
+        }
         _assemblyMode = assembly;
         RefreshIfReady();
     }
@@ -154,61 +320,53 @@ public partial class ExchangePanel : TerminalPanel
         {
             return;
         }
-        var code = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
-        if (key.CtrlPressed && !_assemblyMode)
+        var noModifiers = !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed;
+        if (!noModifiers)
         {
-            if (code == Key.Key1)
+            return;
+        }
+
+        var code = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
+        if (!_assemblyMode)
+        {
+            var slot = code switch
             {
-                RequestExchange(RemoteExchangeKind.Health, Titles[1]);
-                GetViewport().SetInputAsHandled();
-            }
-            else if (code == Key.Key2)
+                Key.Key1 or Key.Kp1 => 0,
+                Key.Key2 or Key.Kp2 => 1,
+                Key.Key3 or Key.Kp3 => 2,
+                _ => -1,
+            };
+            if (slot >= 0)
             {
-                RequestExchange(RemoteExchangeKind.Ammo, Titles[0]);
-                GetViewport().SetInputAsHandled();
-            }
-            else if (code == Key.Key3)
-            {
-                var ammoCost = TerminalCommands.GetPurchaseCost(10, 42);
-                if (Store is not null && !Store.State.IsLiveMode && ammoCost > Store.State.Credits)
-                {
-                    SetFeedback("金币不足，无法购买 42mm 弹药。", isError: true);
-                }
-                else
-                {
-                    AskConfirmation($"确认购买 10 发 42mm 弹药（花费 {ammoCost} 金币）？", () => RunCommand(c => c.PurchaseAmmo(10, 42)));
-                }
+                TriggerExchangeSlot(slot);
                 GetViewport().SetInputAsHandled();
             }
             return;
         }
 
-        if (_assemblyMode && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed)
+        if (code is Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4)
         {
-            if (code is Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4)
+            var diff = (int)(code - Key.Key1 + 1);
+            if (!_diffButtons[diff - 1].Disabled)
             {
-                var diff = (int)(code - Key.Key1 + 1);
-                if (!_diffButtons[diff - 1].Disabled)
-                {
-                    SelectDifficulty(diff);
-                }
-                GetViewport().SetInputAsHandled();
+                SelectDifficulty(diff);
             }
-            else if (code == Key.K)
-            {
-                StartAssembly();
-                GetViewport().SetInputAsHandled();
-            }
-            else if (code == Key.Enter || code == Key.KpEnter)
-            {
-                ConfirmAssembly();
-                GetViewport().SetInputAsHandled();
-            }
-            else if (code == Key.L)
-            {
-                CancelAssembly();
-                GetViewport().SetInputAsHandled();
-            }
+            GetViewport().SetInputAsHandled();
+        }
+        else if (code == Key.K)
+        {
+            StartAssembly();
+            GetViewport().SetInputAsHandled();
+        }
+        else if (code == Key.Enter || code == Key.KpEnter)
+        {
+            ConfirmAssembly();
+            GetViewport().SetInputAsHandled();
+        }
+        else if (code == Key.L)
+        {
+            CancelAssembly();
+            GetViewport().SetInputAsHandled();
         }
     }
 
@@ -218,11 +376,11 @@ public partial class ExchangePanel : TerminalPanel
         {
             return _diffButtons[Math.Clamp(_selectedDifficulty - 1, 0, 3)];
         }
-        foreach (var btn in _buttons)
+        foreach (var card in _cards)
         {
-            if (!btn.Disabled)
+            if (!card.Button.Disabled)
             {
-                return btn;
+                return card.Button;
             }
         }
         return null;
@@ -234,14 +392,33 @@ public partial class ExchangePanel : TerminalPanel
         {
             return;
         }
+        var state = Store.State;
+
+        if (_armedIndex >= 0)
+        {
+            var activeRobot = state.GetActiveRobot();
+            if (activeRobot is null
+                || activeRobot.Id != _armedRobotId
+                || state.ActiveTeam != _armedTeam
+                || Time.GetTicksMsec() > _armedDeadlineMsec)
+            {
+                ClearArmed();
+            }
+        }
+
         _remoteContainer.Visible = !_assemblyMode;
         _assemblyContainer.Visible = _assemblyMode;
-        _tabRemote.Modulate = !_assemblyMode ? UiKit.Cyan : Colors.White;
-        _tabAssembly.Modulate = _assemblyMode ? UiKit.Cyan : Colors.White;
 
-        var state = Store.State;
+        _tabRemote.AddThemeStyleboxOverride("normal", !_assemblyMode ? _tabRemoteActiveStyle : _tabInactiveStyle);
+        _tabRemote.AddThemeColorOverride("font_color", !_assemblyMode ? Colors.White : UiKit.Muted);
+        _tabAssembly.AddThemeStyleboxOverride("normal", _assemblyMode ? _tabAssemblyActiveStyle : _tabInactiveStyle);
+        _tabAssembly.AddThemeColorOverride("font_color", _assemblyMode ? Colors.White : UiKit.Muted);
+
         if (_assemblyMode)
         {
+            UiKit.SetLabelText(_modeHint, "当前：重装装配模式 · 1-4 难度 / K 开始 / Enter 确认 / L 退出");
+            _modeHint.AddThemeColorOverride("font_color", UiKit.Gold);
+
             var motion = state.TechCoreMotion;
             var maxDiff = motion.MaxDifficultyLevel > 0 ? Math.Clamp(motion.MaxDifficultyLevel, 1, 4) : 4;
             if (_selectedDifficulty > maxDiff)
@@ -261,81 +438,184 @@ public partial class ExchangePanel : TerminalPanel
             return;
         }
 
+        UiKit.SetLabelText(_modeHint, "当前：远程兑换默认模式 · 单键 1/2/3 连按两次确认");
+        _modeHint.AddThemeColorOverride("font_color", UiKit.Cyan);
+
         var isLive = state.IsLiveMode;
         _balance.Text = isLive
-            ? $"当前余额 {state.Credits} 金币 · MQTT 远程兑换需二次确认"
-            : $"当前余额 {state.Credits} 金币 · 远程兑换需二次确认";
+            ? $"当前余额 {state.Credits} 金币 · MQTT 实时模式（连按两次发送）"
+            : $"当前余额 {state.Credits} 金币 · 单键 1 / 2 / 3 连按两次确认";
         _note.Text = isLive
-            ? "RM2027 实时模式：Ctrl+1 血量 / Ctrl+2 17mm 弹量 / Ctrl+3 42mm 补弹，是否允许兑换由裁判系统下发为准。"
-            : "快捷键 Ctrl+1 血量 / Ctrl+2 弹量 / Ctrl+3 42mm 补弹；血量与携弹受上限约束。";
+            ? "RM2027 实时模式：单键 1 远程补血 / 2 17mm 远程补弹 / 3 42mm 补弹（2.5 秒内连按两次确认），最终生效以裁判系统下发为准。"
+            : "单键 1 远程补血 / 2 17mm 远程补弹 / 3 42mm 补弹，2.5 秒内连按两次立即发送；无需按住车控 Ctrl，防误触且更快捷。";
 
-        for (var i = 0; i < Kinds.Length; i++)
+        var now = Time.GetTicksMsec();
+        for (var i = 0; i < Options.Length && i < _cards.Count; i++)
         {
-            var kind = Kinds[i];
-            var btn = _buttons[i];
-            if (isLive)
-            {
-                btn.Disabled = false;
-                var readyTag = kind == RemoteExchangeKind.Ammo
-                    ? (state.CanRemoteAmmo ? "可用" : "条件未就绪")
-                    : (state.CanRemoteHeal ? "可用" : "条件未就绪");
-                btn.Text = $"{Titles[i]} ({readyTag})";
-            }
-            else
-            {
-                btn.Disabled = false;
-                var cost = TerminalCommands.GetRemoteCost(kind);
-                btn.Text = $"{Titles[i]}    {cost} 金币";
-            }
+            UpdateCardVisual(i, state, now);
         }
     }
 
-    private void RequestExchange(RemoteExchangeKind kind, string title)
+    private void UpdateCardVisual(int index, MatchState state, ulong nowMsec)
     {
+        var option = Options[index];
+        var card = _cards[index];
+        var cost = GetSlotCost(option.SlotKind);
+        var isLive = state.IsLiveMode;
+        var isArmed = _armedIndex == index && nowMsec <= _armedDeadlineMsec;
+
+        card.Button.Disabled = false;
+        card.Button.AddThemeStyleboxOverride("normal", isArmed ? _cardArmedStyle : _cardNormalStyle);
+        card.Button.AddThemeStyleboxOverride("hover", isArmed ? _cardArmedHoverStyle : _cardHoverStyle);
+        card.Button.AddThemeStyleboxOverride("pressed", isArmed ? _cardArmedHoverStyle : _cardPressedStyle);
+
+        card.KeyLabel.AddThemeColorOverride("font_color", isArmed ? UiKit.Gold : UiKit.Cyan);
+        UiKit.SetLabelText(card.CostLabel, $"花费 {cost} 金币");
+
+        if (isArmed)
+        {
+            var remainSec = Math.Max(0.1, (_armedDeadlineMsec - nowMsec) / 1000.0);
+            UiKit.SetLabelText(card.StatusLabel, "⚠ 待确认");
+            card.StatusLabel.AddThemeColorOverride("font_color", UiKit.Gold);
+            UiKit.SetLabelText(card.PromptLabel, $"再按一次确认兑换 ({remainSec:F1}s)");
+            card.PromptLabel.AddThemeColorOverride("font_color", UiKit.Gold);
+            return;
+        }
+
+        var (statusText, statusColor) = ResolveAvailability(option.SlotKind, state, cost, isLive);
+        UiKit.SetLabelText(card.StatusLabel, statusText);
+        card.StatusLabel.AddThemeColorOverride("font_color", statusColor);
+        UiKit.SetLabelText(card.PromptLabel, $"按 [{option.HotkeyNumber}] 或点击发起兑换");
+        card.PromptLabel.AddThemeColorOverride("font_color", UiKit.Muted);
+    }
+
+    private void UpdateArmedCountdown(ulong nowMsec)
+    {
+        if (_armedIndex < 0 || _armedIndex >= _cards.Count)
+        {
+            return;
+        }
+        var remainSec = Math.Max(0.1, (_armedDeadlineMsec - nowMsec) / 1000.0);
+        UiKit.SetLabelText(_cards[_armedIndex].PromptLabel, $"再按一次确认兑换 ({remainSec:F1}s)");
+    }
+
+    private static (string Text, Color Color) ResolveAvailability(
+        ExchangeSlotKind slotKind,
+        MatchState state,
+        int cost,
+        bool isLive)
+    {
+        if (isLive)
+        {
+            return slotKind switch
+            {
+                ExchangeSlotKind.RemoteHealth => state.CanRemoteHeal
+                    ? ("● 可用", UiKit.Green)
+                    : ("○ 条件未就绪", UiKit.Muted),
+                ExchangeSlotKind.RemoteAmmo17 => state.CanRemoteAmmo
+                    ? ("● 可用", UiKit.Green)
+                    : ("○ 条件未就绪", UiKit.Muted),
+                _ => ("● 可购买", UiKit.Green),
+            };
+        }
+
+        if (cost > state.Credits)
+        {
+            return ("○ 金币不足", UiKit.Red);
+        }
+        return ("● 可用", UiKit.Green);
+    }
+
+    private static int GetSlotCost(ExchangeSlotKind slotKind) => slotKind switch
+    {
+        ExchangeSlotKind.RemoteHealth => TerminalCommands.GetRemoteCost(RemoteExchangeKind.Health),
+        ExchangeSlotKind.RemoteAmmo17 => TerminalCommands.GetRemoteCost(RemoteExchangeKind.Ammo),
+        ExchangeSlotKind.PurchaseAmmo42 => TerminalCommands.GetPurchaseCost(10, 42),
+        _ => -1,
+    };
+
+    private void TriggerExchangeSlot(int index)
+    {
+        if (index < 0 || index >= Options.Length)
+        {
+            return;
+        }
         if (Store is null || Commands is null)
         {
             SetFeedback("接口未绑定。", isError: true);
             return;
         }
-        var cost = TerminalCommands.GetRemoteCost(kind);
+
+        var option = Options[index];
+        var cost = GetSlotCost(option.SlotKind);
         var robot = Store.State.GetActiveRobot();
         if (cost < 0 || robot is null)
         {
+            ClearArmed();
             SetFeedback("无效兑换目标。", isError: true);
+            RefreshIfReady();
             return;
         }
-        var isLive = Store.State.IsLiveMode;
-        if (!isLive && cost > Store.State.Credits)
+
+        if (!Store.State.IsLiveMode && cost > Store.State.Credits)
         {
-            SetFeedback("余额不足，兑换已拒绝。", isError: true);
+            ClearArmed();
+            SetFeedback($"余额不足（需要 {cost} 金币），无法兑换「{option.Title}」。", isError: true);
+            RefreshIfReady();
             return;
         }
-        var robotId = robot.Id;
-        var activeTeam = Store.State.ActiveTeam;
-        var detail = isLive
-            ? $"确认发送 MQTT 远程兑换指令：{title}？\n最终扣费与生效由裁判系统裁决。"
-            : $"为 {robot.Id}号 {robot.Title} 兑换 {title}？\n消耗 {cost} 金币。";
-        AskConfirmation(detail, () => ExecuteExchange(kind, robotId, activeTeam), confirmText: "确认兑换");
+
+        var now = Time.GetTicksMsec();
+        if (_armedIndex == index && now <= _armedDeadlineMsec)
+        {
+            if (robot.Id != _armedRobotId || Store.State.ActiveTeam != _armedTeam)
+            {
+                ArmSlot(index, robot.Id, Store.State.ActiveTeam, now);
+                SetFeedback($"登录状态已变更，请再按一次 [{option.HotkeyNumber}] 确认「{option.Title}」。");
+                RefreshIfReady();
+                return;
+            }
+
+            ClearArmed();
+            ExecuteSlot(option.SlotKind);
+            RefreshIfReady();
+            return;
+        }
+
+        ArmSlot(index, robot.Id, Store.State.ActiveTeam, now);
+        SetFeedback($"再按一次 [{option.HotkeyNumber}] 或再次点击确认兑换「{option.Title}」（花费 {cost} 金币，{ConfirmWindowSeconds:F1} 秒内有效）");
+        RefreshIfReady();
     }
 
-    private void ExecuteExchange(RemoteExchangeKind kind, int robotId, TeamSide team)
+    private void ArmSlot(int index, int robotId, TeamSide team, ulong nowMsec)
     {
-        if (Store is null || Commands is null)
+        _armedIndex = index;
+        _armedRobotId = robotId;
+        _armedTeam = team;
+        _armedDeadlineMsec = nowMsec + ConfirmWindowMsec;
+        SetProcess(true);
+    }
+
+    private void ClearArmed()
+    {
+        _armedIndex = -1;
+        _armedDeadlineMsec = 0;
+        SetProcess(false);
+    }
+
+    private void ExecuteSlot(ExchangeSlotKind slotKind)
+    {
+        switch (slotKind)
         {
-            return;
+            case ExchangeSlotKind.RemoteHealth:
+                RunCommand(c => c.RemoteExchange(RemoteExchangeKind.Health));
+                break;
+            case ExchangeSlotKind.RemoteAmmo17:
+                RunCommand(c => c.RemoteExchange(RemoteExchangeKind.Ammo));
+                break;
+            case ExchangeSlotKind.PurchaseAmmo42:
+                RunCommand(c => c.PurchaseAmmo(10, 42));
+                break;
         }
-        var robot = Store.State.GetActiveRobot();
-        if (robot is null || robot.Id != robotId || Store.State.ActiveTeam != team)
-        {
-            SetFeedback("登录已改变，请重新确认。", isError: true);
-            return;
-        }
-        var cost = TerminalCommands.GetRemoteCost(kind);
-        if (cost < 0 || (!Store.State.IsLiveMode && cost > Store.State.Credits))
-        {
-            SetFeedback("余额不足或兑换无效，未执行。", isError: true);
-            return;
-        }
-        RunCommand(c => c.RemoteExchange(kind));
     }
 }

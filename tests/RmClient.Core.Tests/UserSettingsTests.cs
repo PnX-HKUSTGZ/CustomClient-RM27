@@ -422,13 +422,13 @@ public sealed class UserSettingsTests
         Assert.Equal("F7", data.GetHotkey("focus_macro"));
         Assert.Equal("F8", data.GetHotkey("settlement"));
 
-        // Verify default quick macros.
+        // Verify default quick macros (purchase macros enabled, remote exchange macros disabled by default for safety).
         Assert.Equal(5, data.QuickMacros.Count);
-        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F2" && m.ActionType == "purchase_ammo" && m.Param1 == 50 && m.Param2 == 17);
-        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F3" && m.ActionType == "purchase_ammo" && m.Param1 == 100 && m.Param2 == 17);
-        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F4" && m.ActionType == "purchase_ammo" && m.Param1 == 10 && m.Param2 == 42);
-        Assert.Contains(data.QuickMacros, m => m.Hotkey == "Alt+1" && m.ActionType == "remote_exchange" && m.Param1 == 1);
-        Assert.Contains(data.QuickMacros, m => m.Hotkey == "Alt+2" && m.ActionType == "remote_exchange" && m.Param1 == 0);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F2" && m.Enabled && m.ActionType == "purchase_ammo" && m.Param1 == 50 && m.Param2 == 17);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F3" && m.Enabled && m.ActionType == "purchase_ammo" && m.Param1 == 100 && m.Param2 == 17);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "F4" && m.Enabled && m.ActionType == "purchase_ammo" && m.Param1 == 10 && m.Param2 == 42);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "Alt+1" && !m.Enabled && m.ActionType == "remote_exchange" && m.Param1 == 1);
+        Assert.Contains(data.QuickMacros, m => m.Hotkey == "Alt+2" && !m.Enabled && m.ActionType == "remote_exchange" && m.Param1 == 0);
 
         // Verify commander defaults.
         Assert.False(data.IsCommanderClient);

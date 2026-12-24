@@ -47,7 +47,10 @@ public sealed partial class HotkeysMacrosSettingsPage : SettingsPageBase
         AddChild(columns);
 
         // Left card: Panel hotkeys
-        var (_, left) = SettingsUiBuilder.CreateCard(columns, "常用面板快捷键", "点击右侧按键按钮后直接按下目标按键（支持 Ctrl/Alt/Shift 组合键，Esc 取消）");
+        var (_, left) = SettingsUiBuilder.CreateCard(
+            columns,
+            "常用面板快捷键",
+            $"点击右侧按钮后按下目标按键（支持 Ctrl/Alt/Shift 组合键，Esc 取消）。提示：{HotkeyFormatter.CaptureRestrictionHint}。");
 
         var hotkeyScroll = new ScrollContainer
         {
@@ -96,7 +99,10 @@ public sealed partial class HotkeysMacrosSettingsPage : SettingsPageBase
         SettingsUiBuilder.CreateActionButton(left, "恢复默认快捷键", OnResetHotkeys);
 
         // Right card: Quick macros
-        var (_, right) = SettingsUiBuilder.CreateCard(columns, "一键买弹与远程兑换宏", "无需打开面板即可在局内直接触发的快捷指令");
+        var (_, right) = SettingsUiBuilder.CreateCard(
+            columns,
+            "一键买弹与远程兑换宏",
+            "局内无需打开面板即可触发；一键远程兑换默认关闭，开启后需 2.5 秒内连按两次热键确认防误触。");
 
         var macroScroll = new ScrollContainer
         {
@@ -181,7 +187,7 @@ public sealed partial class HotkeysMacrosSettingsPage : SettingsPageBase
             }
             else
             {
-                var actionDesc = def.ActionType == "remote_exchange" ? "远程兑换" : "战术宏";
+                var actionDesc = def.ActionType == "remote_exchange" ? "远程兑换 · 双击确认" : "战术宏";
                 infoLabel = new Label
                 {
                     Text = actionDesc,
@@ -271,7 +277,7 @@ public sealed partial class HotkeysMacrosSettingsPage : SettingsPageBase
                 }
                 Ctx.SetFeedback($"已取消修改「{displayName}」快捷键。", false);
             });
-        Ctx.SetFeedback($"正在录制「{displayName}」快捷键，请按下目标按键（Esc 取消）…", false);
+        Ctx.SetFeedback($"正在录制「{displayName}」快捷键，请按下目标按键（Esc 取消；{HotkeyFormatter.CaptureRestrictionHint}）…", false);
         SettingsUiBuilder.UpdateKeyCaptureVisual(btn, settings.Current.GetHotkey(actionId), capturing: true);
     }
 
@@ -315,7 +321,7 @@ public sealed partial class HotkeysMacrosSettingsPage : SettingsPageBase
                 }
                 Ctx.SetFeedback($"已取消修改「{macro.Name}」热键。", false);
             });
-        Ctx.SetFeedback($"正在录制「{macro.Name}」热键，请按下目标按键（Esc 取消）…", false);
+        Ctx.SetFeedback($"正在录制「{macro.Name}」热键，请按下目标按键（Esc 取消；{HotkeyFormatter.CaptureRestrictionHint}）…", false);
         SettingsUiBuilder.UpdateKeyCaptureVisual(btn, macro.Hotkey, capturing: true);
     }
 

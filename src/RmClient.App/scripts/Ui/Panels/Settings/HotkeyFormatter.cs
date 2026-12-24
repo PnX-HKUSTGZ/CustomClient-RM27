@@ -11,6 +11,9 @@ namespace RmClient.App.Ui.Panels.Settings;
 /// </summary>
 public static class HotkeyFormatter
 {
+    public const string CaptureRestrictionHint =
+        "硬件 Fn 键无法被系统捕获；16 个车控透传键（WASD/Shift/Ctrl/QERFGZXCVB）不可单独绑定";
+
     public static bool IsModifierOnly(Key key) => key is
         Key.Ctrl or Key.Alt or Key.Shift or Key.Meta or
         Key.Capslock or Key.Numlock or Key.Scrolllock;
@@ -69,6 +72,7 @@ public static class HotkeyFormatter
                 "Escape" or "Esc" => "Esc",
                 "Return" => "Enter",
                 "Ctrl" or "Control" => "Ctrl",
+                var kp when kp.Length == 3 && kp.StartsWith("Kp", StringComparison.Ordinal) && char.IsDigit(kp[2]) => $"小键盘 {kp[2]}",
                 _ => parts[i],
             };
         }

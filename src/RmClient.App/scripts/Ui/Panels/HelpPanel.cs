@@ -15,7 +15,7 @@ public partial class HelpPanel : TerminalPanel
         string[] keys =
         {
             "P", "Tab（按住）", "~（按住）", "O / I", "M", "A / B / I",
-            "H / Ctrl+1..3", "U / J", "Y / F1", "F12", "Esc", "右键",
+            "H → 1/2/3", "U / J", "Y / F1", "F12", "Esc", "右键",
         };
         string[] descriptions =
         {
@@ -25,7 +25,7 @@ public partial class HelpPanel : TerminalPanel
             "17 mm / 42 mm 补弹，二次确认",
             "战术地图与哨兵战术支援",
             "地图激活时：进攻 / 防守 / 警戒（其他字母自定义）",
-            "远程兑换 / 重装装配（1-4 难度 / K / Enter / L）",
+            "远程兑换（1 补血 / 2 17mm / 3 42mm，2.5s 连按两次确认）与重装装配",
             "能量机关 / 指挥手飞镖操控（J 切换目标）",
             "待复活时：免费复活 (Y) / 金币立即复活 (F1)",
             "显示帮助，松开后关闭",
@@ -46,7 +46,8 @@ public partial class HelpPanel : TerminalPanel
             desc.ClipText = false;
         }
 
-        _footerLabel = TextAt(Body, "扩展快捷键：F7 战术集火   /   F8 比赛结算   /   F11 全屏   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 438f, 1012f, 24f), 16, UiKit.Muted);
+        _footerLabel = TextAt(Body, "扩展快捷键：F7 战术集火   /   F8 比赛结算   /   F11 全屏   /   F5 重置状态、F6 暂停计时", new Rect2(24f, 426f, 1012f, 18f), 14, UiKit.Muted);
+        TextAt(Body, $"按键提示：{HotkeyFormatter.CaptureRestrictionHint}。", new Rect2(24f, 445f, 1012f, 18f), 13, UiKit.Gold);
     }
 
     protected override void RegisterEventSubscriptions()
@@ -69,7 +70,7 @@ public partial class HelpPanel : TerminalPanel
         _keyLabels[2].Text = $"{K("modules", "~")}（按住）";
         _keyLabels[3].Text = $"{K("supply17", "O")} / {K("supply42", "I")}";
         _keyLabels[4].Text = K("map", "M");
-        _keyLabels[6].Text = $"{K("exchange", "H")} / Ctrl+1..3";
+        _keyLabels[6].Text = $"{K("exchange", "H")} → 1/2/3";
         _keyLabels[7].Text = $"{K("rune", "U")} / J";
         _keyLabels[9].Text = K("help", "F12");
         if (_footerLabel is not null)

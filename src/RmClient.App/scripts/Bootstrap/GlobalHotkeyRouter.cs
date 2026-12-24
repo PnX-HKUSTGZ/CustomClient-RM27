@@ -25,10 +25,14 @@ public sealed class GlobalHotkeyRouter
     private readonly Action<string> _showFeedback;
     private readonly Func<Control?> _getFocusOwner;
 
+    private const ulong RemoteExchangeConfirmWindowMsec = 2500;
+
     private readonly List<string> _heldPanels = new();
     private readonly Dictionary<string, HotkeyChord> _actionHotkeys = new(StringComparer.Ordinal);
     private readonly List<(QuickMacroBinding Binding, HotkeyChord Chord)> _quickMacros = new();
     private string _persistentPanel = string.Empty;
+    private string _pendingRemoteMacroId = string.Empty;
+    private ulong _pendingRemoteMacroDeadlineMsec;
 
     private static readonly (string ActionId, string PanelId)[] HeldPanelActions =
     {
@@ -94,6 +98,7 @@ public sealed class GlobalHotkeyRouter
         }
 
         _quickMacros.Clear();
+        ClearPendingRemoteMacro();
         foreach (var macro in _settings.Current.QuickMacros)
         {
             if (!macro.Enabled || string.IsNullOrWhiteSpace(macro.Hotkey))
@@ -296,6 +301,7 @@ public sealed class GlobalHotkeyRouter
 
     public void TogglePanel(string id)
     {
+        ClearPendingRemoteMacro();
         _heldPanels.Clear();
         _persistentPanel = _panels.CurrentPanel == id ? string.Empty : id;
         _panels.TogglePanel(id);
@@ -429,11 +435,17 @@ public sealed class GlobalHotkeyRouter
         !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
         && key is Key.A or Key.B or Key.I or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4;
 
+    private void ClearPendingRemoteMacro()
+    {
+        _pendingRemoteMacroId = string.Empty;
+        _pendingRemoteMacroDeadlineMsec = 0;
+    }
+
     private bool ExecuteQuickMacro(QuickMacroBinding macro) => macro.ActionType switch
     {
         "purchase_ammo" => _commands.PurchaseAmmo(macro.Param1, macro.Param2),
         "remote_exchange" when Enum.IsDefined(typeof(RemoteExchangeKind), macro.Param1) =>
-            _commands.RemoteExchange((RemoteExchangeKind)macro.Param1),
+            ExecuteRemoteExchangeMacro(macro, (RemoteExchangeKind)macro.Param1),
         "tactical_macro" when macro.Param1 is > 0 and <= byte.MaxValue
             && Enum.IsDefined(typeof(TacticalMacroKind), (byte)macro.Param1)
             && (TacticalMacroKind)macro.Param1 != TacticalMacroKind.None =>
@@ -443,6 +455,23 @@ public sealed class GlobalHotkeyRouter
                 enemyId: macro.Param2),
         _ => false,
     };
+
+    private bool ExecuteRemoteExchangeMacro(QuickMacroBinding macro, RemoteExchangeKind kind)
+    {
+        var now = Time.GetTicksMsec();
+        if (string.Equals(_pendingRemoteMacroId, macro.Id, StringComparison.Ordinal)
+            && now <= _pendingRemoteMacroDeadlineMsec)
+        {
+            ClearPendingRemoteMacro();
+            return _commands.RemoteExchange(kind);
+        }
+
+        _pendingRemoteMacroId = macro.Id;
+        _pendingRemoteMacroDeadlineMsec = now + RemoteExchangeConfirmWindowMsec;
+        var hotkeyLabel = Ui.Panels.Settings.HotkeyFormatter.ToDisplayLabel(macro.Hotkey);
+        _showFeedback($"再次按下 [{hotkeyLabel}] 确认远程兑换（{macro.Name}，2.5 秒内有效）");
+        return false;
+    }
 
     private static bool TryParseHotkey(string? text, out HotkeyChord chord)
     {

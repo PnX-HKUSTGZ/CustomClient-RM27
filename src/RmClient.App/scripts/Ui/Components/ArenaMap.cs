@@ -24,11 +24,20 @@ public partial class ArenaMap : Control
     private static readonly ConditionalWeakTable<TerminalStore, MarkerHistory> StoreMarkers = new();
 
     public const int MaxMarkers = 12;
+    public const ulong MarkerTtlMs = 12_000;
     internal const ulong EchoWindowMs = 500;
     internal Func<ulong> MarkerClock { get => _markers.NowMs; set => _markers.NowMs = value; }
 
     private enum MarkerSource { None, Local, Remote }
-    private readonly record struct Marker(Vector2 Position, string Kind, MarkerSource Source, ulong AddedAt);
+    private readonly record struct Marker(
+        Vector2 Position,
+        string Kind,
+        MarkerSource Source,
+        ulong AddedAt,
+        int Mode = 0,
+        int MarkType = 0,
+        int AsciiCode = 0,
+        int EnemyId = 0);
 
     private sealed class MarkerHistory
     {
@@ -42,8 +51,8 @@ public partial class ArenaMap : Control
         {
             Changed += onChanged;
             if (store is null || _local is not null) return;
-            _local = store.Bus.Subscribe<MapMarkerSubmittedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Local));
-            _remote = store.Bus.Subscribe<RemoteMapMarkerReceivedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Remote));
+            _local = store.Bus.Subscribe<MapMarkerSubmittedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Local, 0, 0, 0, 0));
+            _remote = store.Bus.Subscribe<RemoteMapMarkerReceivedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Remote, e.Mode, e.MarkType, e.AsciiCode, e.EnemyId));
         }
 
         public void Detach(Action onChanged)
@@ -55,7 +64,7 @@ public partial class ArenaMap : Control
             _local = _remote = null;
         }
 
-        private void Receive(NormalizedPoint position, MapMarkerKind kind, MarkerSource source)
+        private void Receive(NormalizedPoint position, MapMarkerKind kind, MarkerSource source, int mode, int markType, int asciiCode, int enemyId)
         {
             if (!position.IsInBounds) return;
             var point = new Vector2(position.X, position.Y);
@@ -73,21 +82,68 @@ public partial class ArenaMap : Control
             }
             if (match >= 0)
             {
-                Items[match] = Items[match] with { Source = MarkerSource.None };
+                var existing = Items[match];
+                var nextMode = mode != 0 ? mode : existing.Mode;
+                var nextMarkType = markType != 0 ? markType : existing.MarkType;
+                var nextAscii = asciiCode != 0 ? asciiCode : existing.AsciiCode;
+                var nextEnemy = enemyId != 0 ? enemyId : existing.EnemyId;
+                var metadataChanged = nextMode != existing.Mode
+                    || nextMarkType != existing.MarkType
+                    || nextAscii != existing.AsciiCode
+                    || nextEnemy != existing.EnemyId;
+                Items[match] = existing with
+                {
+                    Source = MarkerSource.None,
+                    Mode = nextMode,
+                    MarkType = nextMarkType,
+                    AsciiCode = nextAscii,
+                    EnemyId = nextEnemy,
+                };
+                if (metadataChanged)
+                {
+                    Changed?.Invoke();
+                }
                 return;
             }
-            Add(new Marker(point, code, source, now));
+            Add(new Marker(point, code, source, now, mode, markType, asciiCode, enemyId));
         }
 
         public bool Add(Marker marker)
         {
             var p = marker.Position;
-            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || p.X < 0f || p.X > 1f || p.Y < 0f || p.Y > 1f
-                || Array.IndexOf(MapMarkerIcon.Kinds, marker.Kind) < 0) return false;
+            var validKind = Array.IndexOf(MapMarkerIcon.Kinds, marker.Kind) >= 0
+                || (marker.Mode == 4 && marker.AsciiCode is >= 33 and <= 126);
+            if (!float.IsFinite(p.X) || !float.IsFinite(p.Y) || p.X < 0f || p.X > 1f || p.Y < 0f || p.Y > 1f || !validKind)
+            {
+                return false;
+            }
             Items.Add(marker);
             if (Items.Count > MaxMarkers) Items.RemoveAt(0);
             Changed?.Invoke();
             return true;
+        }
+
+        public bool PruneExpired()
+        {
+            if (Items.Count == 0)
+            {
+                return false;
+            }
+            var now = NowMs();
+            var removed = false;
+            for (var i = Items.Count - 1; i >= 0; i--)
+            {
+                if (now >= Items[i].AddedAt && now - Items[i].AddedAt >= MarkerTtlMs)
+                {
+                    Items.RemoveAt(i);
+                    removed = true;
+                }
+            }
+            if (removed)
+            {
+                Changed?.Invoke();
+            }
+            return removed;
         }
 
         public bool Undo()
@@ -146,6 +202,8 @@ public partial class ArenaMap : Control
     private ulong _geometryHash;
     private int _geometryAliveCount;
 
+    private bool IsBlueView => _store is not null && _store.State.ActiveTeam == TeamSide.Blue;
+
     public ArenaMap() => _markers.Attach(null, OnMarkersChanged);
 
     public override void _Ready()
@@ -153,8 +211,19 @@ public partial class ArenaMap : Control
         MapTexture ??= ResourceLoader.Load<Texture2D>("res://assets/reference/arena_map.png");
         MouseDefaultCursorShape = _interactive ? CursorShape.Cross : CursorShape.Arrow;
         MouseFilter = _interactive ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        SetProcess(!Engine.IsEditorHint() && _markers.Items.Count > 0);
         Resized += OnMapResized;
         VisibilityChanged += OnVisibilityChanged;
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_markers.Items.Count == 0)
+        {
+            SetProcess(false);
+            return;
+        }
+        _markers.PruneExpired();
     }
 
     public override void _ExitTree()
@@ -228,6 +297,10 @@ public partial class ArenaMap : Control
         if (!IsInstanceValid(this))
         {
             return;
+        }
+        if (IsNodeReady() && !Engine.IsEditorHint())
+        {
+            SetProcess(_markers.Items.Count > 0);
         }
         MarkersChanged?.Invoke();
         if (IsVisibleInTree())
@@ -329,20 +402,32 @@ public partial class ArenaMap : Control
             return;
         }
         var bounds = new Rect2(Vector2.Zero, Size);
+        var blueView = IsBlueView;
         DrawRect(bounds, new Color(0.031f, 0.047f, 0.071f, 0.78f));
         if (MapTexture is not null)
         {
-            DrawTextureRect(MapTexture, bounds, false, new Color(0.62f, 0.66f, 0.72f, 0.82f));
+            var mapTint = new Color(0.62f, 0.66f, 0.72f, 0.82f);
+            if (blueView)
+            {
+                // Rotate 180 degrees around the map center so Blue team views its own base on the left.
+                DrawSetTransform(Size, MathF.PI, Vector2.One);
+                DrawTextureRect(MapTexture, bounds, false, mapTint);
+                DrawSetTransform(Vector2.Zero, 0f, Vector2.One);
+            }
+            else
+            {
+                DrawTextureRect(MapTexture, bounds, false, mapTint);
+            }
         }
         DrawRect(bounds, new Color(0.02f, 0.03f, 0.05f, 0.22f));
         DrawRect(bounds, UiKit.Line, false, 1f);
         UiKit.DrawBrackets(this, bounds.Grow(3f), UiKit.LineStrong, Size.X > 600f ? 14f : 10f, 1.5f);
         DrawRect(new Rect2(0f, -3f, MathF.Min(36f, Size.X * 0.2f), 2f), UiKit.Accent);
 
+        var font = UiKit.Font();
         if (_store is not null)
         {
             var state = _store.State;
-            var font = UiKit.Font();
             var radius = Size.X > 600f ? 14f : 8f;
             var fontSize = Size.X > 600f ? 19 : 12;
             var labelOffset = new Vector2(-fontSize * 0.3f, fontSize * 0.38f);
@@ -362,7 +447,7 @@ public partial class ArenaMap : Control
                         continue;
                     }
                     var alpha = dead ? 0.35f : 0.92f;
-                    var point = new Vector2(robot.MapPosition.X * Size.X, robot.MapPosition.Y * Size.Y);
+                    var point = NormalizedToViewPixel(new Vector2(robot.MapPosition.X, robot.MapPosition.Y));
                     DrawCircle(point, radius + 2f, new Color(0.02f, 0.03f, 0.05f, dead ? 0.35f : 0.75f));
                     DrawCircle(point, radius, new Color(color, alpha));
                     var isActive = side == state.ActiveTeam && robot.Id == state.ActiveRobotId;
@@ -370,6 +455,10 @@ public partial class ArenaMap : Control
                     {
                         var rad = Mathf.DegToRad(robot.YawDegrees);
                         var heading = new Vector2(MathF.Cos(rad), -MathF.Sin(rad)) * (radius + 9f);
+                        if (blueView)
+                        {
+                            heading = -heading;
+                        }
                         DrawLine(point, point + heading, UiKit.Cyan, 2.2f, true);
                     }
                     if (!dead && _radarHighlighted.Contains((side, robot.Id)))
@@ -391,10 +480,63 @@ public partial class ArenaMap : Control
         var markerRadius = Size.X > 600f ? 19f : 11f;
         foreach (var marker in _markers.Items)
         {
-            var point = marker.Position * Size;
-            MapMarkerIcon.DrawIcon(this, marker.Kind, point, markerRadius);
+            var point = NormalizedToViewPixel(marker.Position);
+            if (marker.Mode == 4 && marker.AsciiCode is >= 33 and <= 126)
+            {
+                DrawCustomAsciiMarker(font, point, markerRadius, (char)marker.AsciiCode);
+            }
+            else
+            {
+                MapMarkerIcon.DrawIcon(this, marker.Kind, point, markerRadius);
+            }
+
+            if (marker.MarkType == 2 && marker.EnemyId > 0)
+            {
+                DrawEnemyLockTag(font, point, markerRadius, marker.EnemyId);
+            }
         }
     }
+
+    private void DrawCustomAsciiMarker(Font font, Vector2 center, float radius, char letter)
+    {
+        var stroke = MathF.Max(2f, radius * 0.14f);
+        DrawCircle(center, radius, new Color(0.031f, 0.047f, 0.071f, 0.94f));
+        DrawArc(center, radius, 0f, Mathf.Tau, 32, UiKit.Cyan, stroke, true);
+        var text = letter.ToString();
+        var fontSize = Size.X > 600f ? 20 : 12;
+        var textSize = font.GetStringSize(text, HorizontalAlignment.Left, -1, fontSize);
+        DrawString(font, center + new Vector2(-textSize.X * 0.5f, fontSize * 0.36f), text, HorizontalAlignment.Left, -1, fontSize, UiKit.Cyan.Lightened(0.2f));
+    }
+
+    private void DrawEnemyLockTag(Font font, Vector2 center, float radius, int enemyId)
+    {
+        var localId = enemyId >= 100 ? enemyId - 100 : enemyId;
+        var label = $"锁#{localId}";
+        var fontSize = Size.X > 600f ? 13 : 10;
+        var textSize = font.GetStringSize(label, HorizontalAlignment.Left, -1, fontSize);
+        var tagW = textSize.X + 8f;
+        var tagH = fontSize + 5f;
+        var tagX = Math.Clamp(center.X - tagW * 0.5f, 2f, MathF.Max(2f, Size.X - tagW - 2f));
+        var tagY = center.Y + radius + 3f;
+        if (tagY + tagH > Size.Y - 2f)
+        {
+            tagY = MathF.Max(2f, center.Y - radius - 3f - tagH);
+        }
+        var tagPos = new Vector2(tagX, tagY);
+        var tagRect = new Rect2(tagPos, new Vector2(tagW, tagH));
+        DrawArc(center, radius + 3f, 0f, Mathf.Tau, 24, new Color(UiKit.Red, 0.85f), 1.5f, true);
+        DrawRect(tagRect, new Color(0.24f, 0.05f, 0.05f, 0.92f));
+        DrawRect(tagRect, new Color(UiKit.Red, 0.9f), false, 1f);
+        DrawString(font, new Vector2(tagPos.X + 4f, tagPos.Y + fontSize + 1f), label, HorizontalAlignment.Left, -1, fontSize, Colors.White);
+    }
+
+    public static Color ResolveSentryIntentionColor(int intention) => intention switch
+    {
+        1 => UiKit.Red,
+        2 => UiKit.Blue,
+        3 => UiKit.Cyan,
+        _ => UiKit.Cyan,
+    };
 
     private void DrawSentryPathPlan(RobotPathPlanState plan)
     {
@@ -402,6 +544,7 @@ public partial class ArenaMap : Control
         {
             return;
         }
+        var pathColor = ResolveSentryIntentionColor(plan.Intention);
         var points = new Vector2[plan.OffsetX.Length + 1];
         float curX = plan.StartX * 0.1f;
         float curY = plan.StartY * 0.1f;
@@ -414,15 +557,35 @@ public partial class ArenaMap : Control
         }
         for (var i = 0; i < points.Length - 1; i++)
         {
-            DrawLine(points[i], points[i + 1], new Color(UiKit.Cyan, 0.72f), 2f, true);
+            DrawLine(points[i], points[i + 1], new Color(pathColor, 0.82f), 2.2f, true);
         }
+
+        var end = points[^1];
+        var endRadius = Size.X > 600f ? 7f : 4.5f;
+        DrawCircle(end, endRadius + 1.5f, new Color(0.02f, 0.03f, 0.05f, 0.85f));
+        DrawArc(end, endRadius, 0f, Mathf.Tau, 20, pathColor, 2f, true);
+        DrawCircle(end, endRadius * 0.45f, pathColor);
+    }
+
+    private Vector2 NormalizedToViewPixel(Vector2 normalized)
+    {
+        var vx = IsBlueView ? 1f - normalized.X : normalized.X;
+        var vy = IsBlueView ? 1f - normalized.Y : normalized.Y;
+        return new Vector2(vx * Size.X, vy * Size.Y);
+    }
+
+    private Vector2 ViewPixelToNormalized(Vector2 pixel)
+    {
+        var vx = pixel.X / Size.X;
+        var vy = pixel.Y / Size.Y;
+        return IsBlueView ? new Vector2(1f - vx, 1f - vy) : new Vector2(vx, vy);
     }
 
     private Vector2 ToMapPixel(float worldX, float worldY)
     {
         var nx = Math.Clamp(worldX / 28f, 0f, 1f);
         var ny = Math.Clamp(1f - worldY / 15f, 0f, 1f);
-        return new Vector2(nx * Size.X, ny * Size.Y);
+        return NormalizedToViewPixel(new Vector2(nx, ny));
     }
 
     private void DrawRuneIndicator(RuneState rune)
@@ -469,7 +632,7 @@ public partial class ArenaMap : Control
                 {
                     return;
                 }
-                MarkerRequested?.Invoke(mouse.Position / Size, MarkerKind);
+                MarkerRequested?.Invoke(ViewPixelToNormalized(mouse.Position), MarkerKind);
                 AcceptEvent();
                 break;
             case MouseButton.Right:

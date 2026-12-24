@@ -103,15 +103,19 @@ public partial class BuffBarWidget : Control
         return true;
     }
 
+    private static readonly Color DebuffOrangeRed = new("e86a38");
+
     private static PanelContainer CreateBadge(RobotBuffEntry entry)
     {
-        var accent = ResolveAccentColor(entry.BuffType);
+        var isDebuff = IsDebuff(entry);
         var isPermanent = IsPermanent(entry);
+        var accent = ResolveAccentColor(entry);
+        var borderAccent = isDebuff ? DebuffOrangeRed : (isPermanent ? UiKit.Green : accent);
 
         var style = new StyleBoxFlat
         {
-            BgColor = new Color(accent.Darkened(0.76f), 0.90f),
-            BorderColor = new Color(accent, 0.85f),
+            BgColor = new Color(borderAccent.Darkened(0.76f), 0.90f),
+            BorderColor = new Color(borderAccent, 0.88f),
             BorderWidthLeft = 3,
             BorderWidthTop = 1,
             BorderWidthRight = 1,
@@ -141,18 +145,21 @@ public partial class BuffBarWidget : Control
         content.AddThemeConstantOverride("separation", 5);
         badge.AddChild(content);
 
-        var icon = CreateInlineLabel(ResolveGlyph(entry.BuffType), 13, accent);
-        var name = CreateInlineLabel(DomainLabels.ToBuffDisplayName(entry.BuffType), 13, UiKit.Text);
-        var value = CreateInlineLabel(FormatLevel(entry.BuffType, entry.BuffLevel), 13, accent.Lightened(0.18f));
-        var durationText = isPermanent ? "永久" : $"{entry.LeftTimeSeconds}s";
+        var icon = CreateInlineLabel(ResolveGlyph(entry), 13, accent);
+        var name = CreateInlineLabel(ResolveDisplayName(entry), 13, isDebuff ? DebuffOrangeRed.Lightened(0.22f) : UiKit.Text);
+        var levelText = FormatLevel(entry.BuffType, entry.BuffLevel);
+        var durationText = isPermanent ? "永久" : $"{Math.Max(entry.LeftTimeSeconds, 0)}s";
         var durationColor = isPermanent
-            ? UiKit.Gold
+            ? UiKit.Green
             : (entry.LeftTimeSeconds <= 5 ? UiKit.Red : UiKit.Muted);
         var duration = CreateInlineLabel(durationText, 12, durationColor);
 
         content.AddChild(icon);
         content.AddChild(name);
-        content.AddChild(value);
+        if (levelText.Length > 0)
+        {
+            content.AddChild(CreateInlineLabel(levelText, 13, accent.Lightened(0.18f)));
+        }
         content.AddChild(duration);
 
         return badge;
@@ -173,43 +180,60 @@ public partial class BuffBarWidget : Control
     }
 
     public static bool IsPermanent(RobotBuffEntry entry) =>
-        entry.MaxTimeSeconds == 0 && entry.LeftTimeSeconds == 0 && entry.BuffLevel != 0;
+        entry.MaxTimeSeconds <= 0 && entry.BuffLevel != 0;
+
+    public static bool IsDebuff(RobotBuffEntry entry) =>
+        entry.BuffLevel < 0;
+
+    public static string ResolveDisplayName(RobotBuffEntry entry) => (entry.BuffType, entry.BuffLevel) switch
+    {
+        (2, < 0) => "易伤",
+        (6, _) => "可兑弹",
+        (7, _) => "跨地形",
+        _ => DomainLabels.ToBuffDisplayName(entry.BuffType),
+    };
 
     public static string FormatLevel(int buffType, int buffLevel) => buffType switch
     {
-        1 or 2 or 3 or 4 or 5 => $"{buffLevel:+0;-0;0}%",
+        1 or 2 or 4 or 5 => $"{buffLevel:+0;-0;0}%",
+        3 => $"{buffLevel}x",
+        6 => buffLevel > 1 ? $"Lv.{buffLevel}" : "可用",
+        7 => buffLevel > 1 ? $"Lv.{buffLevel}" : "预备",
         _ => $"{buffLevel:+0;-0;0}",
     };
 
     public static string FormatSummaryItem(RobotBuffEntry entry)
     {
-        var name = DomainLabels.ToBuffDisplayName(entry.BuffType);
+        var name = ResolveDisplayName(entry);
         var level = FormatLevel(entry.BuffType, entry.BuffLevel);
-        var duration = IsPermanent(entry) ? "永久" : $"{entry.LeftTimeSeconds}s";
-        return $"{name}{level} ({duration})";
+        var duration = IsPermanent(entry) ? "永久" : $"{Math.Max(entry.LeftTimeSeconds, 0)}s";
+        var sep = entry.BuffType is 6 or 7 ? " " : string.Empty;
+        return $"{name}{sep}{level} ({duration})";
     }
 
-    private static string ResolveGlyph(int buffType) => buffType switch
+    private static string ResolveGlyph(RobotBuffEntry entry) => (entry.BuffType, entry.BuffLevel) switch
     {
-        1 => "▲",
-        2 => "◆",
-        3 => "◈",
-        4 => "⚡",
-        5 => "✚",
-        6 => "◎",
-        7 => "△",
+        (1, _) => "▲",
+        (2, < 0) => "▼",
+        (2, _) => "◆",
+        (3, _) => "◈",
+        (4, _) => "⚡",
+        (5, _) => "✚",
+        (6, _) => "◎",
+        (7, _) => "△",
         _ => "★",
     };
 
-    private static Color ResolveAccentColor(int buffType) => buffType switch
+    private static Color ResolveAccentColor(RobotBuffEntry entry) => (entry.BuffType, entry.BuffLevel) switch
     {
-        1 => UiKit.Red,
-        2 => UiKit.Blue,
-        3 => UiKit.Cyan,
-        4 => UiKit.Gold,
-        5 => UiKit.Green,
-        6 => UiKit.Accent,
-        7 => UiKit.Cyan,
+        (1, _) => UiKit.Red,
+        (2, < 0) => DebuffOrangeRed,
+        (2, _) => UiKit.Blue,
+        (3, _) => UiKit.Cyan,
+        (4, _) => UiKit.Gold,
+        (5, _) => UiKit.Green,
+        (6, _) => UiKit.Accent,
+        (7, _) => UiKit.Cyan,
         _ => UiKit.Gold,
     };
 }

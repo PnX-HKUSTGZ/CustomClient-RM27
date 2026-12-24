@@ -144,8 +144,8 @@ public partial class OperatorCrosshair : Control
 
             DrawArc(center, ringRadius, 0f, Mathf.Tau, segments, new Color(0.14f, 0.17f, 0.22f, 0.34f), trackWidth, true);
 
-            var outerRimColor = _heatRatio >= 0.95f
-                ? new Color(UiKit.Red, 0.85f)
+            var outerRimColor = _heatRatio >= 0.90f
+                ? new Color(UiKit.Red, 0.90f)
                 : new Color(0.86f, 0.90f, 0.95f, 0.24f);
             DrawArc(center, outerRimRadius, 0f, Mathf.Tau, segments, outerRimColor, 1.2f, true);
             DrawArc(center, innerRimRadius, 0f, Mathf.Tau, segments, new Color(0.86f, 0.90f, 0.95f, 0.20f), 1.2f, true);
@@ -161,11 +161,34 @@ public partial class OperatorCrosshair : Control
             }
         }
 
+        var showOverheatWarning = _heatRatio >= 0.90f || _displayHeat >= 0.90f;
+        if (showOverheatWarning)
+        {
+            var font = UiKit.Font();
+            const string warningText = "▲ 过热警告";
+            const int warningFontSize = 15;
+            var warningSize = font.GetStringSize(warningText, HorizontalAlignment.Left, -1, warningFontSize);
+            var pillWidth = warningSize.X + 20f;
+            const float pillHeight = 24f;
+            var pillRect = new Rect2(center.X - pillWidth * 0.5f, center.Y + 98f, pillWidth, pillHeight);
+            DrawRect(pillRect, new Color(0.28f, 0.04f, 0.04f, 0.90f));
+            DrawRect(pillRect, new Color(UiKit.Red, 0.95f), false, 1.5f);
+            DrawString(
+                font,
+                new Vector2(center.X - warningSize.X * 0.5f, pillRect.Position.Y + 17f),
+                warningText,
+                HorizontalAlignment.Left,
+                -1,
+                warningFontSize,
+                UiKit.Red.Lightened(0.28f));
+        }
+
         if (!string.IsNullOrEmpty(_runeHintText))
         {
             var font = UiKit.Font();
             var textSize = font.GetStringSize(_runeHintText, HorizontalAlignment.Left, -1, 14);
-            DrawString(font, new Vector2(center.X - textSize.X * 0.5f, center.Y + 110f), _runeHintText, HorizontalAlignment.Left, -1, 14, UiKit.Cyan);
+            var hintY = showOverheatWarning ? center.Y + 140f : center.Y + 110f;
+            DrawString(font, new Vector2(center.X - textSize.X * 0.5f, hintY), _runeHintText, HorizontalAlignment.Left, -1, 14, UiKit.Cyan);
         }
     }
 }

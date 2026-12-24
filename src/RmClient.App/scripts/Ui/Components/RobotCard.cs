@@ -22,6 +22,7 @@ public partial class RobotCard : Button
     private RobotState? _robot;
     private bool _selected;
     private bool _isLiveMode;
+    private int _penaltyType;
     private string _drawSignature = string.Empty;
     private readonly Vector2[] _plateScratch = new Vector2[4];
 
@@ -106,7 +107,21 @@ public partial class RobotCard : Button
         }
     }
 
-    public void UpdateRobot(RobotState value, bool active, bool isLiveMode = false)
+    public static (string Text, Color Color) FormatPenaltyBadge(bool isPenalized, int penaltyType)
+    {
+        var effectiveType = penaltyType > 0 ? penaltyType : (isPenalized ? 1 : 0);
+        return effectiveType switch
+        {
+            1 => ("[黄牌]", UiKit.Gold),
+            2 => ("[双黄牌]", UiKit.Gold),
+            3 => ("[红牌]", UiKit.Red),
+            4 => ("[判负]", UiKit.Red),
+            > 0 => ("[判罚]", UiKit.Gold),
+            _ => (string.Empty, UiKit.Muted),
+        };
+    }
+
+    public void UpdateRobot(RobotState value, bool active, bool isLiveMode = false, int penaltyType = 0)
     {
         _isLiveMode = isLiveMode;
         if (_isLiveMode && _hoverAmount > 0f)
@@ -126,8 +141,9 @@ public partial class RobotCard : Button
         {
             MouseDefaultCursorShape = nextCursor;
         }
-        var signature = $"{value.Id}|{value.Title}|{_side}|{value.HasHealthSample}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Level}|{value.Online}|{value.IsInvincible}|{value.IsPenalized}|{active}";
+        var signature = $"{value.Id}|{value.Title}|{_side}|{value.HasHealthSample}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Level}|{value.Online}|{value.IsInvincible}|{value.IsPenalized}|{penaltyType}|{active}";
         _robot = value;
+        _penaltyType = penaltyType;
         RobotId = value.Id;
         RobotTitle = value.Title;
         _selected = active;
@@ -171,6 +187,9 @@ public partial class RobotCard : Button
         }
 
         var online = _robot is null || _robot.Online;
+        var isDead = online && _robot is { IsDead: true };
+        var isAerial = RobotId == 6;
+        var isDimmed = !online || isDead;
         var health = _robot?.Health ?? 0;
         var maxHealth = _robot is null ? 1 : Math.Max(_robot.MaxHealth, 1);
         var ratio = Math.Clamp((float)health / maxHealth, 0f, 1f);
@@ -180,7 +199,7 @@ public partial class RobotCard : Button
             this,
             new Vector2(MirrorX(12f + badgeRadius), h * 0.5f),
             badgeRadius,
-            online ? teamColor : UiKit.Dim,
+            isDimmed ? UiKit.Dim : teamColor,
             RobotId.ToString(),
             Math.Max(8, (int)(badgeRadius * 0.95f)));
 
@@ -193,7 +212,7 @@ public partial class RobotCard : Button
         var pixelIcon = RobotIconCatalog.GetSquadPixelIcon(RobotId, _side);
         if (pixelIcon is not null)
         {
-            var iconTint = online ? Colors.White : new Color(0.65f, 0.68f, 0.72f, 0.45f);
+            var iconTint = isDimmed ? new Color(0.65f, 0.68f, 0.72f, 0.45f) : Colors.White;
             DrawTextureRect(pixelIcon, new Rect2(iconX, iconY, PixelIconWidth, PixelIconHeight), false, iconTint);
         }
 
@@ -201,59 +220,130 @@ public partial class RobotCard : Button
         var textLeft = iconLeft + PixelIconWidth + 10f;
         var barWidth = MathF.Max(0f, w - textLeft - 72f);
         var levelTag = _robot is { HasExperience: true, Level: > 1 } ? $" L{_robot.Level}" : string.Empty;
-        var penaltyTag = _robot is not null && _robot.IsPenalized ? " [黄牌]" : string.Empty;
-        var nameText = $"{RobotTitle} {RobotId}{levelTag}{penaltyTag}";
-        var nameSize = font.GetStringSize(nameText, HorizontalAlignment.Left, -1, 16);
-        var nameX = _side == "red" ? textLeft : w - textLeft - nameSize.X;
-        DrawString(font, new Vector2(nameX, h * 0.42f), nameText, HorizontalAlignment.Left, -1, 16, online ? UiKit.Text : UiKit.Dim);
+        var baseName = $"{RobotTitle} {RobotId}{levelTag}";
+        var baseNameSize = font.GetStringSize(baseName, HorizontalAlignment.Left, -1, 16);
+        var (penaltyText, penaltyColor) = FormatPenaltyBadge(_robot?.IsPenalized == true, _penaltyType);
+        var deadTag = isDead ? "[阵亡]" : string.Empty;
+        var tagParts = new List<(string Text, Color Color)>(2);
+        if (deadTag.Length > 0)
+        {
+            tagParts.Add((deadTag, UiKit.Red));
+        }
+        if (penaltyText.Length > 0)
+        {
+            tagParts.Add((penaltyText, penaltyColor));
+        }
+
+        var totalTagsWidth = 0f;
+        for (var i = 0; i < tagParts.Count; i++)
+        {
+            totalTagsWidth += 5f + font.GetStringSize(tagParts[i].Text, HorizontalAlignment.Left, -1, 13).X;
+        }
+
+        var nameColor = isDimmed ? UiKit.Dim : UiKit.Text;
+        var nameStartX = _side == "red"
+            ? textLeft
+            : w - textLeft - baseNameSize.X - totalTagsWidth;
+        DrawString(font, new Vector2(nameStartX, h * 0.42f), baseName, HorizontalAlignment.Left, -1, 16, nameColor);
+        var tagCursorX = nameStartX + baseNameSize.X;
+        for (var i = 0; i < tagParts.Count; i++)
+        {
+            tagCursorX += 5f;
+            DrawString(font, new Vector2(tagCursorX, h * 0.42f), tagParts[i].Text, HorizontalAlignment.Left, -1, 13, tagParts[i].Color);
+            tagCursorX += font.GetStringSize(tagParts[i].Text, HorizontalAlignment.Left, -1, 13).X;
+        }
 
         var ammoText = $"≡ {_robot?.Ammo ?? 0}";
         var ammoSize = font.GetStringSize(ammoText, HorizontalAlignment.Left, -1, 12);
-        var ammoX = _side == "red" ? textLeft + barWidth - ammoSize.X : w - textLeft - barWidth;
-        DrawString(font, new Vector2(ammoX, h * 0.42f), ammoText, HorizontalAlignment.Left, -1, 12, UiKit.Muted);
-
-        var barColor = UiKit.Text.Darkened(0.08f);
-        if (ratio <= 0.3f)
+        if (baseNameSize.X + totalTagsWidth + ammoSize.X + 4f <= barWidth)
         {
-            barColor = UiKit.Red;
-        }
-        else if (ratio <= 0.6f)
-        {
-            barColor = UiKit.Gold;
+            var ammoX = _side == "red" ? textLeft + barWidth - ammoSize.X : w - textLeft - barWidth;
+            DrawString(font, new Vector2(ammoX, h * 0.42f), ammoText, HorizontalAlignment.Left, -1, 12, UiKit.Muted);
         }
 
         var barY = h * 0.58f;
         var barX = _side == "red" ? textLeft : w - textLeft - barWidth;
-        DrawRect(new Rect2(barX, barY, barWidth, 7f), UiKit.Track);
-        var filledWidth = barWidth * ratio;
-        if (filledWidth > 0f)
+        string valueText;
+        Color valueColor;
+        var valueFontSize = 20;
+
+        if (isAerial)
         {
-            var filledX = _side == "red" ? barX : barX + barWidth - filledWidth;
-            DrawRect(new Rect2(filledX, barY, filledWidth, 7f), new Color(barColor, 0.92f));
-            DrawRect(new Rect2(filledX, barY, filledWidth, 1f), new Color(1f, 1f, 1f, 0.18f));
+            var (statusLabel, shortStatus, statusColor) = !online
+                ? ("● 离线", "离线", UiKit.Dim)
+                : isDead
+                    ? ("✕ 不可用", "停用", UiKit.Red)
+                    : _robot is { Ammo: > 0 }
+                        ? ("▲ 空中支援", "支援", UiKit.Cyan)
+                        : ("● 在线待命", "在线", UiKit.Green);
+
+            var pillRect = new Rect2(barX, barY - 4f, barWidth, 16f);
+            DrawRect(pillRect, new Color(statusColor.Darkened(0.75f), 0.72f));
+            DrawRect(pillRect, new Color(statusColor, 0.55f), false, 1f);
+            var statusSize = font.GetStringSize(statusLabel, HorizontalAlignment.Left, -1, 12);
+            var statusX = _side == "red" ? barX + 6f : barX + barWidth - statusSize.X - 6f;
+            DrawString(font, new Vector2(statusX, barY + 8f), statusLabel, HorizontalAlignment.Left, -1, 12, statusColor);
+
+            valueText = shortStatus;
+            valueColor = statusColor;
+            valueFontSize = 15;
         }
-        if (_robot is not null && _robot.IsInvincible)
+        else
         {
-            DrawRect(new Rect2(barX - 1f, barY - 1f, barWidth + 2f, 9f), UiKit.Gold, false, 1.5f);
+            var barColor = UiKit.Text.Darkened(0.08f);
+            if (ratio <= 0.3f)
+            {
+                barColor = UiKit.Red;
+            }
+            else if (ratio <= 0.6f)
+            {
+                barColor = UiKit.Gold;
+            }
+
+            DrawRect(new Rect2(barX, barY, barWidth, 7f), UiKit.Track);
+            var filledWidth = barWidth * ratio;
+            if (filledWidth > 0f && !isDead)
+            {
+                var filledX = _side == "red" ? barX : barX + barWidth - filledWidth;
+                DrawRect(new Rect2(filledX, barY, filledWidth, 7f), new Color(barColor, 0.92f));
+                DrawRect(new Rect2(filledX, barY, filledWidth, 1f), new Color(1f, 1f, 1f, 0.18f));
+            }
+            if (_robot is not null && _robot.IsInvincible && !isDead)
+            {
+                DrawRect(new Rect2(barX - 1f, barY - 1f, barWidth + 2f, 9f), UiKit.Gold, false, 1.5f);
+            }
+
+            if (!online)
+            {
+                valueText = "离线";
+                valueColor = UiKit.Dim;
+                valueFontSize = 16;
+            }
+            else if (isDead)
+            {
+                valueText = "阵亡";
+                valueColor = UiKit.Red;
+                valueFontSize = 16;
+            }
+            else if (_robot is { HasHealthSample: false })
+            {
+                valueText = "—";
+                valueColor = UiKit.Muted;
+            }
+            else
+            {
+                valueText = health.ToString();
+                valueColor = ratio <= 0.3f ? UiKit.Red.Lightened(0.15f) : UiKit.Text;
+            }
         }
 
-        var valueText = !online ? "离线" : _robot is { HasHealthSample: false } ? "—" : health.ToString();
-        var valueSize = font.GetStringSize(valueText, HorizontalAlignment.Left, -1, 20);
+        var valueSize = font.GetStringSize(valueText, HorizontalAlignment.Left, -1, valueFontSize);
         var valueX = _side == "red" ? w - Slant - 8f - valueSize.X : Slant + 8f;
-        var valueColor = UiKit.Text;
-        if (!online)
-        {
-            valueColor = UiKit.Dim;
-        }
-        else if (ratio <= 0.3f)
-        {
-            valueColor = UiKit.Red.Lightened(0.15f);
-        }
-        DrawString(font, new Vector2(valueX, h * 0.5f + 7f), valueText, HorizontalAlignment.Left, -1, 20, valueColor);
+        DrawString(font, new Vector2(valueX, h * 0.5f + valueFontSize * 0.35f), valueText, HorizontalAlignment.Left, -1, valueFontSize, valueColor);
 
-        if (!online)
+        if (isDimmed)
         {
-            DrawColoredPolygon(_plateScratch, new Color(0f, 0f, 0f, 0.35f));
+            DrawColoredPolygon(_plateScratch, new Color(0f, 0f, 0f, isDead ? 0.38f : 0.35f));
         }
     }
 }

@@ -25,11 +25,21 @@ public partial class BattleHud : Control
 
     public IReadOnlyList<string> CurrentOverlayWidgetIds { get; private set; } = Array.Empty<string>();
 
+    public enum ModuleVisualState
+    {
+        Unknown = 0,
+        Online = 1,
+        Warning = 2,
+        Offline = 3,
+    }
+
+    private sealed record ModuleIndicatorItem(string Key, int Row, float Width, Label Indicator, Label Caption);
+
     private static readonly Dictionary<string, (string Primary, string? Fallback)> ModuleKeyMap = new(StringComparer.Ordinal)
     {
         ["main_controller"] = ("main_controller", "referee"),
         ["power_manager"] = ("power_manager", "chassis"),
-        ["video_transmission"] = ("video_transmission", "video"),
+        ["video_transmission"] = ("video_transmission", null),
         ["rfid"] = ("rfid", null),
         ["uwb"] = ("uwb", null),
         ["armor"] = ("armor", null),
@@ -37,6 +47,7 @@ public partial class BattleHud : Control
         ["small_shooter"] = ("small_shooter", "shooter"),
         ["big_shooter"] = ("big_shooter", null),
         ["capacitor"] = ("capacitor", null),
+        ["modular_42mm"] = ("modular_42mm", null),
     };
 
     private TerminalStore? _store;
@@ -44,11 +55,15 @@ public partial class BattleHud : Control
     private readonly List<IDisposable> _subscriptions = new();
     private readonly List<RobotCard> _cards = new();
     private readonly List<(RobotCard Card, Action Handler)> _cardHandlers = new();
-    private readonly Dictionary<string, Label> _moduleIndicators = new(StringComparer.Ordinal);
+    private readonly List<ModuleIndicatorItem> _moduleItems = new();
     private Action? _onExchangePressed;
     private Action? _onRunePressed;
     private Action? _onViewSettlementRequested;
     private bool _indicatorsBuilt;
+    private bool _redOutpostSpinStopped;
+    private bool _blueOutpostSpinStopped;
+    private int _lastStage = -1;
+    private int _lastRoundIndex = -1;
 
     public ArenaMap Minimap { get; private set; } = null!;
     public OperatorCrosshair Crosshair { get; private set; } = null!;
@@ -93,6 +108,12 @@ public partial class BattleHud : Control
     private Label _fortressSecondary = null!;
     private Label _redZoneControl = null!;
     private Label _blueZoneControl = null!;
+    private Label _redBaseStatusBadge = null!;
+    private Label _blueBaseStatusBadge = null!;
+    private Label _teamDamageSummary = null!;
+    private StyleBoxFlat _baseStatusInvincibleStyle = null!;
+    private StyleBoxFlat _baseStatusClosedStyle = null!;
+    private StyleBoxFlat _baseStatusOpenStyle = null!;
     private Label _localLevelLabel = null!;
     private BeveledBar _expBar = null!;
     private Label _expLabel = null!;
@@ -253,7 +274,7 @@ public partial class BattleHud : Control
 
         var bus = store.Bus;
         _subscriptions.Add(bus.Subscribe<MatchClockUpdatedEvent>(OnClockUpdated));
-        _subscriptions.Add(bus.Subscribe<MatchStageUpdatedEvent>(_ => RefreshRoundText()));
+        _subscriptions.Add(bus.Subscribe<MatchStageUpdatedEvent>(OnMatchStageUpdated));
         _subscriptions.Add(bus.Subscribe<TeamScoreUpdatedEvent>(OnTeamScoreUpdated));
         _subscriptions.Add(bus.Subscribe<BaseHealthUpdatedEvent>(OnBaseHealthUpdated));
         _subscriptions.Add(bus.Subscribe<TeamCombatStatsUpdatedEvent>(_ => RefreshBaseCombatStats()));
@@ -284,16 +305,24 @@ public partial class BattleHud : Control
         _subscriptions.Add(bus.Subscribe<RobotBuffUpdatedEvent>(_ => RefreshActiveBuffs()));
         _subscriptions.Add(bus.Subscribe<PenaltyReceivedEvent>(_ => RefreshAllCards()));
         _subscriptions.Add(bus.Subscribe<RuneStatusUpdatedEvent>(OnRuneStatusUpdated));
-        _subscriptions.Add(bus.Subscribe<SystemEventAppendedEvent>(_ => RefreshSystemEvents()));
+        _subscriptions.Add(bus.Subscribe<SystemEventAppendedEvent>(OnSystemEventAppended));
+        _subscriptions.Add(bus.Subscribe<FloatingEventReceivedEvent>(OnFloatingEventReceived));
         _subscriptions.Add(bus.Subscribe<DiagnosticLogAppendedEvent>(e => DebugLogs.AppendLog(e.Message)));
         _subscriptions.Add(bus.Subscribe<RobotMessageUpdatedEvent>(e => _robotMessages.Text = e.Message));
         _subscriptions.Add(bus.Subscribe<ModuleStatusUpdatedEvent>(OnModuleStatusUpdated));
         _subscriptions.Add(bus.Subscribe<VideoStatusUpdatedEvent>(OnVideoStatusUpdated));
         _subscriptions.Add(bus.Subscribe<ConnectionStatusChangedEvent>(_ => RefreshConnectionBadge()));
         _subscriptions.Add(bus.Subscribe<TelemetryTopicStalenessChangedEvent>(_ => RefreshConnectionBadge()));
-        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => RefreshAll(snapBars: true, pulsePortrait: false)));
+        _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            _redOutpostSpinStopped = false;
+            _blueOutpostSpinStopped = false;
+            RefreshAll(snapBars: true, pulsePortrait: false);
+        }));
         _subscriptions.Add(bus.Subscribe<SettingsChangedEvent>(_ => RefreshSettings()));
 
+        _redOutpostSpinStopped = false;
+        _blueOutpostSpinStopped = false;
         RefreshAll(snapBars: true, pulsePortrait: false);
         RefreshSettings();
     }
@@ -456,6 +485,26 @@ public partial class BattleHud : Control
         _redZoneControl = CreateTopZoneControlLabel("RedZoneControl", -440f, -176f, HorizontalAlignment.Right);
         _blueZoneControl = CreateTopZoneControlLabel("BlueZoneControl", 176f, 440f, HorizontalAlignment.Left);
 
+        _baseStatusInvincibleStyle = CreateCompactPillStyle(UiKit.Gold, new Color(0.18f, 0.13f, 0.04f, 0.88f));
+        _baseStatusClosedStyle = CreateCompactPillStyle(UiKit.LineStrong, new Color(0.05f, 0.08f, 0.12f, 0.80f));
+        _baseStatusOpenStyle = CreateCompactPillStyle(UiKit.Red, new Color(0.28f, 0.06f, 0.05f, 0.94f));
+        _redBaseStatusBadge = CreateBaseStatusBadge("RedBaseStatusBadge", -394f, -298f);
+        _blueBaseStatusBadge = CreateBaseStatusBadge("BlueBaseStatusBadge", 298f, 394f);
+
+        _teamDamageSummary = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, 274f, 24f), 13, UiKit.Muted, HorizontalAlignment.Left);
+        _teamDamageSummary.Name = "TeamDamageSummary";
+        _teamDamageSummary.VerticalAlignment = VerticalAlignment.Center;
+        _teamDamageSummary.AnchorLeft = 0.5f;
+        _teamDamageSummary.AnchorRight = 0.5f;
+        _teamDamageSummary.OffsetLeft = -544f;
+        _teamDamageSummary.OffsetTop = 164f;
+        _teamDamageSummary.OffsetRight = -270f;
+        _teamDamageSummary.OffsetBottom = 188f;
+        _teamDamageSummary.GrowHorizontal = GrowDirection.Both;
+        _teamDamageSummary.AddThemeColorOverride("font_outline_color", new Color(0.02f, 0.03f, 0.05f, 0.92f));
+        _teamDamageSummary.AddThemeConstantOverride("outline_size", 4);
+        _teamDamageSummary.Visible = false;
+
         _fortressSecondary = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, 520f, 20f), 13, UiKit.Muted, HorizontalAlignment.Center);
         _fortressSecondary.Name = "FortressSecondary";
         _fortressSecondary.AnchorLeft = 0.5f;
@@ -467,6 +516,42 @@ public partial class BattleHud : Control
         _fortressSecondary.GrowHorizontal = GrowDirection.Both;
         _fortressSecondary.Visible = false;
     }
+
+    private Label CreateBaseStatusBadge(string name, float left, float right)
+    {
+        var label = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, right - left, 22f), 12, UiKit.Muted, HorizontalAlignment.Center);
+        label.Name = name;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        label.AnchorLeft = 0.5f;
+        label.AnchorRight = 0.5f;
+        label.OffsetLeft = left;
+        label.OffsetTop = 28f;
+        label.OffsetRight = right;
+        label.OffsetBottom = 50f;
+        label.GrowHorizontal = GrowDirection.Both;
+        label.AddThemeStyleboxOverride("normal", _baseStatusClosedStyle);
+        label.Visible = false;
+        return label;
+    }
+
+    private static StyleBoxFlat CreateCompactPillStyle(Color border, Color bg) => new()
+    {
+        BgColor = bg,
+        BorderColor = new Color(border, 0.88f),
+        BorderWidthLeft = 2,
+        BorderWidthTop = 1,
+        BorderWidthRight = 1,
+        BorderWidthBottom = 1,
+        CornerRadiusTopLeft = 3,
+        CornerRadiusTopRight = 3,
+        CornerRadiusBottomRight = 3,
+        CornerRadiusBottomLeft = 3,
+        ContentMarginLeft = 6,
+        ContentMarginRight = 6,
+        ContentMarginTop = 1,
+        ContentMarginBottom = 1,
+        AntiAliasing = false,
+    };
 
     private Label CreateTopZoneControlLabel(string name, float left, float right, HorizontalAlignment align)
     {
@@ -519,19 +604,20 @@ public partial class BattleHud : Control
         {
             new[]
             {
-                ("main_controller", "主控"),
+                ("main_controller", "主控模块"),
                 ("power_manager", "电源管理"),
                 ("video_transmission", "图传模块"),
                 ("rfid", "RFID识别"),
-                ("uwb", "UWB"),
+                ("uwb", "UWB定位"),
+                ("armor", "装甲模块"),
             },
             new[]
             {
-                ("armor", "装甲板"),
-                ("light_strip", "灯条"),
+                ("light_strip", "灯条模块"),
                 ("small_shooter", "17mm测速"),
                 ("big_shooter", "42mm测速"),
-                ("capacitor", "电容"),
+                ("capacitor", "电容模块"),
+                ("modular_42mm", "42mm权限"),
             },
         };
 
@@ -543,9 +629,9 @@ public partial class BattleHud : Control
             {
                 var width = EstimateModuleItemWidth(title);
                 var y = rowIndex * 30f;
-                var indicator = UiKit.CreateLabel(_moduleStatusBar, "▰", new Rect2(x, y, 19f, 26f), 19, UiKit.Green);
+                var indicator = UiKit.CreateLabel(_moduleStatusBar, "▰", new Rect2(x, y, 19f, 26f), 19, UiKit.Dim);
                 var caption = UiKit.CreateLabel(_moduleStatusBar, title, new Rect2(x + 20f, y, width - 20f, 26f), 15);
-                _moduleIndicators[key] = indicator;
+                _moduleItems.Add(new ModuleIndicatorItem(key, rowIndex, width, indicator, caption));
                 x += width + 10f;
             }
             if (x > maxWidth)
@@ -577,6 +663,8 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
+        _lastRoundIndex = state.RoundIndex;
+        _lastStage = state.CurrentStage;
         OnClockUpdated(new MatchClockUpdatedEvent(state.RoundIndex, state.RemainingSeconds));
         OnTeamScoreUpdated(new TeamScoreUpdatedEvent(TeamSide.Red, state.Red.Score));
         OnTeamScoreUpdated(new TeamScoreUpdatedEvent(TeamSide.Blue, state.Blue.Score));
@@ -612,7 +700,40 @@ public partial class BattleHud : Control
     {
         RefreshRoundText();
         _time.Text = MatchTextFormatter.FormatClock(e.RemainingSeconds);
-        SetFontColor(_time, e.RemainingSeconds <= 10 ? UiKit.Red : UiKit.Text);
+        RefreshClockColor(e.RemainingSeconds);
+    }
+
+    private void OnMatchStageUpdated(MatchStageUpdatedEvent e)
+    {
+        if ((_lastRoundIndex >= 0 && e.CurrentRound != _lastRoundIndex)
+            || (_lastStage >= 4 && e.CurrentStage <= 1))
+        {
+            _redOutpostSpinStopped = false;
+            _blueOutpostSpinStopped = false;
+            if (_store is not null)
+            {
+                RefreshOutpostLabel(TeamSide.Red, _store.State.Red.OutpostHealth);
+                RefreshOutpostLabel(TeamSide.Blue, _store.State.Blue.OutpostHealth);
+            }
+        }
+        _lastRoundIndex = e.CurrentRound;
+        _lastStage = e.CurrentStage;
+
+        RefreshRoundText();
+        if (_store is not null)
+        {
+            RefreshClockColor(_store.State.RemainingSeconds);
+        }
+        RefreshTeamDamageSummary();
+    }
+
+    private void RefreshClockColor(int remainingSeconds)
+    {
+        var isCriticalCountdown = _store is not null
+            && _store.State.CurrentStage == 4
+            && remainingSeconds > 0
+            && remainingSeconds <= 10;
+        SetFontColor(_time, isCriticalCountdown ? UiKit.Red : UiKit.Text);
     }
 
     private void RefreshRoundText()
@@ -622,9 +743,12 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
+        var roundPart = state.TotalRounds > 0
+            ? $"第 {state.RoundIndex}/{state.TotalRounds} 局"
+            : $"第 {state.RoundIndex} 局";
         var stageLabel = MatchTextFormatter.FormatStage(state.CurrentStage);
         var pausedSuffix = state.MatchPaused ? " · 暂停" : string.Empty;
-        _round.Text = $"第 {state.RoundIndex} 局 · {stageLabel}{pausedSuffix}";
+        _round.Text = $"{roundPart} · {stageLabel}{pausedSuffix}";
     }
 
     private void RefreshConnectionBadge()
@@ -656,24 +780,65 @@ public partial class BattleHud : Control
         }
     }
 
+    public void SetOutpostSpinStopped(TeamSide side, bool stopped)
+    {
+        if (side == TeamSide.Red)
+        {
+            if (_redOutpostSpinStopped == stopped) return;
+            _redOutpostSpinStopped = stopped;
+        }
+        else
+        {
+            if (_blueOutpostSpinStopped == stopped) return;
+            _blueOutpostSpinStopped = stopped;
+        }
+
+        if (_store is not null)
+        {
+            RefreshOutpostLabel(side, _store.State.GetTeam(side).OutpostHealth);
+        }
+    }
+
     private void OnBaseHealthUpdated(BaseHealthUpdatedEvent e)
     {
         var ratio = (float)e.BaseHealth / Math.Max(e.BaseMaxHealth, 1);
         var outpostRatio = (float)e.OutpostHealth / TeamState.OutpostFullHealth;
-        var outpostText = $"{(e.Side == TeamSide.Red ? "R 前哨" : "B 前哨")} {e.OutpostHealth}/{TeamState.OutpostFullHealth}";
+        var baseText = $"{e.BaseHealth} / {e.BaseMaxHealth}";
         if (e.Side == TeamSide.Red)
         {
             _redBaseBar.Ratio = ratio;
-            _redBaseHealth.Text = e.BaseHealth.ToString();
+            _redBaseHealth.Text = baseText;
             _redOutpostBar.Ratio = outpostRatio;
-            _redOutpost.Text = outpostText;
         }
         else
         {
             _blueBaseBar.Ratio = ratio;
-            _blueBaseHealth.Text = e.BaseHealth.ToString();
+            _blueBaseHealth.Text = baseText;
             _blueOutpostBar.Ratio = outpostRatio;
-            _blueOutpost.Text = outpostText;
+        }
+        RefreshOutpostLabel(e.Side, e.OutpostHealth);
+    }
+
+    private void RefreshOutpostLabel(TeamSide side, int outpostHealth)
+    {
+        var label = side == TeamSide.Red ? _redOutpost : _blueOutpost;
+        var prefix = side == TeamSide.Red ? "R 前哨" : "B 前哨";
+        var spinStopped = side == TeamSide.Red ? _redOutpostSpinStopped : _blueOutpostSpinStopped;
+
+        if (outpostHealth <= 0)
+        {
+            label.Text = $"{prefix} 已摧毁";
+            SetFontColor(label, UiKit.Red);
+        }
+        else if (spinStopped)
+        {
+            label.Text = $"{prefix} {outpostHealth}/{TeamState.OutpostFullHealth} · 停转";
+            SetFontColor(label, UiKit.Gold);
+        }
+        else
+        {
+            label.Text = $"{prefix} {outpostHealth}/{TeamState.OutpostFullHealth}";
+            SetFontColor(label, UiKit.Muted);
         }
     }
 
@@ -846,8 +1011,62 @@ public partial class BattleHud : Control
         _redBaseBar.Invulnerable = state.Red.BaseStatus == 0;
         _blueBaseBar.Invulnerable = state.Blue.BaseStatus == 0;
         var topBarVisible = _settings?.Current.GetHudLayout(HudElementIds.TopBar).Visible ?? true;
+        UpdateBaseStatusBadge(_redBaseStatusBadge, state.Red.BaseStatus, topBarVisible);
+        UpdateBaseStatusBadge(_blueBaseStatusBadge, state.Blue.BaseStatus, topBarVisible);
         UpdateZoneControlLabel(_redZoneControl, state.Red, TeamSide.Red, state.ActiveTeam, topBarVisible);
         UpdateZoneControlLabel(_blueZoneControl, state.Blue, TeamSide.Blue, state.ActiveTeam, topBarVisible);
+        RefreshTeamDamageSummary();
+    }
+
+    private void UpdateBaseStatusBadge(Label badge, int baseStatus, bool topBarVisible)
+    {
+        if (!topBarVisible)
+        {
+            badge.Visible = false;
+            return;
+        }
+
+        switch (baseStatus)
+        {
+            case 0:
+                badge.Text = "无敌锁";
+                SetFontColor(badge, UiKit.Gold);
+                badge.AddThemeStyleboxOverride("normal", _baseStatusInvincibleStyle);
+                badge.Visible = true;
+                break;
+            case 1:
+                badge.Text = "护甲闭合";
+                SetFontColor(badge, UiKit.Muted);
+                badge.AddThemeStyleboxOverride("normal", _baseStatusClosedStyle);
+                badge.Visible = true;
+                break;
+            case 2:
+                badge.Text = "▲ 护甲展开";
+                SetFontColor(badge, UiKit.Red.Lightened(0.22f));
+                badge.AddThemeStyleboxOverride("normal", _baseStatusOpenStyle);
+                badge.Visible = true;
+                break;
+            default:
+                badge.Visible = false;
+                break;
+        }
+    }
+
+    private void RefreshTeamDamageSummary()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+        var state = _store.State;
+        var topBarVisible = _settings?.Current.GetHudLayout(HudElementIds.TopBar).Visible ?? true;
+        var hasDamage = state.Red.TotalDamage > 0 || state.Blue.TotalDamage > 0;
+        var show = topBarVisible && (hasDamage || state.CurrentStage is 4 or 5);
+        _teamDamageSummary.Visible = show;
+        if (show)
+        {
+            _teamDamageSummary.Text = $"总伤害  R {state.Red.TotalDamage} : B {state.Blue.TotalDamage}";
+        }
     }
 
     private static void UpdateZoneControlLabel(Label label, TeamState team, TeamSide side, TeamSide activeTeam, bool topBarVisible)
@@ -1016,25 +1235,80 @@ public partial class BattleHud : Control
         }
     }
 
+    public static Color ResolveModuleIndicatorColor(ModuleVisualState state) => state switch
+    {
+        ModuleVisualState.Online => UiKit.Green,
+        ModuleVisualState.Warning => UiKit.Gold,
+        ModuleVisualState.Offline => UiKit.Red,
+        _ => UiKit.Dim,
+    };
+
+    public static bool IsModuleApplicableToRobot(string moduleKey, int robotId)
+    {
+        var localId = robotId >= 100 ? robotId - 100 : robotId;
+        return localId switch
+        {
+            1 => moduleKey != "small_shooter",
+            3 or 4 or 5 or 7 => moduleKey is not ("big_shooter" or "modular_42mm"),
+            6 => moduleKey is not ("armor" or "light_strip" or "rfid" or "capacitor" or "big_shooter" or "modular_42mm"),
+            8 or 9 => moduleKey is "main_controller" or "video_transmission",
+            _ => true,
+        };
+    }
+
+    public static ModuleVisualState ResolveModuleVisualState(MatchState state, string key)
+    {
+        if (key == "small_shooter" && state.SmallShooterFault)
+        {
+            return ModuleVisualState.Warning;
+        }
+        if (key == "big_shooter" && state.BigShooterFault)
+        {
+            return ModuleVisualState.Warning;
+        }
+        if (!ModuleKeyMap.TryGetValue(key, out var keys))
+        {
+            return ModuleVisualState.Unknown;
+        }
+        var hasState = state.Modules.TryGetValue(keys.Primary, out var online);
+        if (!hasState && keys.Fallback is not null)
+        {
+            hasState = state.Modules.TryGetValue(keys.Fallback, out online);
+        }
+        if (!hasState)
+        {
+            return ModuleVisualState.Unknown;
+        }
+        return online ? ModuleVisualState.Online : ModuleVisualState.Offline;
+    }
+
     private void RefreshAllModuleIndicators()
     {
         if (_store is null)
         {
             return;
         }
-        var modules = _store.State.Modules;
-        foreach (var pair in _moduleIndicators)
+        var state = _store.State;
+        var rowX = new float[2];
+        foreach (var item in _moduleItems)
         {
-            if (!ModuleKeyMap.TryGetValue(pair.Key, out var keys))
+            var applicable = IsModuleApplicableToRobot(item.Key, state.ActiveRobotId);
+            item.Indicator.Visible = applicable;
+            item.Caption.Visible = applicable;
+            if (!applicable)
             {
                 continue;
             }
-            var hasState = modules.TryGetValue(keys.Primary, out var online);
-            if (!hasState && keys.Fallback is not null)
-            {
-                hasState = modules.TryGetValue(keys.Fallback, out online);
-            }
-            SetFontColor(pair.Value, hasState ? (online ? UiKit.Green : UiKit.Red) : UiKit.Dim);
+
+            var x = rowX[item.Row];
+            var y = item.Row * 30f;
+            item.Indicator.Position = new Vector2(x, y);
+            item.Caption.Position = new Vector2(x + 20f, y);
+            rowX[item.Row] = x + item.Width + 10f;
+
+            var visualState = ResolveModuleVisualState(state, item.Key);
+            SetFontColor(item.Indicator, ResolveModuleIndicatorColor(visualState));
+            SetFontColor(item.Caption, visualState == ModuleVisualState.Unknown ? UiKit.Muted : UiKit.Text);
         }
     }
 
@@ -1059,6 +1333,19 @@ public partial class BattleHud : Control
         _aliveBlue.Text = $"蓝方存活 {_store.State.Blue.AliveCount()}";
     }
 
+    private static int ResolveRobotPenaltyType(MatchState state, RobotState robot, bool isActive)
+    {
+        if (!robot.IsPenalized)
+        {
+            return 0;
+        }
+        if (isActive && state.HasPenalty && state.LastPenalty.PenaltyType > 0)
+        {
+            return state.LastPenalty.PenaltyType;
+        }
+        return 1;
+    }
+
     private void RefreshAllCards()
     {
         if (_store is null)
@@ -1066,17 +1353,26 @@ public partial class BattleHud : Control
             return;
         }
         var state = _store.State;
+        var redSquadVisible = _settings?.Current.GetHudLayout(HudElementIds.RedSquad).Visible ?? true;
+        var blueSquadVisible = _settings?.Current.GetHudLayout(HudElementIds.BlueSquad).Visible ?? true;
         foreach (var card in _cards)
         {
             var team = state.GetTeam(card.Side);
             var member = team?.FindRobot(card.RobotId);
+            var squadVisible = card.Side == "blue" ? blueSquadVisible : redSquadVisible;
             if (member is not null)
             {
+                card.Visible = squadVisible;
                 var isActive = state.ActiveRobotId == member.Id && state.ActiveTeam.ToCode() == card.Side;
-                card.UpdateRobot(member, isActive, state.IsLiveMode);
+                card.UpdateRobot(member, isActive, state.IsLiveMode, ResolveRobotPenaltyType(state, member, isActive));
+            }
+            else if (card.RobotId == 5)
+            {
+                card.Visible = false;
             }
             else
             {
+                card.Visible = squadVisible;
                 card.UpdateRobot(LiveScenario.CreateOfflineRobot(card.RobotId), false, state.IsLiveMode);
             }
         }
@@ -1091,16 +1387,22 @@ public partial class BattleHud : Control
         var state = _store.State;
         var sideCode = side.ToCode();
         var member = state.GetTeam(side).FindRobot(robotId);
-        if (member is null)
-        {
-            return;
-        }
+        var squadVisible = _settings?.Current.GetHudLayout(side == TeamSide.Blue ? HudElementIds.BlueSquad : HudElementIds.RedSquad).Visible ?? true;
         foreach (var card in _cards)
         {
             if (card.Side == sideCode && card.RobotId == robotId)
             {
+                if (member is null)
+                {
+                    if (card.RobotId == 5)
+                    {
+                        card.Visible = false;
+                    }
+                    continue;
+                }
+                card.Visible = squadVisible;
                 var isActive = state.ActiveRobotId == robotId && state.ActiveTeam == side;
-                card.UpdateRobot(member, isActive, state.IsLiveMode);
+                card.UpdateRobot(member, isActive, state.IsLiveMode, ResolveRobotPenaltyType(state, member, isActive));
             }
         }
     }
@@ -1225,6 +1527,38 @@ public partial class BattleHud : Control
         Crosshair.HeatRatio = heatRatio;
     }
 
+    private void OnSystemEventAppended(SystemEventAppendedEvent e)
+    {
+        if (_store is not null && e.Message.Contains("停止旋转", StringComparison.Ordinal))
+        {
+            var side = ResolveOutpostEventSide(e.Message, _store.State.ActiveTeam);
+            SetOutpostSpinStopped(side, true);
+        }
+        RefreshSystemEvents();
+    }
+
+    private void OnFloatingEventReceived(FloatingEventReceivedEvent e)
+    {
+        if (_store is not null && e.Entry.EventId == 12)
+        {
+            var side = ResolveOutpostEventSide(e.Entry.Text, _store.State.ActiveTeam);
+            SetOutpostSpinStopped(side, true);
+        }
+    }
+
+    private static TeamSide ResolveOutpostEventSide(string message, TeamSide activeTeam)
+    {
+        if (message.Contains("R 前哨", StringComparison.Ordinal) || message.Contains("红方前哨", StringComparison.Ordinal))
+        {
+            return TeamSide.Red;
+        }
+        if (message.Contains("B 前哨", StringComparison.Ordinal) || message.Contains("蓝方前哨", StringComparison.Ordinal))
+        {
+            return TeamSide.Blue;
+        }
+        return activeTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+    }
+
     private void RefreshSystemEvents()
     {
         if (_store is null)
@@ -1252,9 +1586,9 @@ public partial class BattleHud : Control
         {
             GetNodeOrNull<Control>("MatchPlate"),
             _round, _time, _redScore, _blueScore,
-            GetNodeOrNull<Control>("EconomyPlate"), _credits, _enemyCredits, _fortress, _fortressSecondary,
+            GetNodeOrNull<Control>("EconomyPlate"), _credits, _enemyCredits, _fortress, _fortressSecondary, _teamDamageSummary,
             GetNodeOrNull<Control>("RedLogo"), GetNodeOrNull<Control>("BlueLogo"),
-            _redBaseHealth, _blueBaseHealth, _redZoneControl, _blueZoneControl,
+            _redBaseHealth, _blueBaseHealth, _redBaseStatusBadge, _blueBaseStatusBadge, _redZoneControl, _blueZoneControl,
             _redBaseBar, _blueBaseBar,
             _redOutpost, _blueOutpost, _redOutpostBar, _blueOutpostBar,
             GetNodeOrNull<Control>("AliveRedPlate"), _aliveRed,
@@ -1264,6 +1598,9 @@ public partial class BattleHud : Control
         _layoutController.MarkDynamicVisibility(_enemyCredits);
         _layoutController.MarkDynamicVisibility(_redZoneControl);
         _layoutController.MarkDynamicVisibility(_blueZoneControl);
+        _layoutController.MarkDynamicVisibility(_redBaseStatusBadge);
+        _layoutController.MarkDynamicVisibility(_blueBaseStatusBadge);
+        _layoutController.MarkDynamicVisibility(_teamDamageSummary);
         _layoutController.MarkDynamicVisibility(_fortressSecondary);
         _layoutController.RegisterZone(HudElementIds.UpperLeftSlot, new Control?[] { _upperLeftSlot }, forceIncludeInBounds: true);
         _layoutController.RegisterZone(HudElementIds.UpperRightSlot, new Control?[] { _upperRightSlot }, forceIncludeInBounds: true);
@@ -1281,6 +1618,10 @@ public partial class BattleHud : Control
         };
         foreach (var card in _cards)
         {
+            if (card.RobotId == 5)
+            {
+                _layoutController.MarkDynamicVisibility(card);
+            }
             if (card.Side == "blue")
             {
                 blueNodes.Add(card);
@@ -1369,6 +1710,7 @@ public partial class BattleHud : Control
         {
             RefreshBaseCombatStats();
             RefreshFortressStatus();
+            RefreshAllCards();
         }
         RefreshActiveExperience();
         RefreshActiveBuffs();

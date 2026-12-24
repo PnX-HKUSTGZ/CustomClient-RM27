@@ -30,6 +30,12 @@ public partial class FullScreenStatusOverlay : Control
     private Button _freeRespawnButton = null!;
     private Button _paidRespawnButton = null!;
 
+    private Panel _deadNoticeBanner = null!;
+    private Label _deadNoticeLabel = null!;
+
+    private Panel _disconnectBanner = null!;
+    private Label _disconnectLabel = null!;
+
     private Panel _penaltyBanner = null!;
     private Label _penaltyLabel = null!;
     private double _penaltyRemaining;
@@ -43,6 +49,8 @@ public partial class FullScreenStatusOverlay : Control
     private bool _built;
 
     public bool IsRespawnVisible => _built && _respawnCard.Visible;
+    public bool IsDeadNoticeVisible => _built && _deadNoticeBanner.Visible;
+    public bool IsDisconnectBannerVisible => _built && _disconnectBanner.Visible;
     public bool IsPenaltyVisible => _built && _penaltyBanner.Visible;
     public bool IsSettlementVisible => _built && _settlementBanner.Visible;
 
@@ -73,6 +81,7 @@ public partial class FullScreenStatusOverlay : Control
         _subscriptions.Add(bus.Subscribe<RobotHealthUpdatedEvent>(_ => RefreshRespawn()));
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => RefreshAll()));
         _subscriptions.Add(bus.Subscribe<PenaltyReceivedEvent>(OnPenaltyReceived));
+        _subscriptions.Add(bus.Subscribe<ConnectionStatusChangedEvent>(_ => RefreshDisconnectBanner()));
         _subscriptions.Add(bus.Subscribe<MatchStageUpdatedEvent>(_ => RefreshSettlement()));
         _subscriptions.Add(bus.Subscribe<TeamScoreUpdatedEvent>(_ => RefreshSettlement()));
         _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ => RefreshAll()));
@@ -111,6 +120,22 @@ public partial class FullScreenStatusOverlay : Control
         _freeRespawnButton = UiKit.CreateButton(_respawnCard, "[Y] 免费复活", new Rect2(24f, 84f, 204f, 48f), () => _commands?.RequestRespawn(false));
         _paidRespawnButton = UiKit.CreateButton(_respawnCard, "[F1] 金币立即复活", new Rect2(252f, 84f, 204f, 48f), () => _commands?.RequestRespawn(true));
 
+        _deadNoticeBanner = new Panel();
+        AddChild(_deadNoticeBanner);
+        UiKit.SetRect(_deadNoticeBanner, 0f, 0f, 460f, 48f);
+        _deadNoticeBanner.AddThemeStyleboxOverride("panel", UiKit.CreateStyle(new Color(0.18f, 0.04f, 0.05f, 0.88f), UiKit.Red));
+        _deadNoticeBanner.Visible = false;
+        _deadNoticeBanner.MouseFilter = MouseFilterEnum.Ignore;
+        _deadNoticeLabel = UiKit.CreateLabel(_deadNoticeBanner, "已阵亡 / 罚下（等待裁判系统同步）", new Rect2(14f, 4f, 432f, 40f), 18, UiKit.Red.Lightened(0.22f), HorizontalAlignment.Center);
+
+        _disconnectBanner = new Panel();
+        AddChild(_disconnectBanner);
+        UiKit.SetRect(_disconnectBanner, 0f, 0f, 520f, 44f);
+        _disconnectBanner.AddThemeStyleboxOverride("panel", UiKit.CreateStyle(new Color(0.24f, 0.05f, 0.05f, 0.92f), UiKit.Red));
+        _disconnectBanner.Visible = false;
+        _disconnectBanner.MouseFilter = MouseFilterEnum.Ignore;
+        _disconnectLabel = UiKit.CreateLabel(_disconnectBanner, "▲ 服务器连接已断开 · 正在自动重连", new Rect2(14f, 4f, 492f, 36f), 17, UiKit.Red.Lightened(0.28f), HorizontalAlignment.Center);
+
         _penaltyBanner = new Panel();
         AddChild(_penaltyBanner);
         UiKit.SetRect(_penaltyBanner, 0f, 0f, 560f, 52f);
@@ -142,6 +167,8 @@ public partial class FullScreenStatusOverlay : Control
         }
         var size = Size.X > 0f && Size.Y > 0f ? Size : new Vector2(2560f, 1440f);
         _respawnCard.Position = new Vector2((size.X - 480f) * 0.5f, size.Y * 0.62f);
+        _deadNoticeBanner.Position = new Vector2((size.X - 460f) * 0.5f, size.Y * 0.65f);
+        _disconnectBanner.Position = new Vector2((size.X - 520f) * 0.5f, 212f);
         _penaltyBanner.Position = new Vector2((size.X - 560f) * 0.5f, 262f);
         _settlementBanner.Position = new Vector2((size.X - 620f) * 0.5f, (size.Y - 172f) * 0.38f);
     }
@@ -175,7 +202,23 @@ public partial class FullScreenStatusOverlay : Control
             _penaltyBanner.Visible = false;
         }
         RefreshRespawn();
+        RefreshDisconnectBanner();
         RefreshSettlement();
+    }
+
+    private void RefreshDisconnectBanner()
+    {
+        if (_store is null || !_built)
+        {
+            return;
+        }
+        var state = _store.State;
+        var show = state.IsLiveMode && !state.IsConnected;
+        _disconnectBanner.Visible = show;
+        if (show)
+        {
+            _disconnectLabel.Text = "▲ 服务器连接已断开 · 正在自动重连";
+        }
     }
 
     private void RefreshRespawn()
@@ -186,9 +229,21 @@ public partial class FullScreenStatusOverlay : Control
         }
         var state = _store.State;
         var robot = state.GetActiveRobot();
-        var show = state.IsPendingRespawn || robot is { IsDead: true };
-        _respawnCard.Visible = show;
-        if (!show)
+        var showRespawnCard = state.IsPendingRespawn;
+        var showDeadNotice = !showRespawnCard && robot is { IsDead: true };
+        _respawnCard.Visible = showRespawnCard;
+        _deadNoticeBanner.Visible = showDeadNotice;
+
+        if (showDeadNotice)
+        {
+            var isRedCard = state.HasPenalty && state.LastPenalty.PenaltyType == 3;
+            _deadNoticeLabel.Text = isRedCard
+                ? "已罚下（红牌） · 等待裁判系统同步"
+                : "已阵亡 / 罚下（等待裁判系统同步）";
+            return;
+        }
+
+        if (!showRespawnCard)
         {
             return;
         }
@@ -230,6 +285,7 @@ public partial class FullScreenStatusOverlay : Control
         _penaltyBanner.Visible = true;
         _penaltyRemaining = Math.Max(4.0, Math.Min(e.EffectSeconds, 10));
         SetProcess(true);
+        RefreshRespawn();
     }
 
     private void RefreshSettlement()

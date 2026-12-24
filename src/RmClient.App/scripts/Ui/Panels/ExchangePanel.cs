@@ -43,7 +43,7 @@ public partial class ExchangePanel : TerminalPanel
     {
         new(ExchangeSlotKind.RemoteHealth, 1, "远程补血", "血量 +100"),
         new(ExchangeSlotKind.RemoteAmmo17, 2, "远程补弹 (17mm)", "17mm 弹量 +50"),
-        new(ExchangeSlotKind.PurchaseAmmo42, 3, "42mm 补弹", "42mm 弹药 +10 发"),
+        new(ExchangeSlotKind.PurchaseAmmo42, 3, "42mm 补弹（补给区）", "补给区购买 · +10 发"),
     };
 
     private Label _balance = null!;
@@ -55,6 +55,9 @@ public partial class ExchangePanel : TerminalPanel
     private Button _tabRemote = null!;
     private Button _tabAssembly = null!;
     private readonly Button[] _diffButtons = new Button[4];
+    private Button _startAssemblyBtn = null!;
+    private Button _confirmAssemblyBtn = null!;
+    private Button _cancelAssemblyBtn = null!;
     private Label _assemblyStateLabel = null!;
     private int _selectedDifficulty = 1;
     private bool _assemblyMode;
@@ -69,6 +72,7 @@ public partial class ExchangePanel : TerminalPanel
     private StyleBoxFlat _cardPressedStyle = null!;
     private StyleBoxFlat _cardArmedStyle = null!;
     private StyleBoxFlat _cardArmedHoverStyle = null!;
+    private StyleBoxFlat _cardDisabledStyle = null!;
     private StyleBoxFlat _tabRemoteActiveStyle = null!;
     private StyleBoxFlat _tabAssemblyActiveStyle = null!;
     private StyleBoxFlat _tabInactiveStyle = null!;
@@ -194,9 +198,9 @@ public partial class ExchangePanel : TerminalPanel
         _assemblyStateLabel = TextAt(_assemblyContainer, "等待科技核心状态同步...", new Rect2(20f, 134f, 872f, 142f), 17, UiKit.Text);
         _assemblyStateLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _assemblyStateLabel.VerticalAlignment = VerticalAlignment.Top;
-        ButtonAt(_assemblyContainer, "开始装配 [K]", new Rect2(20f, 296f, 276f, 50f), StartAssembly);
-        ButtonAt(_assemblyContainer, "确认装配 [Enter]", new Rect2(318f, 296f, 276f, 50f), ConfirmAssembly);
-        ButtonAt(_assemblyContainer, "退出装配 [L]", new Rect2(616f, 296f, 276f, 50f), CancelAssembly);
+        _startAssemblyBtn = ButtonAt(_assemblyContainer, "开始装配 [K]", new Rect2(20f, 296f, 276f, 50f), StartAssembly);
+        _confirmAssemblyBtn = ButtonAt(_assemblyContainer, "确认装配 [Enter]", new Rect2(318f, 296f, 276f, 50f), ConfirmAssembly);
+        _cancelAssemblyBtn = ButtonAt(_assemblyContainer, "退出装配 [L]", new Rect2(616f, 296f, 276f, 50f), CancelAssembly);
 
         SetProcess(false);
         SetProcessInput(false);
@@ -221,6 +225,9 @@ public partial class ExchangePanel : TerminalPanel
         _cardArmedHoverStyle = UiKit.CreateStyle(new Color(0.27f, 0.20f, 0.08f, 0.99f), UiKit.Gold, radius: 4);
         _cardArmedHoverStyle.SetBorderWidthAll(2);
         _cardArmedHoverStyle.BorderWidthLeft = 5;
+
+        _cardDisabledStyle = UiKit.CreateStyle(new Color(0.055f, 0.065f, 0.08f, 0.72f), new Color(UiKit.Muted, 0.25f), radius: 4);
+        _cardDisabledStyle.BorderWidthLeft = 4;
 
         _tabRemoteActiveStyle = UiKit.CreateButtonStyle(new Color(0.08f, 0.16f, 0.20f, 0.96f), UiKit.Cyan);
         _tabAssemblyActiveStyle = UiKit.CreateButtonStyle(new Color(0.20f, 0.15f, 0.06f, 0.96f), UiKit.Gold);
@@ -301,16 +308,31 @@ public partial class ExchangePanel : TerminalPanel
 
     private void StartAssembly()
     {
+        if (Store is { State.ActiveRobotId: not 1 })
+        {
+            SetFeedback("仅 1 号重装可执行装配。", isError: true);
+            return;
+        }
         RunCommand(c => c.SendAssembly(0, _selectedDifficulty));
     }
 
     private void ConfirmAssembly()
     {
+        if (Store is { State.ActiveRobotId: not 1 })
+        {
+            SetFeedback("仅 1 号重装可执行装配。", isError: true);
+            return;
+        }
         RunCommand(c => c.SendAssembly(1, _selectedDifficulty));
     }
 
     private void CancelAssembly()
     {
+        if (Store is { State.ActiveRobotId: not 1 })
+        {
+            SetFeedback("仅 1 号重装可执行装配。", isError: true);
+            return;
+        }
         RunCommand(c => c.SendAssembly(2, _selectedDifficulty));
     }
 
@@ -356,11 +378,6 @@ public partial class ExchangePanel : TerminalPanel
         else if (code == Key.K)
         {
             StartAssembly();
-            GetViewport().SetInputAsHandled();
-        }
-        else if (code == Key.Enter || code == Key.KpEnter)
-        {
-            ConfirmAssembly();
             GetViewport().SetInputAsHandled();
         }
         else if (code == Key.L)
@@ -416,8 +433,11 @@ public partial class ExchangePanel : TerminalPanel
 
         if (_assemblyMode)
         {
-            UiKit.SetLabelText(_modeHint, "当前：重装装配模式 · 1-4 难度 / K 开始 / Enter 确认 / L 退出");
-            _modeHint.AddThemeColorOverride("font_color", UiKit.Gold);
+            var isHeavy = state.ActiveRobotId == 1;
+            UiKit.SetLabelText(_modeHint, isHeavy
+                ? "当前：重装装配模式 · 1-4 难度 / K 开始 / Enter 确认 / L 退出"
+                : "仅 1 号重装可执行装配 · 当前车型操作已禁用");
+            _modeHint.AddThemeColorOverride("font_color", isHeavy ? UiKit.Gold : UiKit.Red);
 
             var motion = state.TechCoreMotion;
             var maxDiff = motion.MaxDifficultyLevel > 0 ? Math.Clamp(motion.MaxDifficultyLevel, 1, 4) : 4;
@@ -428,13 +448,20 @@ public partial class ExchangePanel : TerminalPanel
             for (var i = 0; i < 4; i++)
             {
                 var diff = i + 1;
-                _diffButtons[i].Disabled = diff > maxDiff;
+                _diffButtons[i].Disabled = !isHeavy || diff > maxDiff;
                 _diffButtons[i].Text = diff == _selectedDifficulty ? $"▶ [{diff}] {diff} 级" : $"[{diff}] {diff} 级";
             }
+            _startAssemblyBtn.Disabled = !isHeavy;
+            _confirmAssemblyBtn.Disabled = !isHeavy;
+            _cancelAssemblyBtn.Disabled = !isHeavy;
+
+            var roleWarning = isHeavy ? string.Empty : "⚠ 仅 1 号重装可执行装配，当前开始/确认/退出按钮已禁用。\n";
             _assemblyStateLabel.Text =
+                roleWarning +
                 $"已选难度：{_selectedDifficulty} 级 (当前最高允许 {maxDiff} 级)\n" +
-                $"机械臂状态：基础 {motion.BasicState} · 放入 {motion.PutInState} · 平移 {motion.MoveState} · 旋转 {motion.RotateState}\n" +
-                $"敌方核心状态：{motion.EnemyCoreStatus} · 总剩余 {motion.RemainTimeAllSeconds}s · 单步剩余 {motion.RemainTimeStepSeconds}s";
+                $"机械臂状态：基础 {MatchTextFormatter.FormatTechCoreBasicState(motion.BasicState)} · 放入 {MatchTextFormatter.FormatTechCorePutInState(motion.PutInState)}\n" +
+                $"          平移 {MatchTextFormatter.FormatTechCoreMoveState(motion.MoveState)} · 旋转 {MatchTextFormatter.FormatTechCoreRotateState(motion.RotateState)}\n" +
+                $"敌方核心状态：{MatchTextFormatter.FormatEnemyCoreStatus(motion.EnemyCoreStatus)} · 总剩余 {motion.RemainTimeAllSeconds}s · 单步剩余 {motion.RemainTimeStepSeconds}s";
             return;
         }
 
@@ -462,15 +489,24 @@ public partial class ExchangePanel : TerminalPanel
         var card = _cards[index];
         var cost = GetSlotCost(option.SlotKind);
         var isLive = state.IsLiveMode;
-        var isArmed = _armedIndex == index && nowMsec <= _armedDeadlineMsec;
+        var available = IsSlotAvailable(option.SlotKind, state, cost, isLive);
+        if (!available && _armedIndex == index)
+        {
+            ClearArmed();
+        }
+        var isArmed = available && _armedIndex == index && nowMsec <= _armedDeadlineMsec;
 
-        card.Button.Disabled = false;
-        card.Button.AddThemeStyleboxOverride("normal", isArmed ? _cardArmedStyle : _cardNormalStyle);
-        card.Button.AddThemeStyleboxOverride("hover", isArmed ? _cardArmedHoverStyle : _cardHoverStyle);
-        card.Button.AddThemeStyleboxOverride("pressed", isArmed ? _cardArmedHoverStyle : _cardPressedStyle);
+        card.Button.Disabled = !available;
+        card.Button.AddThemeStyleboxOverride("normal", isArmed ? _cardArmedStyle : (available ? _cardNormalStyle : _cardDisabledStyle));
+        card.Button.AddThemeStyleboxOverride("hover", isArmed ? _cardArmedHoverStyle : (available ? _cardHoverStyle : _cardDisabledStyle));
+        card.Button.AddThemeStyleboxOverride("pressed", isArmed ? _cardArmedHoverStyle : (available ? _cardPressedStyle : _cardDisabledStyle));
+        card.Button.AddThemeStyleboxOverride("disabled", _cardDisabledStyle);
 
-        card.KeyLabel.AddThemeColorOverride("font_color", isArmed ? UiKit.Gold : UiKit.Cyan);
+        card.KeyLabel.AddThemeColorOverride("font_color", !available ? UiKit.Muted : (isArmed ? UiKit.Gold : UiKit.Cyan));
+        card.TitleLabel.AddThemeColorOverride("font_color", available ? UiKit.Text : UiKit.Muted);
+        card.EffectLabel.AddThemeColorOverride("font_color", available ? UiKit.Cyan : UiKit.Muted);
         UiKit.SetLabelText(card.CostLabel, $"花费 {cost} 金币");
+        card.CostLabel.AddThemeColorOverride("font_color", available ? UiKit.Gold : UiKit.Muted);
 
         if (isArmed)
         {
@@ -485,7 +521,10 @@ public partial class ExchangePanel : TerminalPanel
         var (statusText, statusColor) = ResolveAvailability(option.SlotKind, state, cost, isLive);
         UiKit.SetLabelText(card.StatusLabel, statusText);
         card.StatusLabel.AddThemeColorOverride("font_color", statusColor);
-        UiKit.SetLabelText(card.PromptLabel, $"按 [{option.HotkeyNumber}] 或点击发起兑换");
+        var promptText = !available
+            ? (option.SlotKind == ExchangeSlotKind.PurchaseAmmo42 ? "补给区购买 · 余额不足" : "当前未满足远程兑换条件")
+            : $"按 [{option.HotkeyNumber}] 或点击发起兑换";
+        UiKit.SetLabelText(card.PromptLabel, promptText);
         card.PromptLabel.AddThemeColorOverride("font_color", UiKit.Muted);
     }
 
@@ -497,6 +536,25 @@ public partial class ExchangePanel : TerminalPanel
         }
         var remainSec = Math.Max(0.1, (_armedDeadlineMsec - nowMsec) / 1000.0);
         UiKit.SetLabelText(_cards[_armedIndex].PromptLabel, $"再按一次确认兑换 ({remainSec:F1}s)");
+    }
+
+    private static bool IsSlotAvailable(
+        ExchangeSlotKind slotKind,
+        MatchState state,
+        int cost,
+        bool isLive)
+    {
+        if (isLive)
+        {
+            return slotKind switch
+            {
+                ExchangeSlotKind.RemoteHealth => state.CanRemoteHeal,
+                ExchangeSlotKind.RemoteAmmo17 => state.CanRemoteAmmo,
+                ExchangeSlotKind.PurchaseAmmo42 => cost <= state.Credits,
+                _ => false,
+            };
+        }
+        return cost <= state.Credits;
     }
 
     private static (string Text, Color Color) ResolveAvailability(
@@ -515,7 +573,10 @@ public partial class ExchangePanel : TerminalPanel
                 ExchangeSlotKind.RemoteAmmo17 => state.CanRemoteAmmo
                     ? ("● 可用", UiKit.Green)
                     : ("○ 条件未就绪", UiKit.Muted),
-                _ => ("● 可购买", UiKit.Green),
+                ExchangeSlotKind.PurchaseAmmo42 => cost <= state.Credits
+                    ? ("● 补给区购买", UiKit.Green)
+                    : ("○ 金币不足", UiKit.Red),
+                _ => ("○ 不可用", UiKit.Muted),
             };
         }
 
@@ -523,7 +584,9 @@ public partial class ExchangePanel : TerminalPanel
         {
             return ("○ 金币不足", UiKit.Red);
         }
-        return ("● 可用", UiKit.Green);
+        return slotKind == ExchangeSlotKind.PurchaseAmmo42
+            ? ("● 补给区购买", UiKit.Green)
+            : ("● 可用", UiKit.Green);
     }
 
     private static int GetSlotCost(ExchangeSlotKind slotKind) => slotKind switch
@@ -548,7 +611,8 @@ public partial class ExchangePanel : TerminalPanel
 
         var option = Options[index];
         var cost = GetSlotCost(option.SlotKind);
-        var robot = Store.State.GetActiveRobot();
+        var state = Store.State;
+        var robot = state.GetActiveRobot();
         if (cost < 0 || robot is null)
         {
             ClearArmed();
@@ -557,7 +621,20 @@ public partial class ExchangePanel : TerminalPanel
             return;
         }
 
-        if (!Store.State.IsLiveMode && cost > Store.State.Credits)
+        if (state.IsLiveMode && option.SlotKind is ExchangeSlotKind.RemoteHealth or ExchangeSlotKind.RemoteAmmo17)
+        {
+            var canRemote = option.SlotKind == ExchangeSlotKind.RemoteHealth
+                ? state.CanRemoteHeal
+                : state.CanRemoteAmmo;
+            if (!canRemote)
+            {
+                ClearArmed();
+                SetFeedback("当前未满足远程兑换条件", isError: true);
+                RefreshIfReady();
+                return;
+            }
+        }
+        else if (cost > state.Credits)
         {
             ClearArmed();
             SetFeedback($"余额不足（需要 {cost} 金币），无法兑换「{option.Title}」。", isError: true);

@@ -192,22 +192,44 @@ public partial class StagePanel : TerminalPanel
 
         if (_dartMode)
         {
+            var isDartOperator = state.ActiveRobotId is 6 or 8;
             var outpostAlive = IsEnemyOutpostAlive(state);
             _selectedDartTarget = outpostAlive ? 1 : Math.Clamp(_selectedDartTarget < 2 ? 2 : _selectedDartTarget, 2, DartTargets.Length);
             var targetIndex = _selectedDartTarget - 1;
             _dartTargetChoice.Select(targetIndex);
-            _dartTargetChoice.Disabled = outpostAlive;
+            _dartTargetChoice.Disabled = outpostAlive || !isDartOperator;
 
             var gateOpen = state.Dart.IsOpen;
             var gateText = state.Dart.GateState switch
             {
                 1 => "开启中",
                 2 => "已开启",
+                3 => "急停/异常",
                 _ => "已关闭",
             };
-            var limitHint = outpostAlive ? "敌方前哨存活，目标锁定为前哨。" : "敌方前哨已摧毁，可按 J 切换基地目标。";
+            string limitHint;
+            if (!isDartOperator)
+            {
+                limitHint = "仅 6 号空中系统或 8 号飞镖操作手可操控飞镖，发射/开关已禁用。";
+            }
+            else if (state.Dart.GateState == 3)
+            {
+                limitHint = "飞镖闸门处于急停/异常状态，请先排查。";
+            }
+            else if (state.Dart.GateState != 2)
+            {
+                limitHint = outpostAlive
+                    ? "敌方前哨存活，目标锁定为前哨。闸门未完全开启，禁止发射。"
+                    : "敌方前哨已摧毁，可按 J 切换基地目标。闸门未完全开启，禁止发射。";
+            }
+            else
+            {
+                limitHint = outpostAlive ? "敌方前哨存活，目标锁定为前哨。" : "敌方前哨已摧毁，可按 J 切换基地目标。";
+            }
             _dartStatusLabel.Text = $"当前目标：{DartTargets[targetIndex]} · 闸门状态：{gateText} (同步目标 #{state.Dart.TargetId})\n{limitHint}";
             _dartGateButton.Text = gateOpen ? "关闭飞镖闸门" : "开启飞镖闸门（需二次确认）";
+            _dartGateButton.Disabled = !isDartOperator;
+            _dartLaunchButton.Disabled = !isDartOperator || state.Dart.GateState != 2;
             return;
         }
 
@@ -222,9 +244,13 @@ public partial class StagePanel : TerminalPanel
             var runeText = rune.RuneStatus == 0 && _lastRuneStatus is null
                 ? "尚未收到能量机关状态同步（RuneStatusSync）。"
                 : $"能量机关状态：{FormatRuneStatus(rune.RuneStatus)} · 已激活灯臂 {rune.ActivatedArms} · 平均环数 {rune.AverageRings:F1}";
-            _example.Text = $"MQTT 实时模式：点击下方按钮将发送能量机关激活请求。\n{runeText}";
-            _actionButton.Text = "发送能量机关激活指令 (MQTT)";
-            _actionButton.Disabled = false;
+
+            var (blocked, buttonText, reason) = EvaluateRuneActionLock(state.CurrentStage, rune.RuneStatus);
+            _example.Text = blocked
+                ? $"MQTT 实时模式：{reason}\n{runeText}"
+                : $"MQTT 实时模式：点击下方按钮将发送能量机关激活请求。\n{runeText}";
+            _actionButton.Text = buttonText;
+            _actionButton.Disabled = blocked;
             return;
         }
 
@@ -235,10 +261,32 @@ public partial class StagePanel : TerminalPanel
         _actionButton.Disabled = false;
     }
 
+    private static (bool Blocked, string ButtonText, string Reason) EvaluateRuneActionLock(int currentStage, int runeStatus)
+    {
+        if (currentStage != 4)
+        {
+            return (true, "仅比赛进行中可激活能量机关", "当前非比赛进行中阶段，激活操作已禁用。");
+        }
+        if (runeStatus == 2)
+        {
+            return (true, "能量机关正在激活中", "能量机关正在激活，无需重复发送指令。");
+        }
+        if (runeStatus == 3)
+        {
+            return (true, "能量机关已激活", "能量机关已处于激活状态，无需重复发送指令。");
+        }
+        return (false, "发送能量机关激活指令 (MQTT)", string.Empty);
+    }
+
     private void OnToggleDartGate()
     {
         if (Store is null)
         {
+            return;
+        }
+        if (Store.State.ActiveRobotId is not (6 or 8))
+        {
+            SetFeedback("仅 6 号空中系统或 8 号飞镖操作手可操控飞镖闸门。", isError: true);
             return;
         }
         var targetId = Math.Clamp(_selectedDartTarget, 1, DartTargets.Length);
@@ -259,6 +307,20 @@ public partial class StagePanel : TerminalPanel
 
     private void OnLaunchDart()
     {
+        if (Store is null)
+        {
+            return;
+        }
+        if (Store.State.ActiveRobotId is not (6 or 8))
+        {
+            SetFeedback("仅 6 号空中系统或 8 号飞镖操作手可发射飞镖。", isError: true);
+            return;
+        }
+        if (Store.State.Dart.GateState != 2)
+        {
+            SetFeedback("飞镖闸门未完全开启，禁止发射。", isError: true);
+            return;
+        }
         var targetId = Math.Clamp(_selectedDartTarget, 1, DartTargets.Length);
         var targetIndex = targetId - 1;
         AskConfirmation(
@@ -277,6 +339,17 @@ public partial class StagePanel : TerminalPanel
 
     private void ExecuteAction()
     {
+        if (Store is { State.IsLiveMode: true } store)
+        {
+            var runeStatus = _lastRuneStatus?.RuneStatus ?? store.State.Rune.RuneStatus;
+            var (blocked, _, reason) = EvaluateRuneActionLock(store.State.CurrentStage, runeStatus);
+            if (blocked)
+            {
+                SetFeedback(reason, isError: true);
+                RefreshIfReady();
+                return;
+            }
+        }
         RunCommand(c => c.TriggerRune());
     }
 }

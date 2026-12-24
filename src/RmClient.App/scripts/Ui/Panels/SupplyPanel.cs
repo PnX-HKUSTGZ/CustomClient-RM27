@@ -18,6 +18,8 @@ public partial class SupplyPanel : TerminalPanel
     private Label _creditsValue = null!;
     private Label _maxValue = null!;
     private Label _selection = null!;
+    private LineEdit _customInput = null!;
+    private bool _syncingInput;
     private Button _initialStepButton = null!;
     private Button _confirmButton = null!;
 
@@ -67,14 +69,14 @@ public partial class SupplyPanel : TerminalPanel
             new Rect2(16f + 3 * (presetWidth + presetGap), 122f, presetWidth, 42f),
             SelectMaxAffordable);
 
-        // 3. Compact fine-tune bar & prominent confirm button
-        _selection = TextAt(section, string.Empty, new Rect2(16f, 174f, 788f, 28f), 19, UiKit.Cyan, HorizontalAlignment.Center);
+        // 3. Compact fine-tune bar, custom numeric input & prominent confirm button
+        _selection = TextAt(section, string.Empty, new Rect2(16f, 174f, 788f, 28f), 18, UiKit.Cyan, HorizontalAlignment.Center);
 
         int[] fineSteps = Caliber == 17
             ? new[] { -50, -10, 10, 20 }
             : new[] { -10, -5, 5, 20 };
-        const float fineWidth = 149f;
-        const float fineGap = 10.75f;
+        const float fineWidth = 100f;
+        const float fineGap = 8f;
         for (var i = 0; i < fineSteps.Length; i++)
         {
             var delta = fineSteps[i];
@@ -92,8 +94,21 @@ public partial class SupplyPanel : TerminalPanel
         ButtonAt(
             section,
             "清零",
-            new Rect2(16f + 4 * (fineWidth + fineGap), 208f, fineWidth, 40f),
+            new Rect2(16f + 4 * (fineWidth + fineGap), 208f, 84f, 40f),
             ClearAmount);
+
+        _customInput = new LineEdit
+        {
+            Name = "CustomAmountInput",
+            PlaceholderText = Caliber == 17 ? "自定义(10的倍数)" : "自定义发数",
+            Alignment = HorizontalAlignment.Center,
+            MaxLength = 4,
+            FocusMode = FocusModeEnum.All,
+        };
+        section.AddChild(_customInput);
+        UiKit.SetRect(_customInput, 542f, 208f, 180f, 40f);
+        _customInput.TextSubmitted += OnCustomInputSubmitted;
+        ButtonAt(section, "填入", new Rect2(730f, 208f, 74f, 40f), ApplyCustomInput);
 
         _confirmButton = ButtonAt(section, "兑换 · 需确认", new Rect2(16f, 264f, 788f, 48f), RequestPurchase);
         _confirmButton.AddThemeStyleboxOverride("normal", UiKit.CreateButtonStyle(new Color(0.11f, 0.14f, 0.19f, 0.96f), UiKit.Accent));
@@ -110,7 +125,7 @@ public partial class SupplyPanel : TerminalPanel
             return;
         }
         var focused = GetViewport()?.GuiGetFocusOwner();
-        if (focused is Button btn && btn != _confirmButton)
+        if (focused is LineEdit || (focused is Button btn && btn != _confirmButton))
         {
             return;
         }
@@ -149,12 +164,78 @@ public partial class SupplyPanel : TerminalPanel
             ? sOn
             : (!Store.State.Modules.TryGetValue("shooter", out var legacyOn) || legacyOn);
         var shooterWarn = shooterOnline ? string.Empty : "  |  ⚠ 测速模块离线";
+        var insufficient = _amount > 0 && cost > Store.State.Credits;
+        var stepInvalid = _amount > 0 && Caliber == 17 && _amount % 10 != 0;
 
         UiKit.SetLabelText(_ammoValue, $"{ammo} / {TerminalCommands.MaxAmmo}");
         UiKit.SetLabelText(_creditsValue, $"{Store.State.Credits}");
         UiKit.SetLabelText(_maxValue, $"{maxAffordable} 发");
-        UiKit.SetLabelText(_selection, $"本次 +{_amount} 发   ·   预计消耗 {cost} 金币   （{Caliber} mm 单次上限 {TerminalCommands.MaxPurchaseAmount}）{shooterWarn}");
-        _confirmButton.Disabled = _amount <= 0;
+
+        if (insufficient)
+        {
+            UiKit.SetLabelText(_selection, $"⚠ 余额不足：+{_amount} 发需 {cost} 金币（当前 {Store.State.Credits}）{shooterWarn}");
+            _selection.AddThemeColorOverride("font_color", UiKit.Red);
+        }
+        else if (stepInvalid)
+        {
+            UiKit.SetLabelText(_selection, $"⚠ 17 mm 补弹数量必须为 10 的倍数（当前 {_amount} 发）{shooterWarn}");
+            _selection.AddThemeColorOverride("font_color", UiKit.Red);
+        }
+        else
+        {
+            UiKit.SetLabelText(_selection, $"本次 +{_amount} 发   ·   预计消耗 {cost} 金币   （{Caliber} mm 单次上限 {TerminalCommands.MaxPurchaseAmount}）{shooterWarn}");
+            _selection.AddThemeColorOverride("font_color", UiKit.Cyan);
+        }
+
+        if (_customInput is not null && !_customInput.HasFocus())
+        {
+            _syncingInput = true;
+            _customInput.Text = _amount > 0 ? _amount.ToString() : string.Empty;
+            _syncingInput = false;
+        }
+
+        _confirmButton.Disabled = _amount <= 0 || insufficient || stepInvalid;
+    }
+
+    private void OnCustomInputSubmitted(string _)
+    {
+        ApplyCustomInput();
+    }
+
+    private void ApplyCustomInput()
+    {
+        if (_syncingInput || _customInput is null)
+        {
+            return;
+        }
+        var raw = _customInput.Text.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            ClearAmount();
+            return;
+        }
+        if (!int.TryParse(raw, out var value) || value < 0)
+        {
+            SetFeedback("请输入有效的非负整数发弹量。", isError: true);
+            return;
+        }
+        if (value > TerminalCommands.MaxPurchaseAmount)
+        {
+            _amount = TerminalCommands.MaxPurchaseAmount;
+            SetFeedback($"单次补弹上限为 {TerminalCommands.MaxPurchaseAmount} 发，已自动截断。", isError: true);
+            RefreshIfReady();
+            return;
+        }
+        if (Caliber == 17 && value % 10 != 0)
+        {
+            _amount = value;
+            SetFeedback("RM2027 17 mm 补弹数量必须是 10 的倍数。", isError: true);
+            RefreshIfReady();
+            return;
+        }
+        _amount = value;
+        SetFeedback($"已填入自定义数量：{value} 发。");
+        RefreshIfReady();
     }
 
     private int ComputeMaxExchangeable(int currentAmmo)
@@ -206,6 +287,15 @@ public partial class SupplyPanel : TerminalPanel
         RefreshIfReady();
     }
 
+    public override void _ExitTree()
+    {
+        if (_customInput is not null && IsInstanceValid(_customInput))
+        {
+            _customInput.TextSubmitted -= OnCustomInputSubmitted;
+        }
+        base._ExitTree();
+    }
+
     private bool Validate(int amount, int robotId, TeamSide team)
     {
         if (Store is null || Commands is null)
@@ -225,19 +315,19 @@ public partial class SupplyPanel : TerminalPanel
             SetFeedback($"请先选择 1–{TerminalCommands.MaxPurchaseAmount} 发弹量。", isError: true);
             return false;
         }
-        if (Store.State.IsLiveMode)
+        if (Caliber == 17 && amount % 10 != 0)
         {
-            if (Caliber == 17 && amount % 10 != 0)
-            {
-                SetFeedback("RM2027 17 mm 补弹数量必须是 10 的倍数。", isError: true);
-                return false;
-            }
-            return true;
+            SetFeedback("RM2027 17 mm 补弹数量必须是 10 的倍数。", isError: true);
+            return false;
         }
         if (cost > Store.State.Credits)
         {
-            SetFeedback("余额不足，兑换已拒绝。", isError: true);
+            SetFeedback($"余额不足（需要 {cost} 金币，当前 {Store.State.Credits}），兑换已拒绝。", isError: true);
             return false;
+        }
+        if (Store.State.IsLiveMode)
+        {
+            return true;
         }
         if (robot.Ammo + amount > TerminalCommands.MaxAmmo)
         {

@@ -21,8 +21,11 @@ public partial class MapPanel : TerminalPanel
     private ArenaMap _map = null!;
     private OptionButton _kind = null!;
     private OptionButton _receiver = null!;
+    private OptionButton _enemyTargetChoice = null!;
     private readonly List<int> _receiverIds = new();
+    private static readonly int[] EnemyTargetIds = { 0, 1, 3, 4, 6, 7 };
     private int _receiverId = TerminalCommands.TeamReceiver;
+    private int _selectedEnemyId;
     private Label _note = null!;
     private Button _undoButton = null!;
     private Button _clearButton = null!;
@@ -42,6 +45,7 @@ public partial class MapPanel : TerminalPanel
 
     public ArenaMap ArenaMapView => _map;
     public int SelectedReceiverId => _forwardToSentry ? SentryRobotId : _receiverId;
+    public int SelectedEnemyTargetId => _selectedEnemyId;
     public IReadOnlyList<int> ReceiverIds => _receiverIds;
     public bool IsSentryMode => _sentryMode;
     public bool ForwardToSentry => _forwardToSentry;
@@ -79,12 +83,24 @@ public partial class MapPanel : TerminalPanel
         section.AddChild(_markerContainer);
         _markerContainer.SetAnchorsPreset(LayoutPreset.FullRect);
 
-        TextAt(_markerContainer, "地图标记", new Rect2(12f, 4f, 192f, 40f), 22, UiKit.Accent);
-        _kind = ChoiceAt(_markerContainer, new[] { "A  进攻", "B  防守", "I  警戒" }, new Rect2(12f, 54f, 192f, 42f), idx => SelectKind((int)idx));
-        _commanderBadge = TextAt(_markerContainer, string.Empty, new Rect2(12f, 100f, 192f, 18f), 12, UiKit.Gold);
+        TextAt(_markerContainer, "地图标记", new Rect2(12f, 4f, 192f, 28f), 20, UiKit.Accent);
+        _kind = ChoiceAt(_markerContainer, new[] { "A  进攻", "B  防守", "I  警戒" }, new Rect2(12f, 36f, 192f, 36f), idx => SelectKind((int)idx));
+        _commanderBadge = TextAt(_markerContainer, string.Empty, new Rect2(12f, 74f, 192f, 18f), 11, UiKit.Gold);
         _commanderBadge.Visible = false;
-        TextAt(_markerContainer, "接收目标", new Rect2(12f, 118f, 192f, 32f), 19);
-        _receiver = ChoiceAt(_markerContainer, new[] { "全队广播" }, new Rect2(12f, 158f, 192f, 42f), OnSelectReceiver);
+        TextAt(_markerContainer, "接收目标", new Rect2(12f, 94f, 192f, 22f), 15);
+        _receiver = ChoiceAt(_markerContainer, new[] { "全队广播" }, new Rect2(12f, 118f, 192f, 34f), OnSelectReceiver);
+
+        TextAt(_markerContainer, "锁定敌方目标", new Rect2(12f, 156f, 192f, 22f), 15);
+        string[] enemyItems =
+        {
+            "无目标(坐标标点)",
+            "敌方 1号 重装",
+            "敌方 3号 步兵",
+            "敌方 4号 步兵",
+            "敌方 6号 空中系统",
+            "敌方 7号 哨兵",
+        };
+        _enemyTargetChoice = ChoiceAt(_markerContainer, enemyItems, new Rect2(12f, 180f, 192f, 34f), OnSelectEnemyTarget);
 
         string[] titles = { "A  进攻", "B  防守", "I  警戒" };
         for (var i = 0; i < MapMarkerIcon.Kinds.Length; i++)
@@ -92,29 +108,29 @@ public partial class MapPanel : TerminalPanel
             var kind = MapMarkerIcon.Kinds[i];
             var icon = new MapMarkerIcon { Kind = kind };
             _markerContainer.AddChild(icon);
-            UiKit.SetRect(icon, 12f, 210f + i * 34f, 32f, 32f);
-            TextAt(_markerContainer, titles[i], new Rect2(52f, 210f + i * 34f, 152f, 32f), 17, MapMarkerIcon.KindColors[kind]);
+            UiKit.SetRect(icon, 12f, 222f + i * 28f, 24f, 24f);
+            TextAt(_markerContainer, titles[i], new Rect2(44f, 222f + i * 28f, 160f, 24f), 15, MapMarkerIcon.KindColors[kind]);
         }
 
-        _undoButton = ButtonAt(_markerContainer, "清除本地最近标记", new Rect2(12f, 324f, 192f, 40f), OnUndoMarker);
-        _clearButton = ButtonAt(_markerContainer, "清空标记", new Rect2(12f, 374f, 192f, 40f), OnClearMarkers);
+        _undoButton = ButtonAt(_markerContainer, "清除本地最近标记", new Rect2(12f, 314f, 192f, 34f), OnUndoMarker);
+        _clearButton = ButtonAt(_markerContainer, "清空标记", new Rect2(12f, 354f, 192f, 34f), OnClearMarkers);
 
-        ButtonAt(_markerContainer, "集火 [1]", new Rect2(12f, 424f, 92f, 34f), () => SendMacro(TacticalMacroKind.FocusTarget));
-        ButtonAt(_markerContainer, "求经济 [2]", new Rect2(112f, 424f, 92f, 34f), () => SendMacro(TacticalMacroKind.NeedEconomy));
-        ButtonAt(_markerContainer, "残血 [3]", new Rect2(12f, 464f, 92f, 34f), () => SendMacro(TacticalMacroKind.EnemyLowOrEmpty));
-        ButtonAt(_markerContainer, "求支援 [4]", new Rect2(112f, 464f, 92f, 34f), () => SendMacro(TacticalMacroKind.NeedSupport));
+        ButtonAt(_markerContainer, "集火 [1]", new Rect2(12f, 396f, 92f, 32f), () => SendMacro(TacticalMacroKind.FocusTarget));
+        ButtonAt(_markerContainer, "求经济 [2]", new Rect2(112f, 396f, 92f, 32f), () => SendMacro(TacticalMacroKind.NeedEconomy));
+        ButtonAt(_markerContainer, "残血 [3]", new Rect2(12f, 434f, 92f, 32f), () => SendMacro(TacticalMacroKind.EnemyLowOrEmpty));
+        ButtonAt(_markerContainer, "求支援 [4]", new Rect2(112f, 434f, 92f, 32f), () => SendMacro(TacticalMacroKind.NeedSupport));
 
-        _switchVideoPortBtn = ButtonAt(_markerContainer, "切空中系统图传", new Rect2(12f, 500f, 192f, 28f), OnToggleCommanderVideoPort);
+        _switchVideoPortBtn = ButtonAt(_markerContainer, "切空中系统图传", new Rect2(12f, 474f, 192f, 28f), OnToggleCommanderVideoPort);
         _switchVideoPortBtn.AddThemeFontSizeOverride("font_size", 13);
         _switchVideoPortBtn.Visible = false;
 
-        _note = TextAt(_markerContainer, "左键标记，右键清除本地最近标记（不撤销已发指令）。", new Rect2(12f, 524f, 192f, 68f), 12, UiKit.Muted);
+        _note = TextAt(_markerContainer, "左键标记，右键清除本地最近标记（不撤销已发指令）。", new Rect2(12f, 506f, 192f, 78f), 12, UiKit.Muted);
         _note.Name = "MarkerInstructions";
         _note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _note.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
         _note.ClipText = false;
         _note.VerticalAlignment = VerticalAlignment.Top;
-        _note.Size = new Vector2(192f, 68f);
+        _note.Size = new Vector2(192f, 78f);
 
         _sentryContainer = new Control { Name = "SentryContainer", Visible = false };
         section.AddChild(_sentryContainer);
@@ -280,7 +296,8 @@ public partial class MapPanel : TerminalPanel
             _ => "默认/未知",
         };
         var stateTag = s.IsWeakened ? "虚弱" : (s.IsPowered ? "已强化" : "正常");
-        _sentryStatusLabel.Text = $"姿态：{posture} ({stateTag})\n末次指令：#{s.LastCommandId} · 回执 {s.LastResultCode}";
+        var resultText = MatchTextFormatter.FormatSentryResultCode(s.LastResultCode);
+        _sentryStatusLabel.Text = $"姿态：{posture} ({stateTag})\n末次指令：#{s.LastCommandId} · {resultText}";
         _forwardSentryBtn.Text = _forwardToSentry ? "转发标记给哨兵：开" : "转发标记给哨兵：关";
         _forwardSentryBtn.Modulate = _forwardToSentry ? UiKit.Cyan : Colors.White;
     }
@@ -388,6 +405,15 @@ public partial class MapPanel : TerminalPanel
         SetFeedback($"指挥手已切换图传端口至 UDP {nextPort}。");
     }
 
+    private void OnSelectEnemyTarget(long index)
+    {
+        if (index >= 0 && index < EnemyTargetIds.Length)
+        {
+            _selectedEnemyId = EnemyTargetIds[(int)index];
+            UpdateInstructionText();
+        }
+    }
+
     private void UpdateInstructionText()
     {
         if (_note is null)
@@ -402,7 +428,10 @@ public partial class MapPanel : TerminalPanel
                 : IsTeamBroadcastRestricted()
                     ? $"全队广播仅限指挥手发起；当前目标 {receiverId} 号。"
                     : $"当前接收目标为 {receiverId} 号。";
-        _note.Text = $"左键标记，右键清除本地最近标记（不撤销已发指令）。\n{targetDesc}";
+        var enemyDesc = _selectedEnemyId > 0
+            ? $"\n锁敌标点：敌方 {_selectedEnemyId}号 {MatchTextFormatter.FormatVehicleKind(_selectedEnemyId)} (type=2)"
+            : string.Empty;
+        _note.Text = $"左键标记，右键清除本地最近标记（不撤销已发指令）。\n{targetDesc}{enemyDesc}";
     }
 
     public override void SetActive(bool active)
@@ -436,7 +465,7 @@ public partial class MapPanel : TerminalPanel
         var ascii = _customAscii;
         _customAscii = 0;
         var markerKind = DomainLabels.TryParseMarkerKind(kind, out var parsed) ? parsed : MapMarkerKind.Attack;
-        RunCommand(c => c.SubmitMapMarker(point, markerKind, targetReceiver, 0, ascii));
+        RunCommand(c => c.SubmitMapMarker(point, markerKind, targetReceiver, _selectedEnemyId, ascii));
     }
 
     private void SendMacro(TacticalMacroKind macro)

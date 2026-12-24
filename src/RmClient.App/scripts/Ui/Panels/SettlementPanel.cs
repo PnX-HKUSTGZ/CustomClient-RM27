@@ -3,6 +3,7 @@ using Godot;
 using RmClient.App.Theme;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Tactical;
 using RmClient.Core.State;
 
 namespace RmClient.App.Ui.Panels;
@@ -20,11 +21,13 @@ public partial class SettlementPanel : TerminalPanel
         SubscribeRefresh<MatchClockUpdatedEvent>();
         SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<TeamScoreUpdatedEvent>();
+        SubscribeRefresh<CreditsUpdatedEvent>();
         SubscribeRefresh<BaseHealthUpdatedEvent>();
         SubscribeRefresh<TeamCombatStatsUpdatedEvent>();
         SubscribeRefresh<RobotHealthUpdatedEvent>();
         SubscribeRefresh<RobotAmmoUpdatedEvent>();
         SubscribeRefresh<RobotExperienceUpdatedEvent>();
+        SubscribeRefresh<PenaltyReceivedEvent>();
         SubscribeRefresh<DemoStateResetEvent>();
     }
 
@@ -38,7 +41,7 @@ public partial class SettlementPanel : TerminalPanel
         }
 
         var comparison = Body.GetNode<Control>("Comparison");
-        _comparison = TextAt(comparison, string.Empty, new Rect2(16f, 16f, 400f, 480f), 21, UiKit.Text, HorizontalAlignment.Center);
+        _comparison = TextAt(comparison, string.Empty, new Rect2(16f, 12f, 400f, 496f), 19, UiKit.Text, HorizontalAlignment.Center);
         _footerHint = TextAt(Body, "等待比赛结算数据。", new Rect2(24f, 656f, 1372f, 36f), 18, UiKit.Muted);
     }
 
@@ -62,7 +65,7 @@ public partial class SettlementPanel : TerminalPanel
             };
             var reasonLabel = MatchTextFormatter.FormatEndReason(state.EndReason, "比赛未结束");
             _result.Text = $"第 {state.RoundIndex}/{state.TotalRounds} 局 · {resultLabel} ({reasonLabel}) · {state.Red.Title} {state.Red.Score} : {state.Blue.Score} {state.Blue.Title}";
-            _footerHint.Text = "实时模式：显示裁判系统下发比分、基地/前哨状态、总伤害与控制度。";
+            _footerHint.Text = "实时模式：显示比分、基地/前哨、总伤害、控制度、累计获得经济与判罚次数。";
         }
         else
         {
@@ -90,11 +93,19 @@ public partial class SettlementPanel : TerminalPanel
         var cpLine = isLive
             ? $"{state.Red.TotalControlPoints}  :  {state.Blue.TotalControlPoints}"
             : "—  :  —";
+        var economyText = isLive || state.TotalEconomyObtained > 0
+            ? state.TotalEconomyObtained.ToString()
+            : "—";
+        var penaltyText = state.HasPenalty
+            ? $"{state.LastPenalty.TotalPenaltyCount} 次（{MatchTextFormatter.FormatPenaltyType(state.LastPenalty.PenaltyType)}）"
+            : (isLive ? "0 次" : "—");
         var modeFooter = isLive ? "MQTT 实时数据" : "比赛数据快照";
         _comparison.Text =
             $"基地血量\n{state.Red.BaseHealth}  :  {state.Blue.BaseHealth}\n\n" +
             $"R / B 前哨血量\n{state.Red.OutpostHealth}  :  {state.Blue.OutpostHealth}\n\n" +
             $"总伤害\n{damageLine}\n\n" +
-            $"累计控制度\n{cpLine}\n\n{modeFooter}";
+            $"累计控制度\n{cpLine}\n\n" +
+            $"累计获得经济\n{economyText}\n\n" +
+            $"累计判罚次数\n{penaltyText}\n\n{modeFooter}";
     }
 }

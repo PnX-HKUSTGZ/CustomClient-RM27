@@ -15,6 +15,7 @@ public partial class ModulesPanel : TerminalPanel
     {
         public ColorRect Indicator { get; init; } = null!;
         public Label NameLabel { get; init; } = null!;
+        public Label StatusLabel { get; init; } = null!;
     }
 
     private sealed class DamageRow
@@ -41,19 +42,29 @@ public partial class ModulesPanel : TerminalPanel
     protected override void BuildContent()
     {
         var damage = Body.GetNode<Control>("Damage");
-        TextAt(damage, "伤害统计", new Rect2(14f, 8f, 370f, 32f), 21);
+        TextAt(damage, "伤害统计", new Rect2(14f, 4f, 370f, 24f), 19);
         _damageRows.Clear();
-        string[] damageLabels = { "17 mm 弹丸", "42 mm 弹丸", "撞击 / 模块离线", "判罚 / 飞镖 / 击杀" };
+        string[] damageLabels =
+        {
+            "17 mm 弹丸",
+            "42 mm 弹丸",
+            "撞击伤害",
+            "飞镖溅射",
+            "模块离线",
+            "机器人离线",
+            "判罚扣血",
+            "裁判击杀",
+        };
         for (var i = 0; i < damageLabels.Length; i++)
         {
-            var y = 48f + i * 32f;
-            TextAt(damage, damageLabels[i], new Rect2(14f, y, 168f, 28f), 16, UiKit.Muted);
-            var valLbl = TextAt(damage, "—", new Rect2(186f, y, 92f, 28f), 17, UiKit.Text, HorizontalAlignment.Right);
-            TextAt(damage, "|", new Rect2(284f, y, 14f, 28f), 15, UiKit.Dim, HorizontalAlignment.Center);
-            var pctLbl = TextAt(damage, "—", new Rect2(302f, y, 82f, 28f), 17, UiKit.Cyan, HorizontalAlignment.Right);
+            var y = 32f + i * 20f;
+            TextAt(damage, damageLabels[i], new Rect2(14f, y, 168f, 18f), 14, UiKit.Muted);
+            var valLbl = TextAt(damage, "—", new Rect2(186f, y, 92f, 18f), 14, UiKit.Text, HorizontalAlignment.Right);
+            TextAt(damage, "|", new Rect2(284f, y, 14f, 18f), 13, UiKit.Dim, HorizontalAlignment.Center);
+            var pctLbl = TextAt(damage, "—", new Rect2(302f, y, 82f, 18f), 14, UiKit.Cyan, HorizontalAlignment.Right);
             _damageRows.Add(new DamageRow { Value = valLbl, Percent = pctLbl });
         }
-        _damageHint = TextAt(damage, "暂无伤害统计数据", new Rect2(14f, 184f, 370f, 24f), 15, UiKit.Muted);
+        _damageHint = TextAt(damage, "暂无伤害统计数据", new Rect2(14f, 194f, 370f, 22f), 13, UiKit.Muted);
 
         var section = Body.GetNode<Control>("ModuleGrid");
         TextAt(section, "模块状态", new Rect2(14f, 8f, 370f, 32f), 21);
@@ -78,16 +89,25 @@ public partial class ModulesPanel : TerminalPanel
         {
             var s = state.InjuryStat;
             var total = System.Math.Max(s.TotalDamage, 1);
-            var modAndCol = s.CollisionDamage + s.ModuleOfflineDamage + s.OfflineDamage;
-            var penaltyAndDart = s.PenaltyDamage + s.DartSplashDamage + s.ServerKillDamage;
-            var values = new[] { s.SmallProjectileDamage, s.LargeProjectileDamage, modAndCol, penaltyAndDart };
+            var values = new[]
+            {
+                s.SmallProjectileDamage,
+                s.LargeProjectileDamage,
+                s.CollisionDamage,
+                s.DartSplashDamage,
+                s.ModuleOfflineDamage,
+                s.OfflineDamage,
+                s.PenaltyDamage,
+                s.ServerKillDamage,
+            };
             for (var i = 0; i < _damageRows.Count && i < values.Length; i++)
             {
                 var v = values[i];
                 UiKit.SetLabelText(_damageRows[i].Value, v.ToString());
                 UiKit.SetLabelText(_damageRows[i].Percent, $"{v * 100f / total:F0}%");
             }
-            UiKit.SetLabelText(_damageHint, $"总受伤 {s.TotalDamage} · 末次击杀者 ID {s.KillerId}");
+            var killerLabel = MatchTextFormatter.FormatRobotProtocolId(s.KillerId);
+            UiKit.SetLabelText(_damageHint, $"总受伤 {s.TotalDamage} · 末次击杀者 {killerLabel}");
         }
         else
         {
@@ -99,7 +119,7 @@ public partial class ModulesPanel : TerminalPanel
             UiKit.SetLabelText(_damageHint, "暂无伤害统计数据");
         }
 
-        SyncModuleRows(FilterDisplayModules(state.Modules));
+        SyncModuleRows(FilterDisplayModules(state.Modules, state.IsLiveMode, state.ActiveRobotId), state);
 
         var robot = Store.State.GetActiveRobot();
         UiKit.SetLabelText(_robot, robot is not null
@@ -107,7 +127,7 @@ public partial class ModulesPanel : TerminalPanel
             : "尚未选择机器人");
     }
 
-    private void SyncModuleRows(IReadOnlyDictionary<string, bool> modules)
+    private void SyncModuleRows(IReadOnlyDictionary<string, bool> modules, MatchState state)
     {
         if (!AreModuleKeysUnchanged(modules))
         {
@@ -120,9 +140,30 @@ public partial class ModulesPanel : TerminalPanel
             {
                 continue;
             }
+            var isFault = (pair.Key == "small_shooter" && state.SmallShooterFault)
+                          || (pair.Key == "big_shooter" && state.BigShooterFault);
             var online = pair.Value;
-            row.Indicator.Color = online ? UiKit.Green : UiKit.Red;
-            row.NameLabel.AddThemeColorOverride("font_color", online ? UiKit.Text : UiKit.Muted);
+            Color color;
+            string statusText;
+            if (isFault)
+            {
+                color = UiKit.Gold;
+                statusText = "异常";
+            }
+            else if (online)
+            {
+                color = UiKit.Green;
+                statusText = "已连接";
+            }
+            else
+            {
+                color = UiKit.Red;
+                statusText = "未连接";
+            }
+            row.Indicator.Color = color;
+            row.NameLabel.AddThemeColorOverride("font_color", online && !isFault ? UiKit.Text : UiKit.Muted);
+            UiKit.SetLabelText(row.StatusLabel, statusText);
+            row.StatusLabel.AddThemeColorOverride("font_color", color);
         }
     }
 
@@ -192,41 +233,63 @@ public partial class ModulesPanel : TerminalPanel
             rowControl.AddChild(indicator);
             UiKit.SetRect(indicator, 0f, (rowHeight - 10f) * 0.5f, 10f, 10f);
 
-            var nameLabel = TextAt(rowControl, GetModuleDisplayName(key), new Rect2(16f, 0f, colWidth - 16f, rowHeight), fontSize, UiKit.Text);
+            const float statusWidth = 46f;
+            var nameLabel = TextAt(rowControl, GetModuleDisplayName(key), new Rect2(14f, 0f, colWidth - 16f - statusWidth, rowHeight), fontSize, UiKit.Text);
             nameLabel.VerticalAlignment = VerticalAlignment.Center;
+
+            var statusLabel = TextAt(rowControl, "—", new Rect2(colWidth - statusWidth, 0f, statusWidth, rowHeight), Math.Max(12, fontSize - 2), UiKit.Muted, HorizontalAlignment.Right);
+            statusLabel.VerticalAlignment = VerticalAlignment.Center;
 
             _moduleRows[key] = new ModuleRow
             {
                 Indicator = indicator,
                 NameLabel = nameLabel,
+                StatusLabel = statusLabel,
             };
         }
     }
 
-    private static IReadOnlyDictionary<string, bool> FilterDisplayModules(IReadOnlyDictionary<string, bool> modules)
+    private static IReadOnlyDictionary<string, bool> FilterDisplayModules(
+        IReadOnlyDictionary<string, bool> modules,
+        bool isLiveMode,
+        int activeRobotId)
     {
         var hasDetailedVideo = modules.ContainsKey("video_transmission");
         var hasDetailedShooter = modules.ContainsKey("small_shooter") || modules.ContainsKey("big_shooter");
         var hasDetailedPower = modules.ContainsKey("power_manager");
         var hasDetailedMain = modules.ContainsKey("main_controller");
-        if (!hasDetailedVideo && !hasDetailedShooter && !hasDetailedPower && !hasDetailedMain)
-        {
-            return modules;
-        }
         var filtered = new Dictionary<string, bool>(modules.Count, StringComparer.Ordinal);
         foreach (var pair in modules)
         {
-            if ((hasDetailedVideo && pair.Key == "video")
-                || (hasDetailedShooter && pair.Key == "shooter")
-                || (hasDetailedPower && pair.Key == "chassis")
-                || (hasDetailedMain && pair.Key == "referee"))
+            var key = pair.Key;
+            if ((hasDetailedVideo && key == "video")
+                || (hasDetailedShooter && key == "shooter")
+                || (hasDetailedPower && key == "chassis")
+                || (hasDetailedMain && key == "referee"))
             {
                 continue;
             }
-            filtered[pair.Key] = pair.Value;
+            if (isLiveMode && (key == "gimbal" || key == "rune"))
+            {
+                continue;
+            }
+            if (!IsModuleApplicableToRobot(key, activeRobotId))
+            {
+                continue;
+            }
+            filtered[key] = pair.Value;
         }
         return filtered;
     }
+
+    private static bool IsModuleApplicableToRobot(string key, int robotId) => robotId switch
+    {
+        1 => key != "small_shooter",
+        3 or 4 or 5 or 7 => key is not ("big_shooter" or "modular_42mm"),
+        6 => key is not ("big_shooter" or "modular_42mm" or "armor" or "light_strip" or "rfid" or "capacitor"),
+        8 or 9 => key is not ("big_shooter" or "small_shooter" or "modular_42mm" or "armor" or "light_strip" or "rfid" or "uwb" or "capacitor"),
+        _ => true,
+    };
 
     private static string GetModuleDisplayName(string key) => MatchTextFormatter.FormatModuleName(key);
 }

@@ -140,31 +140,39 @@ public partial class ModulesPanel : TerminalPanel
             {
                 continue;
             }
-            var isFault = (pair.Key == "small_shooter" && state.SmallShooterFault)
-                          || (pair.Key == "big_shooter" && state.BigShooterFault);
-            var online = pair.Value;
-            Color color;
-            string statusText;
-            if (isFault)
-            {
-                color = UiKit.Gold;
-                statusText = "异常";
-            }
-            else if (online)
-            {
-                color = UiKit.Green;
-                statusText = "已连接";
-            }
-            else
-            {
-                color = UiKit.Red;
-                statusText = "未连接";
-            }
+            var (color, statusText, highlightName) = ResolveModuleRowState(pair.Key, pair.Value, state);
             row.Indicator.Color = color;
-            row.NameLabel.AddThemeColorOverride("font_color", online && !isFault ? UiKit.Text : UiKit.Muted);
+            row.NameLabel.AddThemeColorOverride("font_color", highlightName ? UiKit.Text : UiKit.Muted);
             UiKit.SetLabelText(row.StatusLabel, statusText);
             row.StatusLabel.AddThemeColorOverride("font_color", color);
         }
+    }
+
+    private static (Color Color, string StatusText, bool HighlightName) ResolveModuleRowState(
+        string key,
+        bool legacyOnline,
+        MatchState state)
+    {
+        var isFault = (key == "small_shooter" && state.SmallShooterFault)
+                      || (key == "big_shooter" && state.BigShooterFault);
+        if (isFault)
+        {
+            return (UiKit.Gold, "故障", false);
+        }
+        if (state.ModuleStates.TryGetValue(key, out var connState))
+        {
+            return connState switch
+            {
+                ModuleConnectionState.Online => (UiKit.Green, "已连接", true),
+                ModuleConnectionState.NonstandardOnline => (UiKit.Gold, "在线·不规范", true),
+                ModuleConnectionState.Fault => (UiKit.Gold, "故障", false),
+                ModuleConnectionState.Offline => (UiKit.Red, "未连接", false),
+                _ => (UiKit.Dim, "未同步", false),
+            };
+        }
+        return legacyOnline
+            ? (UiKit.Green, "已连接", true)
+            : (UiKit.Red, "未连接", false);
     }
 
     private bool AreModuleKeysUnchanged(IReadOnlyDictionary<string, bool> modules)
@@ -233,7 +241,7 @@ public partial class ModulesPanel : TerminalPanel
             rowControl.AddChild(indicator);
             UiKit.SetRect(indicator, 0f, (rowHeight - 10f) * 0.5f, 10f, 10f);
 
-            const float statusWidth = 46f;
+            const float statusWidth = 72f;
             var nameLabel = TextAt(rowControl, GetModuleDisplayName(key), new Rect2(14f, 0f, colWidth - 16f - statusWidth, rowHeight), fontSize, UiKit.Text);
             nameLabel.VerticalAlignment = VerticalAlignment.Center;
 
@@ -282,14 +290,8 @@ public partial class ModulesPanel : TerminalPanel
         return filtered;
     }
 
-    private static bool IsModuleApplicableToRobot(string key, int robotId) => robotId switch
-    {
-        1 => key != "small_shooter",
-        3 or 4 or 5 or 7 => key is not ("big_shooter" or "modular_42mm"),
-        6 => key is not ("big_shooter" or "modular_42mm" or "armor" or "light_strip" or "rfid" or "capacitor"),
-        8 or 9 => key is not ("big_shooter" or "small_shooter" or "modular_42mm" or "armor" or "light_strip" or "rfid" or "uwb" or "capacitor"),
-        _ => true,
-    };
+    private static bool IsModuleApplicableToRobot(string key, int robotId) =>
+        LiveScenario.IsModuleApplicableToRobot(key, robotId);
 
     private static string GetModuleDisplayName(string key) => MatchTextFormatter.FormatModuleName(key);
 }

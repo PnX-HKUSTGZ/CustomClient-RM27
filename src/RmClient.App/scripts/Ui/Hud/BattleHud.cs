@@ -284,6 +284,9 @@ public partial class BattleHud : Control
         _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(OnActiveRobotChanged));
         _subscriptions.Add(bus.Subscribe<RobotHealthUpdatedEvent>(OnRobotHealthUpdated));
         _subscriptions.Add(bus.Subscribe<RobotInvincibilityUpdatedEvent>(e => RefreshCard(e.Team, e.RobotId)));
+        _subscriptions.Add(bus.Subscribe<RobotStaticMetadataUpdatedEvent>(e => RefreshCard(e.Team, e.RobotId)));
+        _subscriptions.Add(bus.Subscribe<RobotPenaltyClearedEvent>(e => RefreshCard(e.Team, e.RobotId)));
+        _subscriptions.Add(bus.Subscribe<OutpostSpinStoppedEvent>(e => SetOutpostSpinStopped(e.Side, e.Stopped)));
         _subscriptions.Add(bus.Subscribe<RobotCombatStateUpdatedEvent>(_ =>
         {
             RefreshCombatLabel();
@@ -321,8 +324,8 @@ public partial class BattleHud : Control
         }));
         _subscriptions.Add(bus.Subscribe<SettingsChangedEvent>(_ => RefreshSettings()));
 
-        _redOutpostSpinStopped = false;
-        _blueOutpostSpinStopped = false;
+        _redOutpostSpinStopped = _store?.State.Red.OutpostSpinStopped ?? false;
+        _blueOutpostSpinStopped = _store?.State.Blue.OutpostSpinStopped ?? false;
         RefreshAll(snapBars: true, pulsePortrait: false);
         RefreshSettings();
     }
@@ -665,6 +668,8 @@ public partial class BattleHud : Control
         var state = _store.State;
         _lastRoundIndex = state.RoundIndex;
         _lastStage = state.CurrentStage;
+        _redOutpostSpinStopped = state.Red.OutpostSpinStopped;
+        _blueOutpostSpinStopped = state.Blue.OutpostSpinStopped;
         OnClockUpdated(new MatchClockUpdatedEvent(state.RoundIndex, state.RemainingSeconds));
         OnTeamScoreUpdated(new TeamScoreUpdatedEvent(TeamSide.Red, state.Red.Score));
         OnTeamScoreUpdated(new TeamScoreUpdatedEvent(TeamSide.Blue, state.Blue.Score));
@@ -1243,18 +1248,8 @@ public partial class BattleHud : Control
         _ => UiKit.Dim,
     };
 
-    public static bool IsModuleApplicableToRobot(string moduleKey, int robotId)
-    {
-        var localId = robotId >= 100 ? robotId - 100 : robotId;
-        return localId switch
-        {
-            1 => moduleKey != "small_shooter",
-            3 or 4 or 5 or 7 => moduleKey is not ("big_shooter" or "modular_42mm"),
-            6 => moduleKey is not ("armor" or "light_strip" or "rfid" or "capacitor" or "big_shooter" or "modular_42mm"),
-            8 or 9 => moduleKey is "main_controller" or "video_transmission",
-            _ => true,
-        };
-    }
+    public static bool IsModuleApplicableToRobot(string moduleKey, int robotId) =>
+        LiveScenario.IsModuleApplicableToRobot(moduleKey, robotId);
 
     public static ModuleVisualState ResolveModuleVisualState(MatchState state, string key)
     {
@@ -1270,6 +1265,14 @@ public partial class BattleHud : Control
         {
             return ModuleVisualState.Unknown;
         }
+        if (state.ModuleStates.TryGetValue(keys.Primary, out var primaryState))
+        {
+            return MapModuleConnectionState(primaryState);
+        }
+        if (keys.Fallback is not null && state.ModuleStates.TryGetValue(keys.Fallback, out var fallbackState))
+        {
+            return MapModuleConnectionState(fallbackState);
+        }
         var hasState = state.Modules.TryGetValue(keys.Primary, out var online);
         if (!hasState && keys.Fallback is not null)
         {
@@ -1281,6 +1284,14 @@ public partial class BattleHud : Control
         }
         return online ? ModuleVisualState.Online : ModuleVisualState.Offline;
     }
+
+    private static ModuleVisualState MapModuleConnectionState(ModuleConnectionState state) => state switch
+    {
+        ModuleConnectionState.Online => ModuleVisualState.Online,
+        ModuleConnectionState.NonstandardOnline or ModuleConnectionState.Fault => ModuleVisualState.Warning,
+        ModuleConnectionState.Offline => ModuleVisualState.Offline,
+        _ => ModuleVisualState.Unknown,
+    };
 
     private void RefreshAllModuleIndicators()
     {
@@ -1335,6 +1346,10 @@ public partial class BattleHud : Control
 
     private static int ResolveRobotPenaltyType(MatchState state, RobotState robot, bool isActive)
     {
+        if (robot.PenaltyType > 0)
+        {
+            return robot.PenaltyType;
+        }
         if (!robot.IsPenalized)
         {
             return 0;

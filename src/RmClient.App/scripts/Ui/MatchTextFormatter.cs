@@ -34,15 +34,15 @@ public static class MatchTextFormatter
         "custom_terminal" => "自定义终端",
         "power_manager" => "电源管理",
         "rfid" => "RFID识别",
-        "light_strip" => "灯条",
+        "light_strip" => "灯条模块",
         "small_shooter" => "17mm测速",
         "big_shooter" => "42mm测速",
-        "uwb" => "UWB",
-        "armor" => "装甲板",
+        "uwb" => "UWB定位",
+        "armor" => "装甲模块",
         "video_transmission" => "图传模块",
-        "capacitor" => "电容",
-        "main_controller" => "主控",
-        "modular_42mm" => "模块化 42mm 权限",
+        "capacitor" => "电容模块",
+        "main_controller" => "主控模块",
+        "modular_42mm" => "42mm权限",
         "rune" => "能量机关",
         _ => key,
     };
@@ -123,57 +123,14 @@ public static class MatchTextFormatter
         _ => $"未知({status})",
     };
 
-    public static string FormatSentryResultCode(int resultCode) => resultCode switch
-    {
-        0 => "指令执行成功",
-        1 => "指令参数无效 (代码 1)",
-        2 => "当前条件不满足 (代码 2)",
-        3 => "金币/资源不足 (代码 3)",
-        4 => "指令冷却或频率受限 (代码 4)",
-        5 => "哨兵离线或已战亡 (代码 5)",
-        _ => $"指令执行失败 (代码 {resultCode})",
-    };
+    public static string FormatSentryResultCode(int resultCode) =>
+        DomainLabels.FormatSentryResultCode(resultCode);
 
-    public static string FormatRobotProtocolId(int protocolId)
-    {
-        if (protocolId == 0)
-        {
-            return "无";
-        }
-        if (protocolId is >= 1 and <= 11)
-        {
-            return protocolId switch
-            {
-                2 => "红方 2号 预留",
-                10 => "红方 基地",
-                11 => "红方 前哨站",
-                _ => $"红方 {protocolId}号 {FormatVehicleKind(protocolId)}",
-            };
-        }
-        if (protocolId is >= 101 and <= 111)
-        {
-            var localId = protocolId - 100;
-            return localId switch
-            {
-                2 => "蓝方 2号 预留",
-                10 => "蓝方 基地",
-                11 => "蓝方 前哨站",
-                _ => $"蓝方 {localId}号 {FormatVehicleKind(localId)}",
-            };
-        }
-        return $"未知({protocolId})";
-    }
+    public static string FormatRobotProtocolId(int protocolId) =>
+        DomainLabels.FormatRobotProtocolId(protocolId);
 
-    public static string FormatPenaltyType(int penaltyType) => penaltyType switch
-    {
-        1 => "黄牌警告",
-        2 => "双黄牌警告",
-        3 => "红牌罚下",
-        4 => "判负",
-        5 => "超功率/热量判罚",
-        6 => "其他违规判罚",
-        _ => $"判罚 #{penaltyType}",
-    };
+    public static string FormatPenaltyType(int penaltyType) =>
+        DomainLabels.FormatPenaltyType(penaltyType);
 
     public static string FormatVehicleKind(int robotId) =>
         LiveScenario.IsSupportedLiveRobotId(robotId) ? LiveScenario.RobotTitle(robotId) : $"#{robotId}";

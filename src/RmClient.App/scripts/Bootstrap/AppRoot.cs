@@ -65,6 +65,7 @@ public partial class AppRoot : Control
     private bool _videoLive;
     private bool _mouseCapturePausedByEscape;
     private string _videoError = string.Empty;
+    private double _expirationTickAccum;
 
     public override void _Ready()
     {
@@ -179,6 +180,12 @@ public partial class AppRoot : Control
     public override void _Process(double delta)
     {
         SyncMouseCaptureMode();
+        _expirationTickAccum += delta;
+        if (_expirationTickAccum >= 0.25)
+        {
+            _expirationTickAccum = 0.0;
+            Store?.TickExpirations();
+        }
         _sessionHost?.Tick(delta);
         _inputBridge?.Tick(delta, IsCombatInputAllowed());
         _tacticalPublisher?.Tick(delta);

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using RmClient.App.Theme;
+using RmClient.App.Ui;
 using RmClient.App.Ui.Components;
 using RmClient.App.Ui.CustomProtocol;
 using RmClient.App.Ui.Hud;
@@ -50,7 +51,7 @@ public static class AppSelfTest
         // 1. Initial scene state & bindings
         Check(root.Store is not null && root.Commands is not null && root.Settings is not null, "Core services initialized");
         Check(string.IsNullOrEmpty(panels.CurrentPanel), "PanelHost starts closed");
-        Check(hud.GetNode<Label>("%RedBaseHealth").Text == "5000", "HUD binds red base health");
+        Check(hud.GetNode<Label>("%RedBaseHealth").Text == "5000 / 5000", "HUD binds red base health");
         Check(hud.GetNode<BeveledBar>("%RedBaseBar").Segment == 0f && hud.GetNode<BeveledBar>("%BlueBaseBar").Segment == 0f,
             "Top base health bars render continuously (Segment == 0)");
         Check(hud.GetNode<BeveledBar>("%LocalHealthBar").Segment > 0f,
@@ -71,8 +72,8 @@ public static class AppSelfTest
         Check(redOutpostBar.Ratio == 0.5f && blueOutpostBar.Ratio == 1f && redOutpostLabel.Text == "R 前哨 750/1500",
             "Red outpost health update fills only the red outpost bar to half");
         root.Store.UpdateBaseHealth(TeamSide.Blue, match.Blue.BaseHealth, match.Blue.BaseMaxHealth, 0);
-        Check(blueOutpostBar.Ratio == 0f && redOutpostBar.Ratio == 0.5f && blueOutpostLabel.Text == "B 前哨 0/1500",
-            "Blue outpost destruction empties only the blue outpost bar");
+        Check(blueOutpostBar.Ratio == 0f && redOutpostBar.Ratio == 0.5f && blueOutpostLabel.Text == "B 前哨 已摧毁",
+            "Blue outpost destruction empties only the blue outpost bar and shows destroyed label");
         root.Store.UpdateBaseHealth(TeamSide.Red, match.Red.BaseHealth, match.Red.BaseMaxHealth, redOutpostHealth);
         root.Store.UpdateBaseHealth(TeamSide.Blue, match.Blue.BaseHealth, match.Blue.BaseMaxHealth, blueOutpostHealth);
 
@@ -861,9 +862,11 @@ public static class AppSelfTest
         Check(rowLabels.Any(label => label.Text == "5" && label.IsVisibleInTree()),
             "Live scoreboard shows blue infantry 5 in the sixth row");
         root.Store.UpdateRobotHealth(TeamSide.Blue, 5, 0);
-        Check(hud.StatusOverlay.IsRespawnVisible, "An explicit zero health sample shows respawn");
+        Check(hud.StatusOverlay.IsDeadNoticeVisible && !hud.StatusOverlay.IsRespawnVisible,
+            "An explicit zero health sample without pending respawn shows dead notice, not respawn buttons");
         root.Store.UpdateRobotHealth(TeamSide.Blue, 5, 180, 200, true);
-        Check(!hud.StatusOverlay.IsRespawnVisible, "A positive health update hides respawn");
+        Check(!hud.StatusOverlay.IsRespawnVisible && !hud.StatusOverlay.IsDeadNoticeVisible,
+            "A positive health update hides dead notice and respawn");
 
         // Protocol blue IDs normalize cleanly and GPU video transfer requires CUDA even via CLI
         Check(VehicleProfileRegistry.ResolveVehicleKind(101) == VehicleKind.Heavy
@@ -888,6 +891,8 @@ public static class AppSelfTest
         Check(uplinkTransport.CustomControlCalls == 2,
             $"TacticalUplinkPublisher throttles failed live retries to 10 Hz (calls={uplinkTransport.CustomControlCalls})");
 
+        CheckIntegrationAlignments(root, hud, panels, Check);
+
         root.Store.ResetDemo();
         }
         catch (Exception ex)
@@ -900,6 +905,111 @@ public static class AppSelfTest
             GD.Print($"Godot C# SelfTest summary: {checks - failures.Count}/{checks} passed, {failures.Count} failed.");
             root.GetTree().Quit(failures.Count == 0 ? 0 : 1);
         }
+    }
+
+    private static void CheckIntegrationAlignments(AppRoot root, BattleHud hud, PanelHost panels, Action<bool, string> check)
+    {
+        var store = root.Store!;
+
+        // 1. Module four-state wiring (BattleHud + ModulesPanel)
+        store.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        store.SetModuleState("main_controller", ModuleConnectionState.Online);
+        store.SetModuleState("uwb", ModuleConnectionState.NonstandardOnline);
+        store.SetModuleState("small_shooter", ModuleConnectionState.Fault);
+        store.SetModuleState("power_manager", ModuleConnectionState.Offline);
+        store.SetModuleState("rfid", ModuleConnectionState.Unknown);
+        check(BattleHud.ResolveModuleVisualState(store.State, "main_controller") == BattleHud.ModuleVisualState.Online
+              && BattleHud.ResolveModuleVisualState(store.State, "uwb") == BattleHud.ModuleVisualState.Warning
+              && BattleHud.ResolveModuleVisualState(store.State, "small_shooter") == BattleHud.ModuleVisualState.Warning
+              && BattleHud.ResolveModuleVisualState(store.State, "power_manager") == BattleHud.ModuleVisualState.Offline
+              && BattleHud.ResolveModuleVisualState(store.State, "rfid") == BattleHud.ModuleVisualState.Unknown,
+            "BattleHud maps ModuleStates four-state values cleanly");
+        check(MatchTextFormatter.FormatModuleName("uwb") == "UWB定位"
+              && MatchTextFormatter.FormatModuleName("light_strip") == "灯条模块"
+              && MatchTextFormatter.FormatModuleName("armor") == "装甲模块"
+              && MatchTextFormatter.FormatModuleName("main_controller") == "主控模块"
+              && MatchTextFormatter.FormatModuleName("capacitor") == "电容模块"
+              && MatchTextFormatter.FormatModuleName("modular_42mm") == "42mm权限",
+            "MatchTextFormatter module names match BattleHud");
+        panels.ShowPanel(PanelHost.Modules);
+        var modPanel = panels.GetPanel(PanelHost.Modules) as ModulesPanel;
+        check(modPanel is not null
+              && HasLabelContaining(modPanel, "已连接")
+              && HasLabelContaining(modPanel, "在线·不规范")
+              && HasLabelContaining(modPanel, "故障")
+              && HasLabelContaining(modPanel, "未连接")
+              && HasLabelContaining(modPanel, "未同步"),
+            "ModulesPanel displays all four-state labels from ModuleStates");
+        panels.CloseAll();
+
+        // 2. Buff formatting: permanent (0/0 & -1/-1), debuff (type=2 negative), cooldown multiplier (type=3)
+        var permZero = new RobotBuffEntry(1, 15, 0, 0);
+        var permNeg = new RobotBuffEntry(4, 20, -1, -1);
+        var debuff = new RobotBuffEntry(2, -20, 10, 8);
+        var cooldown = new RobotBuffEntry(3, 2, 10, 5);
+        check(BuffBarWidget.IsPermanent(permZero) && BuffBarWidget.IsPermanent(permNeg),
+            "BuffBarWidget treats both 0/0 and -1/-1 as permanent buffs");
+        check(BuffBarWidget.IsDebuff(debuff) && BuffBarWidget.ResolveDisplayName(debuff) == "易伤",
+            "BuffBarWidget renders negative defense buff as 易伤 debuff");
+        check(BuffBarWidget.FormatLevel(cooldown.BuffType, cooldown.BuffLevel) == "2x",
+            "BuffBarWidget formats cooldown buff as multiplier (2x)");
+
+        // 3. Outpost spin stopped event updates BattleHud label
+        store.UpdateBaseHealth(TeamSide.Red, 5000, 5000, 1000);
+        store.SetOutpostSpinStopped(TeamSide.Red, true);
+        check(hud.GetNode<Label>("%RedOutpost").Text.Contains("停转"),
+            "OutpostSpinStoppedEvent updates BattleHud outpost label with 停转");
+        store.SetOutpostSpinStopped(TeamSide.Red, false);
+
+        // 4. Blue-team minimap 180-degree rotation round-trip on real click
+        store.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Blue, 3));
+        panels.ShowPanel(PanelHost.Map);
+        var mapPanel = panels.GetPanel(PanelHost.Map) as MapPanel;
+        if (mapPanel is not null)
+        {
+            var map = mapPanel.ArenaMapView;
+            Vector2? emitted = null;
+            Action<Vector2, string> handler = (pt, _) => emitted = pt;
+            map.MarkerRequested += handler;
+            try
+            {
+                var clickPos = new Vector2(map.Size.X * 0.2f, map.Size.Y * 0.3f);
+                map._GuiInput(new InputEventMouseButton
+                {
+                    ButtonIndex = MouseButton.Left,
+                    Pressed = true,
+                    Position = clickPos,
+                });
+            }
+            finally
+            {
+                map.MarkerRequested -= handler;
+                map.ClearMarkers();
+            }
+            check(emitted.HasValue
+                  && MathF.Abs(emitted.Value.X - 0.8f) < 0.02f
+                  && MathF.Abs(emitted.Value.Y - 0.7f) < 0.02f,
+                $"Blue-team minimap rotates left click to world coords (got={emitted})");
+        }
+        panels.CloseAll();
+
+        // 5. Non-infantry sentry control allowed; invalid shooter/chassis rejected
+        var cmdStore = new TerminalStore();
+        cmdStore.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Red, 7));
+        cmdStore.UpdateMatchStage(1, 1, 1, 0, false, 255, 0);
+        var cmdTransport = new SelfTestCommandTransport();
+        var cmds = new TerminalCommands(cmdStore, cmdTransport);
+        check(cmds.SendPerformanceSelection(0, 0, 1),
+            "Non-infantry robot 7 can send sentry_control-only performance selection");
+        check(!cmds.SendPerformanceSelection(1, 1, 0),
+            "Non-infantry robot 7 rejects shooter/chassis performance selection");
+
+        // 6. Live remote exchange guard blocks unavailable remote ammo/health
+        cmdStore.UpdateRobotCombatState(true, 0, false, false);
+        check(!cmds.RemoteExchange(RemoteExchangeKind.Ammo)
+              && !cmds.RemoteExchange(RemoteExchangeKind.Health)
+              && cmdTransport.RemoteExchangeCalls == 0,
+            "Live remote exchange rejects commands when CanRemoteAmmo/CanRemoteHeal are false");
     }
 
     private static void CheckRobotIconCatalog(Action<bool, string> check)
@@ -950,9 +1060,13 @@ public static class AppSelfTest
             check(!hasOfflineText, "ModulesPanel does not render '离线 / 未连接' plain text");
             check(HasLabelContaining(modulesPanel, "17 mm 弹丸")
                 && HasLabelContaining(modulesPanel, "42 mm 弹丸")
-                && HasLabelContaining(modulesPanel, "撞击 / 模块离线")
-                && HasLabelContaining(modulesPanel, "判罚 / 飞镖"),
-                "ModulesPanel renders all four damage category labels");
+                && HasLabelContaining(modulesPanel, "撞击伤害")
+                && HasLabelContaining(modulesPanel, "飞镖溅射")
+                && HasLabelContaining(modulesPanel, "模块离线")
+                && HasLabelContaining(modulesPanel, "机器人离线")
+                && HasLabelContaining(modulesPanel, "判罚扣血")
+                && HasLabelContaining(modulesPanel, "裁判击杀"),
+                "ModulesPanel renders all eight damage category labels");
 
             var moduleGrid = modulesPanel.Body.GetNodeOrNull<Control>("ModuleGrid");
             var indicators = new List<ColorRect>();
@@ -963,8 +1077,8 @@ public static class AppSelfTest
             var expectedCount = root.Store!.State.Modules.Count;
             check(indicators.Count == expectedCount && expectedCount > 0,
                 $"ModulesPanel renders {expectedCount} ColorRect status indicators");
-            check(indicators.All(r => r.Color == UiKit.Green || r.Color == UiKit.Red),
-                "ModulesPanel status indicators use UiKit.Green or UiKit.Red");
+            check(indicators.All(r => r.Color == UiKit.Green || r.Color == UiKit.Red || r.Color == UiKit.Gold || r.Color == UiKit.Dim),
+                "ModulesPanel status indicators use valid four-state colors");
         }
         panels.CloseAll();
 
@@ -1302,7 +1416,7 @@ public static class AppSelfTest
         if (exchangePanel is not null)
         {
             PressButton(exchangePanel, "开始装配 [K]");
-            check(store.State.RobotMessage.Contains("操作 0"),
+            check(store.State.RobotMessage.Contains("开始装配") && store.State.TechCoreMotion.BasicState == 3,
                 "Starting assembly dispatches operation 0");
             PressButton(exchangePanel, "退出装配 [L]");
             check(store.State.TechCoreMotion.BasicState == 1 && store.State.TechCoreMotion.RemainTimeAllSeconds == 0,
@@ -1711,7 +1825,12 @@ public static class AppSelfTest
             return new CommandDispatchResult(true, "ok");
         }
 
-        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind) => new(true, "ok");
+        public CommandDispatchResult RemoteExchange(RemoteExchangeKind kind)
+        {
+            RemoteExchangeCalls++;
+            return new CommandDispatchResult(true, "ok");
+        }
+        public int RemoteExchangeCalls { get; private set; }
         public CommandDispatchResult SubmitMapMarker(NormalizedPoint position, MapMarkerKind kind, int receiverId, TeamSide activeTeam) => new(true, "ok");
         public CommandDispatchResult TriggerRune() => new(true, "ok");
         public CommandDispatchResult RequestRespawn(bool paid) => new(true, "ok");

@@ -416,7 +416,12 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             {
                 return new CommandDispatchResult(false, error);
             }
-            var receiverLabel = receiverId == TerminalCommands.TeamReceiver ? "全队" : $"{receiverId} 号";
+            var receiverLabel = receiverId switch
+            {
+                TerminalCommands.TeamReceiverExcludeSentry => "全队(不含哨兵)",
+                TerminalCommands.TeamReceiver => "全队(含哨兵)",
+                _ => $"{receiverId} 号",
+            };
             return enqueue(cmd, $"地图标点 ({kind.ToCode()} -> {receiverLabel})");
         }
 

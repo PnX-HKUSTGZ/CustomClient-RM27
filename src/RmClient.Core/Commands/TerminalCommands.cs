@@ -20,6 +20,7 @@ public sealed class TerminalCommands
     public const int RemoteAmmoAmount = 50;
     public const int RemoteHealthAmount = 100;
     public const int TeamReceiver = -1;
+    public const int TeamReceiverExcludeSentry = -2;
     public const int MaxCustomControlBytes = 60;
 
     private static readonly Dictionary<RemoteExchangeKind, int> RemoteCosts = new()
@@ -207,9 +208,9 @@ public sealed class TerminalCommands
         }
 
         var team = _store.State.GetTeam(_store.State.ActiveTeam);
-        if (receiverId != TeamReceiver && team.FindRobot(receiverId) is null)
+        if (receiverId is not (TeamReceiver or TeamReceiverExcludeSentry) && team.FindRobot(receiverId) is null)
         {
-            return Reject("接收者必须是当前队机器人 ID 或 -1（全队）");
+            return Reject("接收者必须是当前队机器人 ID、-2（全队不含哨兵）或 -1（全队含哨兵）");
         }
 
         var safeEnemyId = Math.Clamp(enemyId, 0, 255);
@@ -226,7 +227,7 @@ public sealed class TerminalCommands
             return AcceptLive(result.Message);
         }
 
-        var receiverLabel = receiverId == TeamReceiver ? "全队" : $"{receiverId} 号机器人";
+        var receiverLabel = FormatMapReceiverLabel(receiverId);
         var kindCode = kind.ToCode();
         _store.SetRobotMessage($"地图标记：{kindCode}");
         _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId, safeEnemyId, safeAscii));
@@ -250,9 +251,9 @@ public sealed class TerminalCommands
         }
 
         var team = _store.State.GetTeam(_store.State.ActiveTeam);
-        if (receiverId != TeamReceiver && team.FindRobot(receiverId) is null)
+        if (receiverId is not (TeamReceiver or TeamReceiverExcludeSentry) && team.FindRobot(receiverId) is null)
         {
-            return Reject("接收者必须是当前队机器人 ID 或 -1（全队）");
+            return Reject("接收者必须是当前队机器人 ID、-2（全队不含哨兵）或 -1（全队含哨兵）");
         }
 
         var markerKind = macro switch
@@ -495,13 +496,46 @@ public sealed class TerminalCommands
         {
             return Reject("非步兵/重装车型仅支持下发哨兵控制模式（发射与底盘须为 0）");
         }
+
+        var effectiveSentryControl = sentryControl;
+        var sentryLockedInSelfCheck = false;
+        if (_store.State.IsLiveMode)
+        {
+            var stage = _store.State.CurrentStage;
+            if (stage > 2)
+            {
+                return Reject("比赛已进入倒计时或进行中（阶段 > 2），裁判系统已锁定性能体系修改");
+            }
+            if (stage == 2)
+            {
+                const string selfCheckSentryLockMessage = "自检阶段已锁定哨兵控制模式，仅可修改发射/底盘体系";
+                if ((!isInfantry && !isHeavy) || (shooter == 0 && chassis == 0))
+                {
+                    return Reject(selfCheckSentryLockMessage);
+                }
+                var currentSentry = _store.State.PerformanceSelection.SentryControl;
+                if (sentryControl != currentSentry)
+                {
+                    effectiveSentryControl = currentSentry;
+                    sentryLockedInSelfCheck = true;
+                }
+            }
+        }
+
+        var sentryLockSuffix = sentryLockedInSelfCheck
+            ? "（自检阶段已锁定哨兵控制模式，仅可修改发射/底盘体系）"
+            : string.Empty;
+
         var transport = _transport;
         if (transport is { IsLive: true })
         {
-            return DispatchLive(transport.SendPerformanceSelection(shooter, chassis, sentryControl));
+            var result = transport.SendPerformanceSelection(shooter, chassis, effectiveSentryControl);
+            return result.Accepted
+                ? AcceptLive($"{result.Message}{sentryLockSuffix}")
+                : RejectLive(result.Message);
         }
-        _store.UpdatePerformanceSelection(shooter, chassis, sentryControl);
-        var sentryLabel = sentryControl == 1 ? "半自动" : "自动";
+        _store.UpdatePerformanceSelection(shooter, chassis, effectiveSentryControl);
+        var sentryLabel = effectiveSentryControl == 1 ? "半自动" : "自动";
         if (shooter == 0 && chassis == 0)
         {
             _store.SetRobotMessage($"性能体系：哨兵控制 {sentryLabel}");
@@ -511,11 +545,18 @@ public sealed class TerminalCommands
         {
             var heavyLabel = shooter == 1 ? "近战优先" : "远程优先";
             _store.SetRobotMessage($"性能体系：重装 {heavyLabel} / 哨兵 {sentryLabel}");
-            return Accept($"应用重装性能体系（{heavyLabel} / 哨兵 {sentryLabel}）");
+            return Accept($"应用重装性能体系（{heavyLabel} / 哨兵 {sentryLabel}）{sentryLockSuffix}");
         }
-        _store.SetRobotMessage($"性能体系：发射 {shooter} / 底盘 {chassis} / 哨兵 {sentryControl}");
-        return Accept($"应用性能体系（发射 {shooter} / 底盘 {chassis} / 哨兵 {sentryControl}）");
+        _store.SetRobotMessage($"性能体系：发射 {shooter} / 底盘 {chassis} / 哨兵 {effectiveSentryControl}");
+        return Accept($"应用性能体系（发射 {shooter} / 底盘 {chassis} / 哨兵 {effectiveSentryControl}）{sentryLockSuffix}");
     }
+
+    private static string FormatMapReceiverLabel(int receiverId) => receiverId switch
+    {
+        TeamReceiverExcludeSentry => "全队(不含哨兵)",
+        TeamReceiver => "全队(含哨兵)",
+        _ => $"{receiverId} 号机器人",
+    };
 
     private static int NormalizeLocalRobotId(int robotId) =>
         robotId >= 100 ? robotId - 100 : robotId;

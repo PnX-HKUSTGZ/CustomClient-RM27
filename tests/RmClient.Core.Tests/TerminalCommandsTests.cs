@@ -480,6 +480,107 @@ public sealed class TerminalCommandsTests
         Assert.Equal("SendAssembly:0:2", Assert.Single(transport.Calls));
     }
 
+    [Fact]
+    public void MapMarkerAndTacticalMacroDistinguishTeamWithAndWithoutSentry()
+    {
+        var store = new TerminalStore();
+        var commands = new TerminalCommands(store);
+        var feedbacks = new List<CommandFeedbackEvent>();
+        MapMarkerSubmittedEvent? lastMarker = null;
+        using var sub1 = store.Bus.Subscribe<CommandFeedbackEvent>(feedbacks.Add);
+        using var sub2 = store.Bus.Subscribe<MapMarkerSubmittedEvent>(e => lastMarker = e);
+
+        Assert.True(commands.SubmitMapMarker(
+            new NormalizedPoint(0.4f, 0.6f), MapMarkerKind.Attack, TerminalCommands.TeamReceiverExcludeSentry));
+        Assert.NotNull(lastMarker);
+        Assert.Equal(TerminalCommands.TeamReceiverExcludeSentry, lastMarker!.ReceiverId);
+        Assert.Contains("全队(不含哨兵)", feedbacks[^1].Message);
+
+        Assert.True(commands.SubmitMapMarker(
+            new NormalizedPoint(0.4f, 0.6f), MapMarkerKind.Defend, TerminalCommands.TeamReceiver));
+        Assert.Equal(TerminalCommands.TeamReceiver, lastMarker.ReceiverId);
+        Assert.Contains("全队(含哨兵)", feedbacks[^1].Message);
+
+        Assert.True(commands.SendTacticalMacro(
+            TacticalMacroKind.NeedSupport,
+            new NormalizedPoint(0.3f, 0.7f),
+            receiverId: TerminalCommands.TeamReceiverExcludeSentry));
+        Assert.Equal(TerminalCommands.TeamReceiverExcludeSentry, lastMarker.ReceiverId);
+
+        var liveTransport = new FakeCommandTransport();
+        var liveCommands = new TerminalCommands(store, liveTransport);
+        Assert.True(liveCommands.SubmitMapMarker(
+            new NormalizedPoint(0.5f, 0.5f), MapMarkerKind.Alert, TerminalCommands.TeamReceiverExcludeSentry));
+        Assert.Equal($"SubmitMapMarker:alert:{TerminalCommands.TeamReceiverExcludeSentry}", liveTransport.Calls[^1]);
+    }
+
+    [Fact]
+    public void SendPerformanceSelectionAlignsStage2SelfCheckAndStage3LockInLiveMode()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var transport = new FakeCommandTransport();
+        var commands = new TerminalCommands(store, transport);
+        var feedbacks = new List<CommandFeedbackEvent>();
+        using var sub = store.Bus.Subscribe<CommandFeedbackEvent>(feedbacks.Add);
+
+        // Stage 1 (prep): infantry and sentry can both change profiles including sentryControl.
+        store.UpdateGameStatus(1, 1, currentStage: 1, remainingSeconds: 180, stageElapsedSeconds: 0, false, 255, 255);
+        store.UpdatePerformanceSelection(shooter: 1, chassis: 1, sentryControl: 1);
+        Assert.True(commands.SendPerformanceSelection(2, 1, 0));
+        Assert.Equal("SendPerformanceSelection:2:1:0", transport.Calls[^1]);
+
+        store.SelectRobot(7, TeamSide.Red);
+        Assert.True(commands.SendPerformanceSelection(0, 0, 1));
+        Assert.Equal("SendPerformanceSelection:0:0:1", transport.Calls[^1]);
+
+        // Stage 2 (15s self-check): sentry control locked; infantry/heavy may still edit shooter/chassis.
+        store.UpdateGameStatus(1, 1, currentStage: 2, remainingSeconds: 15, stageElapsedSeconds: 0, false, 255, 255);
+        transport.Calls.Clear();
+
+        // Non-infantry/non-heavy (robot 7) is blocked in stage 2.
+        Assert.False(commands.SendPerformanceSelection(0, 0, 0));
+        Assert.False(commands.SendPerformanceSelection(0, 0, 1));
+        Assert.Contains("自检阶段已锁定哨兵控制模式", feedbacks[^1].Message);
+        Assert.Empty(transport.Calls);
+
+        // Infantry (robot 3): unchanged sentryControl succeeds cleanly without lock warning.
+        store.SelectRobot(3, TeamSide.Red);
+        Assert.True(commands.SendPerformanceSelection(1, 2, 1));
+        Assert.Equal("SendPerformanceSelection:1:2:1", transport.Calls[^1]);
+        Assert.DoesNotContain("自检阶段已锁定哨兵控制模式", feedbacks[^1].Message);
+
+        // Infantry (robot 3): attempting to change sentryControl preserves original sentryControl (1) and warns.
+        Assert.True(commands.SendPerformanceSelection(2, 2, 0));
+        Assert.Equal("SendPerformanceSelection:2:2:1", transport.Calls[^1]);
+        Assert.Contains("自检阶段已锁定哨兵控制模式，仅可修改发射/底盘体系", feedbacks[^1].Message);
+
+        // Infantry (robot 3): sentry-only (0, 0, ...) is rejected in stage 2.
+        transport.Calls.Clear();
+        Assert.False(commands.SendPerformanceSelection(0, 0, 0));
+        Assert.Contains("自检阶段已锁定哨兵控制模式", feedbacks[^1].Message);
+        Assert.Empty(transport.Calls);
+
+        // Heavy (robot 1): modifying melee/ranged succeeds and preserves original sentryControl (1).
+        store.SelectRobot(1, TeamSide.Red);
+        Assert.True(commands.SendPerformanceSelection(2, 0, 0));
+        Assert.Equal("SendPerformanceSelection:2:0:1", transport.Calls[^1]);
+        Assert.Contains("自检阶段已锁定哨兵控制模式，仅可修改发射/底盘体系", feedbacks[^1].Message);
+
+        // Stage 3/4/5: locked completely for all robots.
+        foreach (var lockedStage in new[] { 3, 4, 5 })
+        {
+            store.UpdateGameStatus(1, 1, currentStage: lockedStage, remainingSeconds: 5, stageElapsedSeconds: 0, false, 255, 255);
+            transport.Calls.Clear();
+            store.SelectRobot(3, TeamSide.Red);
+            Assert.False(commands.SendPerformanceSelection(1, 2, 1));
+            store.SelectRobot(1, TeamSide.Red);
+            Assert.False(commands.SendPerformanceSelection(1, 0, 1));
+            store.SelectRobot(7, TeamSide.Red);
+            Assert.False(commands.SendPerformanceSelection(0, 0, 1));
+            Assert.Empty(transport.Calls);
+        }
+    }
+
     private sealed class DeferredMarkerTransport : ICommandTransport
     {
         public bool IsLive => true;

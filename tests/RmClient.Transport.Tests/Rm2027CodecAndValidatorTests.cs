@@ -328,6 +328,40 @@ public sealed class Rm2027CodecAndValidatorTests
         Assert.Equal(1u, perfCmd.SentryControl);
     }
 
+    [Fact]
+    public void TryBuildMapClickDistinguishesTeamWithAndWithoutSentry()
+    {
+        Assert.True(Rm2027UplinkBuilder.TryBuildMapClick(
+            new NormalizedPoint(0.5f, 0.5f),
+            MapMarkerKind.Attack,
+            TerminalCommands.TeamReceiverExcludeSentry,
+            TeamSide.Red,
+            out var excludeSentryCmd,
+            out var err1), err1);
+        Assert.Equal(1u, excludeSentryCmd.IsSendAll);
+        Assert.Equal(new byte[7], excludeSentryCmd.RobotId.ToByteArray());
+
+        Assert.True(Rm2027UplinkBuilder.TryBuildMapClick(
+            new NormalizedPoint(0.5f, 0.5f),
+            MapMarkerKind.Defend,
+            TerminalCommands.TeamReceiver,
+            TeamSide.Red,
+            out var includeSentryCmd,
+            out var err2), err2);
+        Assert.Equal(2u, includeSentryCmd.IsSendAll);
+        Assert.Equal(new byte[7], includeSentryCmd.RobotId.ToByteArray());
+
+        Assert.True(Rm2027UplinkBuilder.TryBuildMapClick(
+            new NormalizedPoint(0.25f, 0.75f),
+            MapMarkerKind.Alert,
+            receiverId: 3,
+            TeamSide.Blue,
+            out var singleCmd,
+            out var err3), err3);
+        Assert.Equal(0u, singleCmd.IsSendAll);
+        Assert.Equal(new byte[] { 103, 0, 0, 0, 0, 0, 0 }, singleCmd.RobotId.ToByteArray());
+    }
+
     private static RadarInfoToClient BuildNestedRadar()
     {
         var msg = new RadarInfoToClient();

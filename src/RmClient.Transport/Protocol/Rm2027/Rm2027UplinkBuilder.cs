@@ -102,7 +102,11 @@ public static class Rm2027UplinkBuilder
 
         var robotBytes = new byte[Rm2027Validator.MapClickRobotIdBytes];
         uint isSendAll;
-        if (receiverId == TerminalCommands.TeamReceiver)
+        if (receiverId == TerminalCommands.TeamReceiverExcludeSentry)
+        {
+            isSendAll = 1;
+        }
+        else if (receiverId == TerminalCommands.TeamReceiver)
         {
             isSendAll = 2;
         }

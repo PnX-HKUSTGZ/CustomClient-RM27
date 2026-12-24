@@ -799,8 +799,12 @@ public sealed class TerminalStoreTests
             store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
             store.UpdateRobotHealth(TeamSide.Blue, 3, 0, online: true);
             store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
+            store.UpdateRobotPathPlan(1, 100, 50, new[] { 10, -5 }, new[] { 5, 10 }, 7);
             store.SetOutpostSpinStopped(TeamSide.Blue, true);
         }
+
+        RobotPathPlanReceivedEvent? lastPathPlanEvent = null;
+        using var pathSub = store.Bus.Subscribe<RobotPathPlanReceivedEvent>(e => lastPathPlanEvent = e);
 
         PopulateRoundState();
         Assert.NotEmpty(store.State.GetActiveRobot()!.Buffs);
@@ -810,6 +814,7 @@ public sealed class TerminalStoreTests
         Assert.True(store.State.HasInjuryStat);
         Assert.NotEmpty(store.State.SpecialMechanisms);
         Assert.NotEqual(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.Equal(7, store.State.SentryPathPlan.SenderId);
         Assert.True(store.State.Blue.OutpostSpinStopped);
 
         // Cross-round reset (round 1 -> 2).
@@ -821,17 +826,23 @@ public sealed class TerminalStoreTests
         Assert.False(store.State.HasInjuryStat);
         Assert.Empty(store.State.SpecialMechanisms);
         Assert.Equal(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.Equal(RobotPathPlanState.Empty, store.State.SentryPathPlan);
+        Assert.NotNull(lastPathPlanEvent);
+        Assert.Equal(0, lastPathPlanEvent!.SenderId);
+        Assert.Empty(lastPathPlanEvent.OffsetX);
         Assert.False(store.State.Blue.OutpostSpinStopped);
 
         // Return from settlement/in-match back to preparation stage (stage 5 -> 1) resets state as well.
         store.UpdateGameStatus(2, 3, 5, 0, 10, false, 1, 1);
         PopulateRoundState();
+        Assert.Equal(7, store.State.SentryPathPlan.SenderId);
         store.UpdateGameStatus(2, 3, 1, 180, 0, false, 255, 255);
         Assert.Empty(store.State.GetActiveRobot()!.Buffs);
         Assert.False(store.State.HasPenalty);
         Assert.False(store.State.HasInjuryStat);
         Assert.Empty(store.State.SpecialMechanisms);
         Assert.Equal(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.Equal(RobotPathPlanState.Empty, store.State.SentryPathPlan);
         Assert.False(store.State.Blue.OutpostSpinStopped);
     }
 
@@ -845,6 +856,7 @@ public sealed class TerminalStoreTests
         Assert.Equal(4, heavy.Level);
 
         Assert.Equal("黄牌警告", DomainLabels.FormatPenaltyType(1));
+        Assert.Equal("双方黄牌", DomainLabels.FormatPenaltyType(2));
         Assert.Equal("红牌罚下", DomainLabels.FormatPenaltyType(3));
         Assert.Equal("超功率/热量判罚", DomainLabels.FormatPenaltyType(5));
         Assert.Equal("指令执行成功", DomainLabels.FormatSentryResultCode(0));

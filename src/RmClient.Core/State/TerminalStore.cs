@@ -636,6 +636,18 @@ public sealed partial class TerminalStore
             Bus.Publish(new TeamCoordinationUpdatedEvent(State.TeamCoordination));
         }
 
+        var pathPlan = State.SentryPathPlan;
+        if (pathPlan.Intention != 0
+            || pathPlan.StartX != 0
+            || pathPlan.StartY != 0
+            || pathPlan.SenderId != 0
+            || pathPlan.OffsetX.Length > 0
+            || pathPlan.OffsetY.Length > 0)
+        {
+            State.SentryPathPlan = RobotPathPlanState.Empty;
+            Bus.Publish(new RobotPathPlanReceivedEvent(0, 0, 0, Array.Empty<int>(), Array.Empty<int>(), 0));
+        }
+
         SetOutpostSpinStopped(TeamSide.Red, false);
         SetOutpostSpinStopped(TeamSide.Blue, false);
     }

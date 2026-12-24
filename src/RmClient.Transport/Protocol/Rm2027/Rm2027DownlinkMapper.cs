@@ -682,6 +682,11 @@ public static class Rm2027DownlinkMapper
             return ($"{area}阵地 · {control.Item1}", control.Item2);
         }
 
+        if (eventId == 1)
+        {
+            return FormatKillEvent(param);
+        }
+
         var suffix = param.Length == 0 ? string.Empty : $"（{param}）";
         var tone = eventId switch
         {
@@ -693,7 +698,6 @@ public static class Rm2027DownlinkMapper
         };
         var text = eventId switch
         {
-            1 => FormatKillEvent(param),
             2 when param == "11" => "R 前哨被摧毁",
             2 when param == "111" => "B 前哨被摧毁",
             2 => $"前哨被摧毁{suffix}",
@@ -703,8 +707,22 @@ public static class Rm2027DownlinkMapper
             6 => $"B 前哨阵地控制变更{suffix}",
             7 => $"R 基地阵地控制变更{suffix}",
             8 => $"B 基地阵地控制变更{suffix}",
-            9 => $"飞镖命中事件{suffix}",
-            10 => $"对方飞镖闸门状态变化{suffix}",
+            9 => param switch
+            {
+                "1" => "飞镖命中前哨站",
+                "2" => "飞镖命中固定目标",
+                "3" => "飞镖命中随机固定目标",
+                "4" => "飞镖命中随机移动目标",
+                "5" => "飞镖命中基地末端移动目标",
+                _ => $"飞镖命中事件{suffix}",
+            },
+            10 => param switch
+            {
+                "0" => "对方飞镖闸门：已关闭",
+                "1" => "对方飞镖闸门：开启中",
+                "2" => "对方飞镖闸门：已开启",
+                _ => $"对方飞镖闸门状态变化{suffix}",
+            },
             11 => $"基地受到攻击{suffix}",
             12 => $"对方前哨停止旋转{suffix}",
             13 => $"对方基地护甲展开{suffix}",
@@ -728,23 +746,62 @@ public static class Rm2027DownlinkMapper
         return (text, tone);
     }
 
-    private static string FormatKillEvent(string param)
+    private static (string Text, FloatingEventTone Tone) FormatKillEvent(string param)
     {
         if (param.Length == 0)
         {
-            return "击杀事件";
+            return ("击杀事件", FloatingEventTone.Neutral);
         }
         if (int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out var singleId))
         {
-            return $"击杀事件（{DomainLabels.FormatRobotProtocolId(singleId)}）";
+            return ($"击杀：{DomainLabels.FormatRobotProtocolId(singleId)}", ToneFromProtocolId(singleId));
         }
-        var parts = param.Split(new[] { ',', ':', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var parts = param.Split(
+            new[] { ",", ":", ";", "/", "->", " " },
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 2
             && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var killerId)
             && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var victimId))
         {
-            return $"击杀事件（{DomainLabels.FormatRobotProtocolId(killerId)} 击杀 {DomainLabels.FormatRobotProtocolId(victimId)}）";
+            return (
+                $"{DomainLabels.FormatRobotProtocolId(killerId)} 击杀 {DomainLabels.FormatRobotProtocolId(victimId)}",
+                ToneFromProtocolId(killerId));
         }
-        return $"击杀事件（{param}）";
+        var inferredTone = InferKillToneFromText(param);
+        var formatted = param.Contains("击杀", StringComparison.Ordinal) ? param : $"击杀：{param}";
+        return (formatted, inferredTone);
+    }
+
+    private static FloatingEventTone ToneFromProtocolId(int protocolId) => protocolId switch
+    {
+        >= 1 and <= 11 => FloatingEventTone.Red,
+        >= 101 and <= 111 => FloatingEventTone.Blue,
+        _ => FloatingEventTone.Neutral,
+    };
+
+    private static FloatingEventTone InferKillToneFromText(string param)
+    {
+        var redIndex = FindFirstSideMarker(param, "红方", "red");
+        var blueIndex = FindFirstSideMarker(param, "蓝方", "blue");
+        if (redIndex >= 0 && (blueIndex < 0 || redIndex < blueIndex))
+        {
+            return FloatingEventTone.Red;
+        }
+        if (blueIndex >= 0 && (redIndex < 0 || blueIndex < redIndex))
+        {
+            return FloatingEventTone.Blue;
+        }
+        return FloatingEventTone.Neutral;
+    }
+
+    private static int FindFirstSideMarker(string text, string zhMarker, string enMarker)
+    {
+        var zhIdx = text.IndexOf(zhMarker, StringComparison.Ordinal);
+        var enIdx = text.IndexOf(enMarker, StringComparison.OrdinalIgnoreCase);
+        if (zhIdx < 0)
+        {
+            return enIdx;
+        }
+        return enIdx < 0 ? zhIdx : Math.Min(zhIdx, enIdx);
     }
 }

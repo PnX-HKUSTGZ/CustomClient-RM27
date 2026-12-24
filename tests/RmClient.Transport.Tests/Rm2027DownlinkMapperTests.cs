@@ -12,10 +12,26 @@ namespace RmClient.Transport.Tests;
 public sealed class Rm2027DownlinkMapperTests
 {
     [Theory]
+    [InlineData(1, "3,104", "红方 3号 步兵 击杀 蓝方 4号 步兵", FloatingEventTone.Red)]
+    [InlineData(1, "101:3", "蓝方 1号 重装 击杀 红方 3号 步兵", FloatingEventTone.Blue)]
+    [InlineData(1, "103", "击杀：蓝方 3号 步兵", FloatingEventTone.Blue)]
+    [InlineData(1, "蓝方 1号 击杀 红方 3号", "蓝方 1号 击杀 红方 3号", FloatingEventTone.Blue)]
+    [InlineData(1, "Red 3 killed Blue 4", "击杀：Red 3 killed Blue 4", FloatingEventTone.Red)]
+    [InlineData(1, "", "击杀事件", FloatingEventTone.Neutral)]
     [InlineData(5, "4", "R 前哨阵地 · 蓝方完全控制", FloatingEventTone.Blue)]
     [InlineData(6, "1", "B 前哨阵地 · 红方临时控制", FloatingEventTone.Red)]
     [InlineData(7, "2", "R 基地阵地 · 蓝方临时控制", FloatingEventTone.Blue)]
     [InlineData(8, "2", "B 基地阵地 · 红方临时控制", FloatingEventTone.Red)]
+    [InlineData(9, "1", "飞镖命中前哨站", FloatingEventTone.Negative)]
+    [InlineData(9, "2", "飞镖命中固定目标", FloatingEventTone.Negative)]
+    [InlineData(9, "3", "飞镖命中随机固定目标", FloatingEventTone.Negative)]
+    [InlineData(9, "4", "飞镖命中随机移动目标", FloatingEventTone.Negative)]
+    [InlineData(9, "5", "飞镖命中基地末端移动目标", FloatingEventTone.Negative)]
+    [InlineData(9, "custom", "飞镖命中事件（custom）", FloatingEventTone.Negative)]
+    [InlineData(10, "0", "对方飞镖闸门：已关闭", FloatingEventTone.Neutral)]
+    [InlineData(10, "1", "对方飞镖闸门：开启中", FloatingEventTone.Neutral)]
+    [InlineData(10, "2", "对方飞镖闸门：已开启", FloatingEventTone.Neutral)]
+    [InlineData(10, "异常", "对方飞镖闸门状态变化（异常）", FloatingEventTone.Neutral)]
     [InlineData(15, "0", "装配成功", FloatingEventTone.Positive)]
     [InlineData(15, "2", "装配超时", FloatingEventTone.Negative)]
     [InlineData(15, "99", "装配结果（99）", FloatingEventTone.Neutral)]
@@ -26,6 +42,52 @@ public sealed class Rm2027DownlinkMapperTests
         var entry = Assert.Single(store.State.FloatingEvents);
         Assert.Equal(text, entry.Text);
         Assert.Equal(tone, entry.Tone);
+    }
+
+    [Fact]
+    public void RadarRetainsInvalidZeroSamplesInEventForGhostClearing()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        RadarPositionsUpdatedEvent? latest = null;
+        using var sub = store.Bus.Subscribe<RadarPositionsUpdatedEvent>(e => latest = e);
+
+        var frameWithEnemy = new RadarInfoToClient();
+        for (var i = 0; i < 8; i++)
+        {
+            frameWithEnemy.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
+            {
+                TargetPosX = i == 0 ? 1400u : 0u,
+                TargetPosY = i == 0 ? 750u : 0u,
+                IsHighLight = i == 0 ? 2u : 0u,
+            });
+        }
+        Rm2027DownlinkMapper.Apply(store, frameWithEnemy);
+        Assert.NotNull(latest);
+        Assert.Equal(8, latest!.Targets.Length);
+        Assert.True(latest.Targets[0].IsValid);
+        Assert.All(latest.Targets[1..], sample =>
+        {
+            Assert.False(sample.IsValid);
+            Assert.Equal(NormalizedPoint.Zero, sample.Position);
+        });
+
+        // Enemy disappears (0, 0): RadarPositionsUpdatedEvent must still include invalid entry so ArenaMap clears ghost.
+        var frameLost = new RadarInfoToClient();
+        for (var i = 0; i < 8; i++)
+        {
+            frameLost.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
+            {
+                TargetPosX = 0u,
+                TargetPosY = 0u,
+                IsHighLight = 0u,
+            });
+        }
+        Rm2027DownlinkMapper.Apply(store, frameLost);
+        Assert.Equal(8, latest.Targets.Length);
+        Assert.Equal(TeamSide.Blue, latest.Targets[0].Team);
+        Assert.Equal(1, latest.Targets[0].RobotId);
+        Assert.False(latest.Targets[0].IsValid);
+        Assert.Equal(NormalizedPoint.Zero, latest.Targets[0].Position);
     }
 
     [Fact]

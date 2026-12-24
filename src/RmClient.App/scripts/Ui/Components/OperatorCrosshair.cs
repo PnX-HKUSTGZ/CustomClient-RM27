@@ -11,12 +11,37 @@ namespace RmClient.App.Ui.Components;
 public partial class OperatorCrosshair : Control
 {
     private static readonly Vector2[] CardinalDirections = { Vector2.Left, Vector2.Right, Vector2.Up, Vector2.Down };
+    private static readonly Vector2[] DiagonalDirections =
+    {
+        new(-1f, -1f),
+        new(1f, -1f),
+        new(-1f, 1f),
+        new(1f, 1f),
+    };
+    private const float HitFlashDuration = 0.25f;
 
     private bool _hasValue;
     private float _displayHeat;
     private float _heatRatio;
     private bool _showHeatRing = true;
+    private bool _lowAmmoWarning;
+    private float _hitFlashRemaining;
     private string _runeHintText = string.Empty;
+
+    [Export]
+    public bool LowAmmoWarning
+    {
+        get => _lowAmmoWarning;
+        set
+        {
+            if (_lowAmmoWarning == value)
+            {
+                return;
+            }
+            _lowAmmoWarning = value;
+            QueueRedraw();
+        }
+    }
 
     [Export]
     public bool ShowHeatRing
@@ -89,6 +114,7 @@ public partial class OperatorCrosshair : Control
     public override void _Ready()
     {
         MouseFilter = MouseFilterEnum.Ignore;
+        SetProcess(false);
         Resized += QueueRedraw;
         VisibilityChanged += OnVisibilityChanged;
     }
@@ -97,6 +123,28 @@ public partial class OperatorCrosshair : Control
     {
         Resized -= QueueRedraw;
         VisibilityChanged -= OnVisibilityChanged;
+    }
+
+    public void TriggerHitFlash()
+    {
+        _hitFlashRemaining = HitFlashDuration;
+        SetProcess(true);
+        QueueRedraw();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_hitFlashRemaining <= 0f)
+        {
+            SetProcess(false);
+            return;
+        }
+        _hitFlashRemaining = MathF.Max(0f, _hitFlashRemaining - (float)delta);
+        if (_hitFlashRemaining <= 0f)
+        {
+            SetProcess(false);
+        }
+        QueueRedraw();
     }
 
     public void SnapToValue()
@@ -117,7 +165,10 @@ public partial class OperatorCrosshair : Control
     {
         var center = Size * 0.5f;
         var shade = new Color(0.02f, 0.03f, 0.045f, 0.7f);
-        var ink = new Color(0.93f, 0.95f, 0.97f, 0.92f);
+        var hitAlpha = _hitFlashRemaining > 0f ? _hitFlashRemaining / HitFlashDuration : 0f;
+        var ink = hitAlpha > 0f
+            ? new Color(0.93f, 0.95f, 0.97f, 0.92f).Lerp(UiKit.Red.Lightened(0.22f), hitAlpha * 0.85f)
+            : new Color(0.93f, 0.95f, 0.97f, 0.92f);
 
         var frame = new Rect2(center - new Vector2(150f, 96f), new Vector2(300f, 192f));
         UiKit.DrawBrackets(this, frame, new Color(1f, 1f, 1f, 0.1f), 18f, 1f);
@@ -128,6 +179,16 @@ public partial class OperatorCrosshair : Control
         {
             DrawLine(center + direction * 36f, center + direction * 51f, shade, 5f);
             DrawLine(center + direction * 36f, center + direction * 51f, ink, 2.2f);
+        }
+
+        if (hitAlpha > 0f)
+        {
+            var hitColor = new Color(UiKit.Red.Lightened(0.25f), 0.9f * hitAlpha);
+            foreach (var diag in DiagonalDirections)
+            {
+                var dir = diag.Normalized();
+                DrawLine(center + dir * 24f, center + dir * 35f, hitColor, 2.4f);
+            }
         }
 
         DrawRect(new Rect2(center - new Vector2(2.5f, 2.5f), new Vector2(5f, 5f)), UiKit.Accent);
@@ -181,6 +242,27 @@ public partial class OperatorCrosshair : Control
                 -1,
                 warningFontSize,
                 UiKit.Red.Lightened(0.28f));
+        }
+
+        if (_lowAmmoWarning)
+        {
+            var font = UiKit.Font();
+            const string lowAmmoText = "▲ 低弹";
+            const int lowAmmoFontSize = 13;
+            var textSize = font.GetStringSize(lowAmmoText, HorizontalAlignment.Left, -1, lowAmmoFontSize);
+            var pillWidth = textSize.X + 16f;
+            const float pillHeight = 22f;
+            var pillRect = new Rect2(center.X - 96f - pillWidth, center.Y - pillHeight * 0.5f, pillWidth, pillHeight);
+            DrawRect(pillRect, new Color(0.24f, 0.08f, 0.04f, 0.86f));
+            DrawRect(pillRect, new Color(UiKit.Gold, 0.90f), false, 1.2f);
+            DrawString(
+                font,
+                new Vector2(pillRect.Position.X + 8f, pillRect.Position.Y + 15.5f),
+                lowAmmoText,
+                HorizontalAlignment.Left,
+                -1,
+                lowAmmoFontSize,
+                UiKit.Gold.Lightened(0.22f));
         }
 
         if (!string.IsNullOrEmpty(_runeHintText))

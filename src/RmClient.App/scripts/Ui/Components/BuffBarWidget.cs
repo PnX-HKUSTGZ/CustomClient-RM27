@@ -146,7 +146,7 @@ public partial class BuffBarWidget : Control
         badge.AddChild(content);
 
         var icon = CreateInlineLabel(ResolveGlyph(entry), 13, accent);
-        var name = CreateInlineLabel(ResolveDisplayName(entry), 13, isDebuff ? DebuffOrangeRed.Lightened(0.22f) : UiKit.Text);
+        var isVulnerable = entry.BuffType == 2 && entry.BuffLevel < 0;
         var levelText = FormatLevel(entry.BuffType, entry.BuffLevel);
         var durationText = isPermanent ? "永久" : $"{Math.Max(entry.LeftTimeSeconds, 0)}s";
         var durationColor = isPermanent
@@ -155,10 +155,18 @@ public partial class BuffBarWidget : Control
         var duration = CreateInlineLabel(durationText, 12, durationColor);
 
         content.AddChild(icon);
-        content.AddChild(name);
-        if (levelText.Length > 0)
+        if (isVulnerable)
         {
-            content.AddChild(CreateInlineLabel(levelText, 13, accent.Lightened(0.18f)));
+            content.AddChild(CreateInlineLabel($"{Math.Abs(entry.BuffLevel)}% 易伤", 13, DebuffOrangeRed.Lightened(0.22f)));
+        }
+        else
+        {
+            var name = CreateInlineLabel(ResolveDisplayName(entry), 13, isDebuff ? DebuffOrangeRed.Lightened(0.22f) : UiKit.Text);
+            content.AddChild(name);
+            if (levelText.Length > 0)
+            {
+                content.AddChild(CreateInlineLabel(levelText, 13, accent.Lightened(0.18f)));
+            }
         }
         content.AddChild(duration);
 
@@ -180,7 +188,7 @@ public partial class BuffBarWidget : Control
     }
 
     public static bool IsPermanent(RobotBuffEntry entry) =>
-        entry.MaxTimeSeconds <= 0 && entry.BuffLevel != 0;
+        entry.MaxTimeSeconds <= 0 && entry.LeftTimeSeconds <= 0;
 
     public static bool IsDebuff(RobotBuffEntry entry) =>
         entry.BuffLevel < 0;
@@ -195,18 +203,23 @@ public partial class BuffBarWidget : Control
 
     public static string FormatLevel(int buffType, int buffLevel) => buffType switch
     {
-        1 or 2 or 4 or 5 => $"{buffLevel:+0;-0;0}%",
-        3 => $"{buffLevel}x",
-        6 => buffLevel > 1 ? $"Lv.{buffLevel}" : "可用",
-        7 => buffLevel > 1 ? $"Lv.{buffLevel}" : "预备",
+        1 or 5 => $"{buffLevel:+0;-0;0}%",
+        2 => buffLevel < 0 ? $"{Math.Abs(buffLevel)}%" : $"{buffLevel:+0;-0;0}%",
+        3 or 4 => Math.Abs(buffLevel) <= 10 ? $"{buffLevel}x" : $"{buffLevel:+0;-0;0}%",
+        6 => buffLevel > 1 ? $"{buffLevel}发" : "可用",
+        7 => buffLevel > 1 ? "生效" : "预备",
         _ => $"{buffLevel:+0;-0;0}",
     };
 
     public static string FormatSummaryItem(RobotBuffEntry entry)
     {
+        var duration = IsPermanent(entry) ? "永久" : $"{Math.Max(entry.LeftTimeSeconds, 0)}s";
+        if (entry.BuffType == 2 && entry.BuffLevel < 0)
+        {
+            return $"{Math.Abs(entry.BuffLevel)}% 易伤 ({duration})";
+        }
         var name = ResolveDisplayName(entry);
         var level = FormatLevel(entry.BuffType, entry.BuffLevel);
-        var duration = IsPermanent(entry) ? "永久" : $"{Math.Max(entry.LeftTimeSeconds, 0)}s";
         var sep = entry.BuffType is 6 or 7 ? " " : string.Empty;
         return $"{name}{sep}{level} ({duration})";
     }

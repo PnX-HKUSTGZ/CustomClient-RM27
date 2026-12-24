@@ -22,6 +22,7 @@ public partial class RobotCard : Button
     private RobotState? _robot;
     private bool _selected;
     private bool _isLiveMode;
+    private bool _isEnemy;
     private int _penaltyType;
     private string _drawSignature = string.Empty;
     private readonly Vector2[] _plateScratch = new Vector2[4];
@@ -121,9 +122,10 @@ public partial class RobotCard : Button
         };
     }
 
-    public void UpdateRobot(RobotState value, bool active, bool isLiveMode = false, int penaltyType = 0)
+    public void UpdateRobot(RobotState value, bool active, bool isLiveMode = false, int penaltyType = 0, bool isEnemy = false)
     {
         _isLiveMode = isLiveMode;
+        _isEnemy = isEnemy;
         if (_isLiveMode && _hoverAmount > 0f)
         {
             UiMotion.Cancel(this, "hover");
@@ -141,7 +143,7 @@ public partial class RobotCard : Button
         {
             MouseDefaultCursorShape = nextCursor;
         }
-        var signature = $"{value.Id}|{value.Title}|{_side}|{value.HasHealthSample}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Level}|{value.Online}|{value.IsInvincible}|{value.IsPenalized}|{penaltyType}|{active}";
+        var signature = $"{value.Id}|{value.Title}|{_side}|{value.HasHealthSample}|{value.Health}|{value.MaxHealth}|{value.Ammo}|{value.Level}|{value.Online}|{value.FieldState}|{value.IsInvincible}|{value.IsPenalized}|{penaltyType}|{active}|{isLiveMode}|{isEnemy}";
         _robot = value;
         _penaltyType = penaltyType;
         RobotId = value.Id;
@@ -187,6 +189,7 @@ public partial class RobotCard : Button
         }
 
         var online = _robot is null || _robot.Online;
+        var isNotDeployed = _isLiveMode && _robot is { FieldState: 0, Online: false };
         var isDead = online && _robot is { IsDead: true };
         var isAerial = RobotId == 6;
         var isDimmed = !online || isDead;
@@ -219,7 +222,9 @@ public partial class RobotCard : Button
         var font = UiKit.Font();
         var textLeft = iconLeft + PixelIconWidth + 10f;
         var barWidth = MathF.Max(0f, w - textLeft - 72f);
-        var levelTag = _robot is { HasExperience: true, Level: > 1 } ? $" L{_robot.Level}" : string.Empty;
+        var levelTag = _robot is { Level: > 0 } && (_robot.HasExperience || _robot.Id == 1)
+            ? $" Lv.{_robot.Level}"
+            : string.Empty;
         var baseName = $"{RobotTitle} {RobotId}{levelTag}";
         var baseNameSize = font.GetStringSize(baseName, HorizontalAlignment.Left, -1, 16);
         var (penaltyText, penaltyColor) = FormatPenaltyBadge(_robot?.IsPenalized == true, _penaltyType);
@@ -253,12 +258,15 @@ public partial class RobotCard : Button
             tagCursorX += font.GetStringSize(tagParts[i].Text, HorizontalAlignment.Left, -1, 13).X;
         }
 
-        var ammoText = $"≡ {_robot?.Ammo ?? 0}";
-        var ammoSize = font.GetStringSize(ammoText, HorizontalAlignment.Left, -1, 12);
-        if (baseNameSize.X + totalTagsWidth + ammoSize.X + 4f <= barWidth)
+        if (!_isEnemy)
         {
-            var ammoX = _side == "red" ? textLeft + barWidth - ammoSize.X : w - textLeft - barWidth;
-            DrawString(font, new Vector2(ammoX, h * 0.42f), ammoText, HorizontalAlignment.Left, -1, 12, UiKit.Muted);
+            var ammoText = $"≡ {_robot?.Ammo ?? 0}";
+            var ammoSize = font.GetStringSize(ammoText, HorizontalAlignment.Left, -1, 12);
+            if (baseNameSize.X + totalTagsWidth + ammoSize.X + 4f <= barWidth)
+            {
+                var ammoX = _side == "red" ? textLeft + barWidth - ammoSize.X : w - textLeft - barWidth;
+                DrawString(font, new Vector2(ammoX, h * 0.42f), ammoText, HorizontalAlignment.Left, -1, 12, UiKit.Muted);
+            }
         }
 
         var barY = h * 0.58f;
@@ -269,13 +277,15 @@ public partial class RobotCard : Button
 
         if (isAerial)
         {
-            var (statusLabel, shortStatus, statusColor) = !online
-                ? ("● 离线", "离线", UiKit.Dim)
-                : isDead
-                    ? ("✕ 不可用", "停用", UiKit.Red)
-                    : _robot is { Ammo: > 0 }
-                        ? ("▲ 空中支援", "支援", UiKit.Cyan)
-                        : ("● 在线待命", "在线", UiKit.Green);
+            var (statusLabel, shortStatus, statusColor) = isNotDeployed
+                ? ("● 未上场", "未上场", UiKit.Dim)
+                : !online
+                    ? ("● 离线", "离线", UiKit.Dim)
+                    : isDead
+                        ? ("✕ 不可用", "停用", UiKit.Red)
+                        : _robot is { Ammo: > 0 }
+                            ? ("▲ 空中支援", "支援", UiKit.Cyan)
+                            : ("● 在线待命", "在线", UiKit.Green);
 
             var pillRect = new Rect2(barX, barY - 4f, barWidth, 16f);
             DrawRect(pillRect, new Color(statusColor.Darkened(0.75f), 0.72f));
@@ -313,7 +323,13 @@ public partial class RobotCard : Button
                 DrawRect(new Rect2(barX - 1f, barY - 1f, barWidth + 2f, 9f), UiKit.Gold, false, 1.5f);
             }
 
-            if (!online)
+            if (isNotDeployed)
+            {
+                valueText = "未上场";
+                valueColor = UiKit.Dim;
+                valueFontSize = 15;
+            }
+            else if (!online)
             {
                 valueText = "离线";
                 valueColor = UiKit.Dim;

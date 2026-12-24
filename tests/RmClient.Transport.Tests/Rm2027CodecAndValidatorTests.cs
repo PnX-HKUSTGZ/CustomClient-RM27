@@ -37,24 +37,44 @@ public sealed class Rm2027CodecAndValidatorTests
     {
         IMessage[] invalid =
         [
-            new GlobalUnitStatus { RobotHealth = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } },
-            new RadarInfoToClient { RadarSingleRobotInfo = { new RadarInfoToClient.Types.RadarSingleRobotInfo() } },
-            new MapClickInfo { RobotId = ByteString.CopyFrom(new byte[6]) },
+            new MapClickInfo { RobotId = ByteString.CopyFrom(new byte[8]) },
             new GlobalSpecialMechanism { MechanismId = { 3, 4 }, MechanismTimeSec = { -8 } },
             new CustomByteBlock { Data = ByteString.CopyFrom(new byte[301]) },
         ];
         foreach (var bad in invalid)
         {
-            Assert.False(Rm2027Codec.TryDecodeDownlink(bad.Descriptor.Name, bad.ToByteArray(),
+            var payload = bad.ToByteArray();
+            Assert.False(Rm2027Codec.TryDecodeDownlink(bad.Descriptor.Name, payload,
                 RadarWireFormat.NestedMessage, out var decoded, out var error));
             Assert.Null(decoded);
-            Assert.NotEmpty(error);
+            Assert.Contains(bad.Descriptor.Name, error);
+            Assert.Contains(Convert.ToHexString(payload.AsSpan(0, Math.Min(payload.Length, 16))), error);
         }
-        var flat = new RmRadarFlat.RadarInfoToClient { RadarSingleRobotInfo = { 10, 20, 0 } };
-        Assert.False(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.RadarInfoToClient, flat.ToByteArray(),
-            RadarWireFormat.FlatPackedUint32, out _, out _));
+
+        // Malformed flat radar (not a multiple of 3) fails both flat and nested fallback.
+        var badFlat = new RmRadarFlat.RadarInfoToClient { RadarSingleRobotInfo = { 10, 20 } };
+        Assert.False(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.RadarInfoToClient, badFlat.ToByteArray(),
+            RadarWireFormat.FlatPackedUint32, out _, out var radarErr));
+        Assert.Contains(Rm2027Topics.RadarInfoToClient, radarErr);
+
+        // Server boundary/partial downlink shapes are accepted without dropping the frame.
+        Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.GlobalUnitStatus,
+            new GlobalUnitStatus { RobotHealth = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } }.ToByteArray(),
+            RadarWireFormat.NestedMessage, out _, out _));
         Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.GlobalUnitStatus,
             new GlobalUnitStatus { TotalCPAlly = 45 }.ToByteArray(), RadarWireFormat.NestedMessage, out _, out _));
+        Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.RadarInfoToClient,
+            new RadarInfoToClient { RadarSingleRobotInfo = { new RadarInfoToClient.Types.RadarSingleRobotInfo { TargetPosX = 100, TargetPosY = 200 } } }.ToByteArray(),
+            RadarWireFormat.NestedMessage, out _, out _));
+        Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.RadarInfoToClient,
+            new RmRadarFlat.RadarInfoToClient { RadarSingleRobotInfo = { 10, 20, 0 } }.ToByteArray(),
+            RadarWireFormat.FlatPackedUint32, out _, out _));
+        Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.MapClickInfo,
+            new MapClickInfo { RobotId = ByteString.CopyFrom(new byte[6]) }.ToByteArray(),
+            RadarWireFormat.NestedMessage, out _, out _));
+        Assert.True(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.MapClickInfo,
+            new MapClickInfo { IsSendAll = 0, RobotId = ByteString.Empty }.ToByteArray(),
+            RadarWireFormat.NestedMessage, out _, out _));
     }
 
     [Fact]
@@ -152,6 +172,30 @@ public sealed class Rm2027CodecAndValidatorTests
         Assert.Equal(1000u, flatResult.RadarSingleRobotInfo[0].TargetPosX);
         Assert.Equal(850u, flatResult.RadarSingleRobotInfo[7].TargetPosY);
         Assert.Equal(1u, flatResult.RadarSingleRobotInfo[7].IsHighLight);
+
+        // Automatic fallback: Nested config receiving Flat payload.
+        Assert.True(Rm2027Codec.TryDecodeDownlink(
+            Rm2027Topics.RadarInfoToClient,
+            flat.ToByteArray(),
+            RadarWireFormat.NestedMessage,
+            out var fallbackFromNested,
+            out var nestedFallbackErr), nestedFallbackErr);
+        var fallbackFlatResult = Assert.IsType<RadarInfoToClient>(fallbackFromNested);
+        Assert.Equal(8, fallbackFlatResult.RadarSingleRobotInfo.Count);
+        Assert.Equal(1000u, fallbackFlatResult.RadarSingleRobotInfo[0].TargetPosX);
+        Assert.Equal(850u, fallbackFlatResult.RadarSingleRobotInfo[7].TargetPosY);
+
+        // Automatic fallback: Flat config receiving Nested payload.
+        Assert.True(Rm2027Codec.TryDecodeDownlink(
+            Rm2027Topics.RadarInfoToClient,
+            nested.ToByteArray(),
+            RadarWireFormat.FlatPackedUint32,
+            out var fallbackFromFlat,
+            out var flatFallbackErr), flatFallbackErr);
+        var fallbackNestedResult = Assert.IsType<RadarInfoToClient>(fallbackFromFlat);
+        Assert.Equal(8, fallbackNestedResult.RadarSingleRobotInfo.Count);
+        Assert.Equal(1400u, fallbackNestedResult.RadarSingleRobotInfo[0].TargetPosX);
+        Assert.Equal(890u, fallbackNestedResult.RadarSingleRobotInfo[7].TargetPosY);
     }
 
     [Fact]
@@ -160,9 +204,21 @@ public sealed class Rm2027CodecAndValidatorTests
         var corrupted = new byte[] { 0xFF, 0xFF, 0xFF, 0x01 };
         Assert.False(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.GameStatus, corrupted, RadarWireFormat.NestedMessage, out var msg, out var error));
         Assert.Null(msg);
-        Assert.NotEmpty(error);
+        Assert.Contains(Rm2027Topics.GameStatus, error);
+        Assert.Contains("FFFFFF01", error);
 
-        Assert.False(Rm2027Codec.TryDecodeDownlink("UnknownTopic", Array.Empty<byte>(), RadarWireFormat.NestedMessage, out _, out _));
+        var longCorrupted = new byte[24];
+        for (var i = 0; i < longCorrupted.Length; i++)
+        {
+            longCorrupted[i] = (byte)(0xA0 + i);
+        }
+        Assert.False(Rm2027Codec.TryDecodeDownlink(Rm2027Topics.GameStatus, longCorrupted, RadarWireFormat.NestedMessage, out _, out var longErr));
+        Assert.Contains(Rm2027Topics.GameStatus, longErr);
+        Assert.Contains("A0A1A2A3A4A5A6A7A8A9AAABACADAEAF...", longErr);
+
+        Assert.False(Rm2027Codec.TryDecodeDownlink("UnknownTopic", Array.Empty<byte>(), RadarWireFormat.NestedMessage, out _, out var unknownErr));
+        Assert.Contains("UnknownTopic", unknownErr);
+        Assert.Contains("<empty>", unknownErr);
     }
 
     [Fact]
@@ -193,10 +249,12 @@ public sealed class Rm2027CodecAndValidatorTests
         Assert.False(Rm2027Validator.Validate(new SentryCtrlCommand { CommandId = 2 }).IsValid);
         Assert.True(Rm2027Validator.Validate(new SentryCtrlCommand { CommandId = 3 }).IsValid);
 
-        // GlobalUnitStatus: empty or 8 robot_health elements.
-        var badUnit = new GlobalUnitStatus();
-        badUnit.RobotHealth.Add(100);
-        Assert.False(Rm2027Validator.Validate(badUnit).IsValid);
+        // Downlink GlobalUnitStatus and MapClickInfo accept server boundary sizes.
+        var partialUnit = new GlobalUnitStatus();
+        partialUnit.RobotHealth.Add(100);
+        Assert.True(Rm2027Validator.Validate(partialUnit).IsValid);
+        Assert.True(Rm2027Validator.Validate(new MapClickInfo { RobotId = ByteString.CopyFrom(new byte[7]) }).IsValid);
+        Assert.False(Rm2027Validator.Validate(new MapClickInfo { RobotId = ByteString.CopyFrom(new byte[8]) }).IsValid);
 
         // Rm2027Ids rejects reserved RM2027 robot IDs 2 and 102.
         Assert.True(Rm2027Ids.IsReservedRobotId(2));

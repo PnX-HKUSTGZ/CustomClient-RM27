@@ -12,6 +12,7 @@ using Google.Protobuf;
 using RmClient.Core.Commands;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Commands;
+using RmClient.Core.Events.Runtime;
 using RmClient.Core.Events.Tactical;
 using RmClient.Core.Settings;
 using RmClient.Core.State;
@@ -188,14 +189,15 @@ public sealed class Rm2027MqttTelemetrySourceTests
         await WaitUntilAsync(() => source.IsConnected, TimeSpan.FromSeconds(5));
         dispatcher.Drain();
 
-        // Repeated malformed payloads must increment DecodeErrors but rate-limit system log entries.
+        // Repeated malformed payloads must increment DecodeErrors but rate-limit diagnostic log entries without polluting match Events.
         for (var i = 0; i < 10; i++)
         {
             fakeClient.EmitMessage(Rm2027Topics.GameStatus, new byte[] { 0xFF, 0xFF, 0xFF, 0x01 });
         }
         Assert.Equal(10, source.DecodeErrors);
         dispatcher.Drain();
-        Assert.Equal(1, store.State.Events.Count(e => e.Contains("MQTT 解码失败")));
+        Assert.Equal(1, store.State.DiagnosticLogs.Count(e => e.Contains("MQTT 解码失败") && e.Contains(Rm2027Topics.GameStatus) && e.Contains("FFFFFF01")));
+        Assert.DoesNotContain(store.State.Events, e => e.Contains("MQTT 解码失败", StringComparison.Ordinal) || e.Contains("MQTT 已连接", StringComparison.Ordinal));
 
         // Flood stream queue then enqueue a priority command; priority command must drain ahead of stream items.
         fakeClient.HoldNextPublish();
@@ -234,11 +236,13 @@ public sealed class Rm2027MqttTelemetrySourceTests
 
         await SendFailingBurstAsync();
         Assert.Equal(1, CountFailureLogs());
+        Assert.DoesNotContain(store.State.Events, e => e.Contains("MQTT 发送失败", StringComparison.Ordinal));
         Assert.Empty(feedbacks);
 
         now += 5.0;
         await SendFailingBurstAsync();
         Assert.Equal(2, CountFailureLogs());
+        Assert.DoesNotContain(store.State.Events, e => e.Contains("MQTT 发送失败", StringComparison.Ordinal));
         Assert.Empty(feedbacks);
 
         async Task SendFailingBurstAsync()
@@ -257,7 +261,7 @@ public sealed class Rm2027MqttTelemetrySourceTests
             Assert.Equal(errorsBefore + 8, source.PublishErrors);
         }
 
-        int CountFailureLogs() => store.State.Events.Count(e => e.Contains("MQTT 发送失败", StringComparison.Ordinal));
+        int CountFailureLogs() => store.State.DiagnosticLogs.Count(e => e.Contains("MQTT 发送失败", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -827,6 +831,46 @@ public sealed class Rm2027MqttTelemetrySourceTests
         src.Stop();
         Assert.False(src.IsRunning);
         Assert.False(src.IsConnected);
+    }
+
+    [Fact]
+    public async Task MqttDiagnosticsAreIsolatedFromMatchEventsAndBounded()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        var diagEvents = new List<string>();
+        using var sub = store.Bus.Subscribe<DiagnosticLogAppendedEvent>(e => diagEvents.Add(e.Message));
+        var dispatcher = new RecordingDispatcher();
+        using var fake = new FakeMqttAdapter { FailNextConnects = 1 };
+        using var src = new Rm2027MqttTelemetrySource(
+            store,
+            dispatcher,
+            new MqttTransportOptions { InitialReconnectDelayMs = 50, MaxReconnectDelayMs = 100 },
+            fake);
+
+        src.Start();
+        await WaitUntilAsync(() => src.IsConnected, TimeSpan.FromSeconds(5));
+        dispatcher.Drain();
+
+        fake.EmitMessage(Rm2027Topics.Event, new Event { EventId = 4 }.ToByteArray());
+        fake.EmitMessage(Rm2027Topics.GameStatus, new byte[] { 0xFF, 0xFF, 0xFF, 0x01 });
+        dispatcher.Drain();
+
+        Assert.Contains(store.State.Events, e => e.Contains("能量机关已激活"));
+        Assert.DoesNotContain(store.State.Events, e =>
+            e.Contains("MQTT 连接失败", StringComparison.Ordinal)
+            || e.Contains("MQTT 已连接", StringComparison.Ordinal)
+            || e.Contains("MQTT 解码失败", StringComparison.Ordinal));
+        Assert.Contains(store.State.DiagnosticLogs, e => e.Contains("MQTT 连接失败"));
+        Assert.Contains(store.State.DiagnosticLogs, e => e.Contains("MQTT 已连接"));
+        Assert.Contains(store.State.DiagnosticLogs, e => e.Contains("MQTT 解码失败") && e.Contains("FFFFFF01"));
+        Assert.Equal(store.State.DiagnosticLogs.Count, diagEvents.Count);
+
+        for (var i = 0; i < TerminalStore.MaxDiagnosticLogs + 25; i++)
+        {
+            store.AppendDiagnosticLog($"diag-{i}");
+        }
+        Assert.Equal(TerminalStore.MaxDiagnosticLogs, store.State.DiagnosticLogs.Count);
+        Assert.Equal($"diag-{TerminalStore.MaxDiagnosticLogs + 24}", store.State.DiagnosticLogs[^1]);
     }
 
     [Fact]

@@ -59,9 +59,9 @@ public static class Rm2027Validator
                 return ValidationResult.Ok();
 
             case MapClickInfo m:
-                if (m.RobotId.Length != MapClickRobotIdBytes && !(m.IsSendAll != 0 && m.RobotId.Length == 0))
+                if (m.RobotId.Length > MapClickRobotIdBytes)
                 {
-                    return ValidationResult.Fail($"MapClickInfo.robot_id length {m.RobotId.Length} must be {MapClickRobotIdBytes} bytes (§2.2.17)");
+                    return ValidationResult.Fail($"MapClickInfo.robot_id length {m.RobotId.Length} exceeds {MapClickRobotIdBytes} bytes (§2.2.17)");
                 }
                 return ValidationResult.Ok();
 
@@ -122,18 +122,8 @@ public static class Rm2027Validator
             case GlobalSpecialMechanism m when m.MechanismId.Count != m.MechanismTimeSec.Count:
                 return ValidationResult.Fail("GlobalSpecialMechanism IDs and times must be paired (§2.2.6)");
 
-            case GlobalUnitStatus m:
-                if (m.RobotHealth.Count != 0 && m.RobotHealth.Count != GlobalUnitRobotHealthCount)
-                {
-                    return ValidationResult.Fail($"GlobalUnitStatus.robot_health count {m.RobotHealth.Count} must be 0 or {GlobalUnitRobotHealthCount} (§2.2.4)");
-                }
-                return ValidationResult.Ok();
-
-            case RadarInfoToClient m:
-                if (m.RadarSingleRobotInfo.Count != 0 && m.RadarSingleRobotInfo.Count != RadarTargetCount)
-                {
-                    return ValidationResult.Fail($"RadarInfoToClient.radar_single_robot_info count {m.RadarSingleRobotInfo.Count} must be 0 or {RadarTargetCount} (§2.2.19)");
-                }
+            case GlobalUnitStatus:
+            case RadarInfoToClient:
                 return ValidationResult.Ok();
 
             case DartCommand m:

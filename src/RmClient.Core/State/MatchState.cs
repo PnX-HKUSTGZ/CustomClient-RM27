@@ -130,6 +130,7 @@ public sealed class MatchState
     public bool BigShooterFault { get; set; }
     public Dictionary<string, bool> StaleTopics { get; } = new(StringComparer.Ordinal);
     public List<string> Events { get; } = new();
+    public List<string> DiagnosticLogs { get; } = new();
     public string RobotMessage { get; set; } = "就绪";
     public string ConnectionLabel { get; set; } = "未连接";
     public bool IsConnected { get; set; }

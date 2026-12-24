@@ -56,16 +56,18 @@ public static class Rm2027Codec
         out IMessage? message,
         out string error)
     {
-        if (!TryParseDownlink(topic, payload, radarWireFormat, out message, out error) || message is null)
+        if (!TryParseDownlink(topic, payload, radarWireFormat, out message, out var parseError) || message is null)
         {
+            error = FormatDownlinkError(topic, parseError, payload);
             return false;
         }
         var validation = Rm2027Validator.Validate(message);
         if (validation.IsValid)
         {
+            error = string.Empty;
             return true;
         }
-        error = validation.Error;
+        error = FormatDownlinkError(topic, validation.Error, payload);
         message = null;
         return false;
     }
@@ -150,54 +152,215 @@ public static class Rm2027Codec
                     message = SentryCtrlResult.Parser.ParseFrom(payload);
                     return true;
                 default:
-                    error = $"Unknown downlink topic: {topic}";
+                    error = "Unknown downlink topic";
                     return false;
             }
         }
         catch (InvalidProtocolBufferException ex)
         {
-            error = topic == Rm2027Topics.RadarInfoToClient
-                ? $"Protobuf parse failed for {topic} (check nested/flat radar wire format): {ex.Message}"
-                : $"Protobuf parse failed for {topic}: {ex.Message}";
+            error = $"Protobuf parse failed: {ex.Message}";
             return false;
         }
     }
 
     private static bool TryDecodeRadar(
         ReadOnlySpan<byte> payload,
-        RadarWireFormat radarWireFormat,
+        RadarWireFormat preferredFormat,
         out IMessage? message,
         out string error)
     {
-        error = string.Empty;
-        if (radarWireFormat == RadarWireFormat.NestedMessage)
+        if (payload.IsEmpty)
         {
-            message = RadarInfoToClient.Parser.ParseFrom(payload);
+            message = new RadarInfoToClient();
+            error = string.Empty;
             return true;
         }
 
-        var flat = RmRadarFlat.RadarInfoToClient.Parser.ParseFrom(payload);
-        var values = flat.RadarSingleRobotInfo;
-        if (values.Count % 3 != 0)
+        if (TryDecodeRadarWithFormat(payload, preferredFormat, out var decoded, out var primaryError))
         {
-            message = null;
-            error = $"Protobuf parse failed for {Rm2027Topics.RadarInfoToClient} (check nested/flat radar wire format): Flat uint32 count {values.Count} is not a multiple of 3.";
-            return false;
+            message = decoded;
+            error = string.Empty;
+            return true;
         }
 
-        var nested = new RadarInfoToClient();
-        var count = values.Count / 3;
-        for (var i = 0; i < count; i++)
+        var fallbackFormat = preferredFormat == RadarWireFormat.NestedMessage
+            ? RadarWireFormat.FlatPackedUint32
+            : RadarWireFormat.NestedMessage;
+        if (TryDecodeRadarWithFormat(payload, fallbackFormat, out decoded, out var fallbackError))
         {
-            var offset = i * 3;
-            nested.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
-            {
-                TargetPosX = values[offset],
-                TargetPosY = values[offset + 1],
-                IsHighLight = values[offset + 2],
-            });
+            message = decoded;
+            error = string.Empty;
+            return true;
         }
-        message = nested;
-        return true;
+
+        message = null;
+        error = $"Radar decode failed for {preferredFormat} ({primaryError}) and fallback {fallbackFormat} ({fallbackError})";
+        return false;
+    }
+
+    private static bool TryDecodeRadarWithFormat(
+        ReadOnlySpan<byte> payload,
+        RadarWireFormat wireFormat,
+        out RadarInfoToClient? message,
+        out string error)
+    {
+        return wireFormat == RadarWireFormat.NestedMessage
+            ? TryDecodeRadarNested(payload, out message, out error)
+            : TryDecodeRadarFlat(payload, out message, out error);
+    }
+
+    private static bool TryDecodeRadarNested(
+        ReadOnlySpan<byte> payload,
+        out RadarInfoToClient? message,
+        out string error)
+    {
+        message = null;
+        error = string.Empty;
+        try
+        {
+            if (!HasStrictNestedRadarWireShape(payload))
+            {
+                error = "payload wire tags do not match nested RadarSingleRobotInfo structure";
+                return false;
+            }
+            var parsed = RadarInfoToClient.Parser.ParseFrom(payload);
+            if (parsed.RadarSingleRobotInfo.Count == 0)
+            {
+                error = "nested format produced 0 entries from non-empty payload";
+                return false;
+            }
+            message = parsed;
+            return true;
+        }
+        catch (InvalidProtocolBufferException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private static bool TryDecodeRadarFlat(
+        ReadOnlySpan<byte> payload,
+        out RadarInfoToClient? message,
+        out string error)
+    {
+        message = null;
+        error = string.Empty;
+        try
+        {
+            if (CountField1LengthDelimitedChunks(payload) > 1)
+            {
+                error = "multiple field-1 length-delimited chunks indicate nested format";
+                return false;
+            }
+            var flat = RmRadarFlat.RadarInfoToClient.Parser.ParseFrom(payload);
+            var values = flat.RadarSingleRobotInfo;
+            if (values.Count == 0)
+            {
+                error = "flat format produced 0 uint32 values from non-empty payload";
+                return false;
+            }
+            if (values.Count % 3 != 0)
+            {
+                error = $"flat uint32 count {values.Count} is not a multiple of 3";
+                return false;
+            }
+
+            var nested = new RadarInfoToClient();
+            var count = values.Count / 3;
+            for (var i = 0; i < count; i++)
+            {
+                var offset = i * 3;
+                var highlight = values[offset + 2];
+                if (highlight > 2u)
+                {
+                    error = $"flat highlight value {highlight} at index {i} exceeds expected range 0..2";
+                    return false;
+                }
+                nested.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
+                {
+                    TargetPosX = values[offset],
+                    TargetPosY = values[offset + 1],
+                    IsHighLight = highlight,
+                });
+            }
+            message = nested;
+            return true;
+        }
+        catch (InvalidProtocolBufferException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private static bool HasStrictNestedRadarWireShape(ReadOnlySpan<byte> payload)
+    {
+        var input = new CodedInputStream(payload.ToArray());
+        var foundEntry = false;
+        uint tag;
+        while ((tag = input.ReadTag()) != 0)
+        {
+            var fieldNumber = WireFormat.GetTagFieldNumber(tag);
+            var wireType = WireFormat.GetTagWireType(tag);
+            if (fieldNumber != 1)
+            {
+                input.SkipLastField();
+                continue;
+            }
+            if (wireType != WireFormat.WireType.LengthDelimited)
+            {
+                return false;
+            }
+            foundEntry = true;
+            var entryBytes = input.ReadBytes();
+            var subInput = new CodedInputStream(entryBytes.ToByteArray());
+            uint subTag;
+            while ((subTag = subInput.ReadTag()) != 0)
+            {
+                var subField = WireFormat.GetTagFieldNumber(subTag);
+                var subWire = WireFormat.GetTagWireType(subTag);
+                if (subField is < 1 or > 3 || subWire != WireFormat.WireType.Varint)
+                {
+                    return false;
+                }
+                _ = subInput.ReadUInt32();
+            }
+        }
+        return foundEntry;
+    }
+
+    private static int CountField1LengthDelimitedChunks(ReadOnlySpan<byte> payload)
+    {
+        var input = new CodedInputStream(payload.ToArray());
+        var count = 0;
+        uint tag;
+        while ((tag = input.ReadTag()) != 0)
+        {
+            if (WireFormat.GetTagFieldNumber(tag) == 1
+                && WireFormat.GetTagWireType(tag) == WireFormat.WireType.LengthDelimited)
+            {
+                count++;
+            }
+            input.SkipLastField();
+        }
+        return count;
+    }
+
+    private static string FormatDownlinkError(string topic, string reason, ReadOnlySpan<byte> payload)
+    {
+        var preview = FormatPayloadHexPreview(payload);
+        return $"[{topic}] {reason} (len={payload.Length}, hex={preview})";
+    }
+
+    private static string FormatPayloadHexPreview(ReadOnlySpan<byte> payload)
+    {
+        if (payload.IsEmpty)
+        {
+            return "<empty>";
+        }
+        var count = Math.Min(payload.Length, 16);
+        var hex = Convert.ToHexString(payload[..count]);
+        return payload.Length > count ? $"{hex}..." : hex;
     }
 }

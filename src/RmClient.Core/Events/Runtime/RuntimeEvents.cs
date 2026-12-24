@@ -17,3 +17,5 @@ public sealed record PeripheralInputReceivedEvent(string PeripheralId, string Ch
 public sealed record PeripheralFaultEvent(string PeripheralId, string Message) : IDomainEvent;
 
 public sealed record TelemetryTopicStalenessChangedEvent(string Topic, bool IsStale) : IDomainEvent;
+
+public sealed record DiagnosticLogAppendedEvent(string Message) : IDomainEvent;

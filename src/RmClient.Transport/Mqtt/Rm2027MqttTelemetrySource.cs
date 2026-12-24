@@ -690,7 +690,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
                         catch (Exception ex)
                         {
                             PostIfSessionActive(sessionId, () =>
-                                _store.AppendSystemEvent($"MQTT 订阅失败，准备重试：{ex.Message}"));
+                                _store.AppendDiagnosticLog($"MQTT 订阅失败，准备重试：{ex.Message}"));
                             await Task.Delay(500, token).ConfigureAwait(false);
                         }
                     }
@@ -740,7 +740,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
                         ReconcileStoreStaleness();
                         _store.SetConnectionStatus($"MQTT · 已连接 ({_options.Host}:{_options.Port} · ID {_options.ClientId})", true);
                         _store.SetModuleStatus("custom_terminal", true);
-                        _store.AppendSystemEvent($"MQTT 已连接 {_options.Host}:{_options.Port} (clientId={_options.ClientId})，已订阅 {Rm2027Topics.DownlinkTopics.Count} 条下行指令。");
+                        _store.AppendDiagnosticLog($"MQTT 已连接 {_options.Host}:{_options.Port} (clientId={_options.ClientId})，已订阅 {Rm2027Topics.DownlinkTopics.Count} 条下行指令。");
                     });
 
                     using var reg = token.Register(() => signal.TrySetCanceled(token));
@@ -778,7 +778,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
                     {
                         _store.SetConnectionStatus($"MQTT · 重连中 ({delayMs / 1000.0:F1}s)", false);
                         _store.SetModuleStatus("custom_terminal", false);
-                        _store.AppendSystemEvent($"MQTT 连接失败：{ex.Message}");
+                        _store.AppendDiagnosticLog($"MQTT 连接失败：{ex.Message}");
                     });
                     try
                     {
@@ -1061,7 +1061,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
         PostIfSessionActive(sessionId, () =>
         {
             var text = $"{reason} ({item.Topic} · {PublishLabel(item)})";
-            _store.AppendSystemEvent(text);
+            _store.AppendDiagnosticLog(text);
             if (item.IsDiscrete)
             {
                 _store.Bus.Publish(new CommandFeedbackEvent(text, false));
@@ -1094,7 +1094,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             Interlocked.Increment(ref _decodeErrors);
             if (ShouldLogTopicError(_lastDecodeErrorLogAt, topic))
             {
-                PostIfSessionAndConnectionActive(sessionId, connGen, () => _store.AppendSystemEvent($"MQTT 解码失败：{error}"));
+                PostIfSessionAndConnectionActive(sessionId, connGen, () => _store.AppendDiagnosticLog($"MQTT 解码失败：{error}"));
             }
             return;
         }
@@ -1146,7 +1146,7 @@ public sealed class Rm2027MqttTelemetrySource : ITelemetrySource, ICommandTransp
             ReconcileStoreStaleness();
             _store.SetConnectionStatus("MQTT · 断开重连中", false);
             _store.SetModuleStatus("custom_terminal", false);
-            _store.AppendSystemEvent($"MQTT 连接断开（{reason}），准备自动重连。");
+            _store.AppendDiagnosticLog($"MQTT 连接断开（{reason}），准备自动重连。");
         });
     }
 

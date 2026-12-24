@@ -14,6 +14,7 @@ namespace RmClient.Core.State;
 public sealed partial class TerminalStore
 {
     public const int MaxEvents = 50;
+    public const int MaxDiagnosticLogs = 100;
     public const int MaxFloatingEvents = 12;
     public const double DefaultInvincibleWindowSeconds = 5.0;
     private const float FloatTolerance = 0.0001f;
@@ -298,6 +299,21 @@ public sealed partial class TerminalStore
             State.Events.RemoveAt(0);
         }
         Bus.Publish(new SystemEventAppendedEvent(clean));
+    }
+
+    public void AppendDiagnosticLog(string message)
+    {
+        var clean = message?.Trim() ?? string.Empty;
+        if (clean.Length == 0)
+        {
+            return;
+        }
+        State.DiagnosticLogs.Add(clean);
+        while (State.DiagnosticLogs.Count > MaxDiagnosticLogs)
+        {
+            State.DiagnosticLogs.RemoveAt(0);
+        }
+        Bus.Publish(new DiagnosticLogAppendedEvent(clean));
     }
 
     /// <summary>

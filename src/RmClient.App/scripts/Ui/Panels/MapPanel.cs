@@ -17,13 +17,14 @@ namespace RmClient.App.Ui.Panels;
 public partial class MapPanel : TerminalPanel
 {
     private const int SentryRobotId = 7;
+    private const int TeamBroadcastIncludeSentryOption = -2;
 
     private ArenaMap _map = null!;
     private OptionButton _kind = null!;
     private OptionButton _receiver = null!;
     private OptionButton _enemyTargetChoice = null!;
     private readonly List<int> _receiverIds = new();
-    private static readonly int[] EnemyTargetIds = { 0, 1, 3, 4, 6, 7 };
+    private static readonly int[] EnemyTargetIds = { 0, 1, 3, 4, 5, 6, 7 };
     private int _receiverId = TerminalCommands.TeamReceiver;
     private int _selectedEnemyId;
     private Label _note = null!;
@@ -44,7 +45,7 @@ public partial class MapPanel : TerminalPanel
     private NormalizedPoint _lastMarkerPos = new(0.5f, 0.5f);
 
     public ArenaMap ArenaMapView => _map;
-    public int SelectedReceiverId => _forwardToSentry ? SentryRobotId : _receiverId;
+    public int SelectedReceiverId => ResolveCommandReceiverId(_receiverId, _forwardToSentry);
     public int SelectedEnemyTargetId => _selectedEnemyId;
     public IReadOnlyList<int> ReceiverIds => _receiverIds;
     public bool IsSentryMode => _sentryMode;
@@ -73,6 +74,7 @@ public partial class MapPanel : TerminalPanel
         area.AddChild(_map);
         UiKit.SetRect(_map, 1f, 1f, 1068f, 586f);
         _map.MarkerRequested += OnMarkerRequested;
+        _map.EnemyTargetClicked += OnEnemyTargetClicked;
         _map.GuiInput += OnMapGuiInput;
 
         var section = Body.GetNode<Control>("MarkerControls");
@@ -88,7 +90,7 @@ public partial class MapPanel : TerminalPanel
         _commanderBadge = TextAt(_markerContainer, string.Empty, new Rect2(12f, 74f, 192f, 18f), 11, UiKit.Gold);
         _commanderBadge.Visible = false;
         TextAt(_markerContainer, "接收目标", new Rect2(12f, 94f, 192f, 22f), 15);
-        _receiver = ChoiceAt(_markerContainer, new[] { "全队广播" }, new Rect2(12f, 118f, 192f, 34f), OnSelectReceiver);
+        _receiver = ChoiceAt(_markerContainer, new[] { "全队广播（不含哨兵）" }, new Rect2(12f, 118f, 192f, 34f), OnSelectReceiver);
 
         TextAt(_markerContainer, "锁定敌方目标", new Rect2(12f, 156f, 192f, 22f), 15);
         string[] enemyItems =
@@ -97,6 +99,7 @@ public partial class MapPanel : TerminalPanel
             "敌方 1号 重装",
             "敌方 3号 步兵",
             "敌方 4号 步兵",
+            "敌方 5号 步兵",
             "敌方 6号 空中系统",
             "敌方 7号 哨兵",
         };
@@ -153,7 +156,7 @@ public partial class MapPanel : TerminalPanel
         ButtonAt(_sentryContainer, "强化防御", new Rect2(112f, 306f, 92f, 34f), () => RequestSentryCmd(11, "哨兵强化防御姿态"));
         ButtonAt(_sentryContainer, "移动姿态", new Rect2(12f, 346f, 92f, 34f), () => RequestSentryCmd(9, "哨兵切换移动姿态"));
         ButtonAt(_sentryContainer, "强化移动", new Rect2(112f, 346f, 92f, 34f), () => RequestSentryCmd(12, "哨兵强化移动姿态"));
-        var sentryNote = TextAt(_sentryContainer, "自动哨兵每次干预额外消耗 50 金币。", new Rect2(12f, 392f, 192f, 54f), 13, UiKit.Muted);
+        var sentryNote = TextAt(_sentryContainer, "自动模式下 50 金币消耗已包含在各指令总金额中；半自动模式免费。", new Rect2(12f, 392f, 192f, 68f), 13, UiKit.Muted);
         sentryNote.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         sentryNote.VerticalAlignment = VerticalAlignment.Top;
 
@@ -168,6 +171,7 @@ public partial class MapPanel : TerminalPanel
         if (IsInstanceValid(_map))
         {
             _map.MarkerRequested -= OnMarkerRequested;
+            _map.EnemyTargetClicked -= OnEnemyTargetClicked;
             _map.GuiInput -= OnMapGuiInput;
             _map.MarkersChanged -= OnMarkersChanged;
         }
@@ -200,11 +204,18 @@ public partial class MapPanel : TerminalPanel
         _receiver.Clear();
 
         _receiverIds.Add(TerminalCommands.TeamReceiver);
-        var teamItemText = isCommander
-            ? "指挥手 · 全队广播"
-            : (restricted ? "全队广播（仅指挥手）" : "全队广播");
-        _receiver.AddItem(teamItemText);
+        var excludeItemText = isCommander
+            ? "指挥手 · 全队广播（不含哨兵）"
+            : (restricted ? "全队广播（仅指挥手）" : "全队广播（不含哨兵）");
+        _receiver.AddItem(excludeItemText);
         _receiver.SetItemDisabled(0, restricted);
+
+        _receiverIds.Add(TeamBroadcastIncludeSentryOption);
+        var includeItemText = isCommander
+            ? "指挥手 · 全队广播（含哨兵）"
+            : (restricted ? "全队广播含哨兵（仅指挥手）" : "全队广播（含哨兵）");
+        _receiver.AddItem(includeItemText);
+        _receiver.SetItemDisabled(1, restricted);
 
         foreach (var member in team.Robots)
         {
@@ -218,7 +229,7 @@ public partial class MapPanel : TerminalPanel
         }
 
         var selectedIndex = _receiverIds.IndexOf(previousSelection);
-        if (selectedIndex < 0 || (restricted && _receiverIds[selectedIndex] == TerminalCommands.TeamReceiver))
+        if (selectedIndex < 0 || (restricted && IsBroadcastOption(_receiverIds[selectedIndex])))
         {
             selectedIndex = FindDefaultNonBroadcastIndex();
         }
@@ -269,11 +280,41 @@ public partial class MapPanel : TerminalPanel
         }
     }
 
+    private static bool IsBroadcastOption(int optionId) =>
+        optionId == TerminalCommands.TeamReceiver || optionId == TeamBroadcastIncludeSentryOption;
+
+    /// <summary>
+    /// Resolves the UI receiver option to the TerminalCommands receiver code.
+    /// When TeamReceiverExcludeSentry is merged into TerminalCommands, update the TeamReceiver branch below.
+    /// </summary>
+    private static int ResolveCommandReceiverId(int uiOptionId, bool forwardToSentry)
+    {
+        if (forwardToSentry)
+        {
+            return SentryRobotId;
+        }
+        if (uiOptionId == TeamBroadcastIncludeSentryOption)
+        {
+            return TerminalCommands.TeamReceiver;
+        }
+        if (uiOptionId == TerminalCommands.TeamReceiver)
+        {
+            // TODO(213-wire): return TerminalCommands.TeamReceiverExcludeSentry once merged.
+            return TerminalCommands.TeamReceiver;
+        }
+        return uiOptionId;
+    }
+
     private void UpdateReceiverPicker()
     {
         _forwardToSentry &= _receiverIds.Contains(SentryRobotId);
         _receiver.Disabled = _forwardToSentry;
-        _receiver.Select(_receiverIds.IndexOf(SelectedReceiverId));
+        var displayId = _forwardToSentry ? SentryRobotId : _receiverId;
+        var idx = _receiverIds.IndexOf(displayId);
+        if (idx >= 0)
+        {
+            _receiver.Select(idx);
+        }
     }
 
     private void RequestSentryCmd(int commandId, string label)
@@ -304,7 +345,7 @@ public partial class MapPanel : TerminalPanel
 
     public void SelectReceiverById(int receiverId)
     {
-        if (receiverId == TerminalCommands.TeamReceiver && IsTeamBroadcastRestricted())
+        if (IsBroadcastOption(receiverId) && IsTeamBroadcastRestricted())
         {
             SetFeedback("全队广播仅限指挥手发起。", isError: true);
             var fallbackIdx = FindDefaultNonBroadcastIndex();
@@ -325,7 +366,7 @@ public partial class MapPanel : TerminalPanel
         if (index >= 0 && index < _receiverIds.Count)
         {
             var chosen = _receiverIds[(int)index];
-            if (chosen == TerminalCommands.TeamReceiver && IsTeamBroadcastRestricted())
+            if (IsBroadcastOption(chosen) && IsTeamBroadcastRestricted())
             {
                 SetFeedback("全队广播仅限指挥手发起。", isError: true);
                 var fallbackIdx = FindDefaultNonBroadcastIndex();
@@ -352,7 +393,7 @@ public partial class MapPanel : TerminalPanel
         {
             return sentryIdx;
         }
-        return _receiverIds.Count > 1 ? 1 : 0;
+        return _receiverIds.Count > 2 ? 2 : 0;
     }
 
     private bool IsCommanderClient() => Settings?.Current.IsCommanderClient == true;
@@ -422,16 +463,18 @@ public partial class MapPanel : TerminalPanel
         }
         var receiverId = SelectedReceiverId;
         var targetDesc = _forwardToSentry
-            ? $"当前标点与战术宏均转发给 {receiverId} 号哨兵。"
-            : receiverId == TerminalCommands.TeamReceiver
-                ? "当前接收目标为全队。"
-                : IsTeamBroadcastRestricted()
-                    ? $"全队广播仅限指挥手发起；当前目标 {receiverId} 号。"
-                    : $"当前接收目标为 {receiverId} 号。";
+            ? $"当前标点与战术宏均包含并转发给 {receiverId} 号哨兵。"
+            : _receiverId == TerminalCommands.TeamReceiver
+                ? "当前接收目标为全队（不含哨兵）。"
+                : _receiverId == TeamBroadcastIncludeSentryOption
+                    ? "当前接收目标为全队（含哨兵，自动哨兵可能消耗 50 金币）。"
+                    : IsTeamBroadcastRestricted()
+                        ? $"全队广播仅限指挥手发起；当前目标 {receiverId} 号。"
+                        : $"当前接收目标为 {receiverId} 号。";
         var enemyDesc = _selectedEnemyId > 0
             ? $"\n锁敌标点：敌方 {_selectedEnemyId}号 {MatchTextFormatter.FormatVehicleKind(_selectedEnemyId)} (type=2)"
             : string.Empty;
-        _note.Text = $"左键标记，右键清除本地最近标记（不撤销已发指令）。\n{targetDesc}{enemyDesc}";
+        _note.Text = $"左键标点/点敌锁敌，右键清除本地最近标记。\n{targetDesc}{enemyDesc}";
     }
 
     public override void SetActive(bool active)
@@ -454,18 +497,47 @@ public partial class MapPanel : TerminalPanel
 
     private void OnMarkerRequested(Vector2 position, string kind)
     {
+        SubmitMarkerAt(new NormalizedPoint(position.X, position.Y), kind, _selectedEnemyId);
+    }
+
+    private void OnEnemyTargetClicked(NormalizedPoint position, int enemyId)
+    {
+        var localEnemyId = enemyId >= 100 ? enemyId - 100 : enemyId;
+        var idx = Array.IndexOf(EnemyTargetIds, localEnemyId);
+        if (idx >= 0 && _enemyTargetChoice is not null)
+        {
+            _enemyTargetChoice.Select(idx);
+        }
+        _selectedEnemyId = localEnemyId;
+        UpdateInstructionText();
+        SubmitMarkerAt(position, _map.MarkerKind, localEnemyId);
+    }
+
+    private void SubmitMarkerAt(NormalizedPoint point, string kind, int enemyId)
+    {
         var targetReceiver = SelectedReceiverId;
         if (!IsVisibleInTree() || (targetReceiver != TerminalCommands.TeamReceiver && targetReceiver < 0))
         {
             SetFeedback("没有有效接收目标，未发送。", isError: true);
             return;
         }
-        var point = new NormalizedPoint(position.X, position.Y);
         _lastMarkerPos = point;
         var ascii = _customAscii;
         _customAscii = 0;
         var markerKind = DomainLabels.TryParseMarkerKind(kind, out var parsed) ? parsed : MapMarkerKind.Attack;
-        RunCommand(c => c.SubmitMapMarker(point, markerKind, targetReceiver, _selectedEnemyId, ascii));
+        RunCommand(c => c.SubmitMapMarker(point, markerKind, targetReceiver, enemyId, ascii));
+        ResetEnemyTargetSelection();
+    }
+
+    private void ResetEnemyTargetSelection()
+    {
+        if (_selectedEnemyId == 0 && _enemyTargetChoice is { Selected: 0 })
+        {
+            return;
+        }
+        _selectedEnemyId = 0;
+        _enemyTargetChoice?.Select(0);
+        UpdateInstructionText();
     }
 
     private void SendMacro(TacticalMacroKind macro)

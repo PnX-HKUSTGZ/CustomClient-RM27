@@ -28,6 +28,7 @@ public partial class SupplyPanel : TerminalPanel
     protected override void RegisterEventSubscriptions()
     {
         SubscribeRefresh<ActiveRobotChangedEvent>();
+        SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<CreditsUpdatedEvent>();
         SubscribeRefresh<RobotAmmoUpdatedEvent>();
         SubscribeRefresh<Core.Events.Runtime.ModuleStatusUpdatedEvent>();
@@ -74,9 +75,10 @@ public partial class SupplyPanel : TerminalPanel
 
         int[] fineSteps = Caliber == 17
             ? new[] { -50, -10, 10, 20 }
-            : new[] { -10, -5, 5, 20 };
-        const float fineWidth = 100f;
-        const float fineGap = 8f;
+            : new[] { -10, -5, -2, -1, 1, 2, 5, 10 };
+        var fineWidth = Caliber == 17 ? 100f : 58f;
+        var fineGap = Caliber == 17 ? 8f : 6f;
+        var cursorX = 16f;
         for (var i = 0; i < fineSteps.Length; i++)
         {
             var delta = fineSteps[i];
@@ -84,19 +86,23 @@ public partial class SupplyPanel : TerminalPanel
             var btn = ButtonAt(
                 section,
                 label,
-                new Rect2(16f + i * (fineWidth + fineGap), 208f, fineWidth, 40f),
+                new Rect2(cursorX, 208f, fineWidth, 40f),
                 () => AdjustAmount(delta));
-            if ((Caliber == 17 && delta == 10) || (Caliber != 17 && delta == 5))
+            if ((Caliber == 17 && delta == 10) || (Caliber != 17 && delta == 1))
             {
                 _initialStepButton = btn;
             }
+            cursorX += fineWidth + fineGap;
         }
+        var clearWidth = Caliber == 17 ? 84f : 56f;
         ButtonAt(
             section,
             "清零",
-            new Rect2(16f + 4 * (fineWidth + fineGap), 208f, 84f, 40f),
+            new Rect2(cursorX, 208f, clearWidth, 40f),
             ClearAmount);
+        cursorX += clearWidth + fineGap;
 
+        var inputWidth = Caliber == 17 ? 180f : 142f;
         _customInput = new LineEdit
         {
             Name = "CustomAmountInput",
@@ -106,9 +112,11 @@ public partial class SupplyPanel : TerminalPanel
             FocusMode = FocusModeEnum.All,
         };
         section.AddChild(_customInput);
-        UiKit.SetRect(_customInput, 542f, 208f, 180f, 40f);
+        UiKit.SetRect(_customInput, cursorX, 208f, inputWidth, 40f);
         _customInput.TextSubmitted += OnCustomInputSubmitted;
-        ButtonAt(section, "填入", new Rect2(730f, 208f, 74f, 40f), ApplyCustomInput);
+        cursorX += inputWidth + fineGap;
+        var applyWidth = MathF.Max(60f, 804f - cursorX);
+        ButtonAt(section, "填入", new Rect2(cursorX, 208f, applyWidth, 40f), ApplyCustomInput);
 
         _confirmButton = ButtonAt(section, "兑换 · 需确认", new Rect2(16f, 264f, 788f, 48f), RequestPurchase);
         _confirmButton.AddThemeStyleboxOverride("normal", UiKit.CreateButtonStyle(new Color(0.11f, 0.14f, 0.19f, 0.96f), UiKit.Accent));
@@ -164,6 +172,10 @@ public partial class SupplyPanel : TerminalPanel
             ? sOn
             : (!Store.State.Modules.TryGetValue("shooter", out var legacyOn) || legacyOn);
         var shooterWarn = shooterOnline ? string.Empty : "  |  ⚠ 测速模块离线";
+        var nonMatchStage = Store.State.IsLiveMode && Store.State.CurrentStage != 4;
+        var stageWarn = nonMatchStage
+            ? $"  |  ⚠ 非比赛阶段（{MatchTextFormatter.FormatStage(Store.State.CurrentStage)}）"
+            : string.Empty;
         var insufficient = _amount > 0 && cost > Store.State.Credits;
         var stepInvalid = _amount > 0 && Caliber == 17 && _amount % 10 != 0;
 
@@ -173,18 +185,18 @@ public partial class SupplyPanel : TerminalPanel
 
         if (insufficient)
         {
-            UiKit.SetLabelText(_selection, $"⚠ 余额不足：+{_amount} 发需 {cost} 金币（当前 {Store.State.Credits}）{shooterWarn}");
+            UiKit.SetLabelText(_selection, $"⚠ 余额不足：+{_amount} 发需 {cost} 金币（当前 {Store.State.Credits}）{shooterWarn}{stageWarn}");
             _selection.AddThemeColorOverride("font_color", UiKit.Red);
         }
         else if (stepInvalid)
         {
-            UiKit.SetLabelText(_selection, $"⚠ 17 mm 补弹数量必须为 10 的倍数（当前 {_amount} 发）{shooterWarn}");
+            UiKit.SetLabelText(_selection, $"⚠ 17 mm 补弹数量必须为 10 的倍数（当前 {_amount} 发）{shooterWarn}{stageWarn}");
             _selection.AddThemeColorOverride("font_color", UiKit.Red);
         }
         else
         {
-            UiKit.SetLabelText(_selection, $"本次 +{_amount} 发   ·   预计消耗 {cost} 金币   （{Caliber} mm 单次上限 {TerminalCommands.MaxPurchaseAmount}）{shooterWarn}");
-            _selection.AddThemeColorOverride("font_color", UiKit.Cyan);
+            UiKit.SetLabelText(_selection, $"本次 +{_amount} 发   ·   预计消耗 {cost} 金币   （{Caliber} mm 单次上限 {TerminalCommands.MaxPurchaseAmount}）{shooterWarn}{stageWarn}");
+            _selection.AddThemeColorOverride("font_color", nonMatchStage ? UiKit.Gold : UiKit.Cyan);
         }
 
         if (_customInput is not null && !_customInput.HasFocus())

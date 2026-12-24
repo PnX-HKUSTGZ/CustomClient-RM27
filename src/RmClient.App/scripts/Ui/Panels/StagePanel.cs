@@ -32,6 +32,7 @@ public partial class StagePanel : TerminalPanel
     private bool _dartMode;
     private int _selectedDartTarget = 1;
     private bool _enemyBaseSampled;
+    private bool _syncingDartUi;
     private RuneStatusUpdatedEvent? _lastRuneStatus;
 
     public bool IsDartMode => _dartMode;
@@ -89,12 +90,8 @@ public partial class StagePanel : TerminalPanel
         section.AddChild(_dartContainer);
         _dartContainer.SetAnchorsPreset(LayoutPreset.FullRect);
 
-        TextAt(_dartContainer, "飞镖目标选择 (按 J 键切换目标)", new Rect2(20f, 10f, 360f, 28f), 18, UiKit.Cyan);
-        _dartTargetChoice = ChoiceAt(_dartContainer, DartTargets, new Rect2(20f, 44f, 360f, 40f), idx =>
-        {
-            _selectedDartTarget = (int)idx + 1;
-            RefreshIfReady();
-        });
+        TextAt(_dartContainer, "飞镖目标选择 (J 切目标 / F 开关闸门 / L 确认发射)", new Rect2(20f, 10f, 460f, 28f), 18, UiKit.Cyan);
+        _dartTargetChoice = ChoiceAt(_dartContainer, DartTargets, new Rect2(20f, 44f, 360f, 40f), OnDartTargetSelected);
         _dartStatusLabel = TextAt(_dartContainer, "飞镖闸门：关闭", new Rect2(20f, 96f, 672f, 64f), 16, UiKit.Text);
         _dartStatusLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _dartGateButton = ButtonAt(_dartContainer, "开启飞镖闸门（需二次确认）", new Rect2(20f, 174f, 326f, 44f), OnToggleDartGate);
@@ -129,21 +126,58 @@ public partial class StagePanel : TerminalPanel
         return enemy.OutpostHealth > 0;
     }
 
+    private void OnDartTargetSelected(long idx)
+    {
+        if (_syncingDartUi || Store is null)
+        {
+            return;
+        }
+        var nextTarget = Math.Clamp((int)idx + 1, 1, DartTargets.Length);
+        var changed = nextTarget != _selectedDartTarget || nextTarget != Store.State.Dart.TargetId;
+        _selectedDartTarget = nextTarget;
+        if (changed)
+        {
+            SyncDartTargetCommand(nextTarget);
+        }
+        RefreshIfReady();
+    }
+
+    private void SyncDartTargetCommand(int targetId)
+    {
+        if (Store is null || Store.State.ActiveRobotId is not (6 or 8))
+        {
+            return;
+        }
+        if (targetId == Store.State.Dart.TargetId)
+        {
+            return;
+        }
+        var isOpen = Store.State.Dart.IsOpen;
+        RunCommand(c => c.SendDartCommand(targetId, isOpen, launchConfirm: false));
+    }
+
     public void CycleDartTarget()
     {
         if (Store is null)
         {
             return;
         }
+        int nextTarget;
         if (IsEnemyOutpostAlive(Store.State))
         {
-            _selectedDartTarget = 1;
+            nextTarget = 1;
         }
         else
         {
-            _selectedDartTarget = _selectedDartTarget < 2 || _selectedDartTarget >= DartTargets.Length
+            nextTarget = _selectedDartTarget < 2 || _selectedDartTarget >= DartTargets.Length
                 ? 2
                 : _selectedDartTarget + 1;
+        }
+        var changed = nextTarget != _selectedDartTarget || nextTarget != Store.State.Dart.TargetId;
+        _selectedDartTarget = nextTarget;
+        if (changed)
+        {
+            SyncDartTargetCommand(nextTarget);
         }
         RefreshIfReady();
     }
@@ -152,7 +186,6 @@ public partial class StagePanel : TerminalPanel
     {
         if (!IsVisibleInTree()
             || IsConfirmationOpen
-            || !_dartMode
             || @event is not InputEventKey key
             || !key.Pressed
             || key.Echo
@@ -163,10 +196,43 @@ public partial class StagePanel : TerminalPanel
             return;
         }
         var code = key.PhysicalKeycode != Key.None ? key.PhysicalKeycode : key.Keycode;
-        if (code == Key.J)
+        if (_dartMode)
         {
-            CycleDartTarget();
-            GetViewport().SetInputAsHandled();
+            switch (code)
+            {
+                case Key.J:
+                    CycleDartTarget();
+                    GetViewport().SetInputAsHandled();
+                    break;
+                case Key.F:
+                    OnToggleDartGate();
+                    GetViewport().SetInputAsHandled();
+                    break;
+                case Key.L:
+                    OnLaunchDart();
+                    GetViewport().SetInputAsHandled();
+                    break;
+            }
+            return;
+        }
+
+        if (code is Key.Enter or Key.KpEnter or Key.Space)
+        {
+            var focused = GetViewport()?.GuiGetFocusOwner();
+            if (focused is BaseButton)
+            {
+                if (focused == _actionButton && !_actionButton.Disabled)
+                {
+                    ExecuteAction();
+                    GetViewport().SetInputAsHandled();
+                }
+                return;
+            }
+            if (!_actionButton.Disabled)
+            {
+                ExecuteAction();
+                GetViewport().SetInputAsHandled();
+            }
         }
     }
 
@@ -197,7 +263,15 @@ public partial class StagePanel : TerminalPanel
             var outpostAlive = IsEnemyOutpostAlive(state);
             _selectedDartTarget = outpostAlive ? 1 : Math.Clamp(_selectedDartTarget < 2 ? 2 : _selectedDartTarget, 2, DartTargets.Length);
             var targetIndex = _selectedDartTarget - 1;
-            _dartTargetChoice.Select(targetIndex);
+            _syncingDartUi = true;
+            try
+            {
+                _dartTargetChoice.Select(targetIndex);
+            }
+            finally
+            {
+                _syncingDartUi = false;
+            }
             _dartTargetChoice.Disabled = outpostAlive || !isDartOperator;
 
             var gateOpen = state.Dart.IsOpen;
@@ -228,7 +302,7 @@ public partial class StagePanel : TerminalPanel
                 limitHint = outpostAlive ? "敌方前哨存活，目标锁定为前哨。" : "敌方前哨已摧毁，可按 J 切换基地目标。";
             }
             _dartStatusLabel.Text = $"当前目标：{DartTargets[targetIndex]} · 闸门状态：{gateText} (同步目标 #{state.Dart.TargetId})\n{limitHint}";
-            _dartGateButton.Text = gateOpen ? "关闭飞镖闸门" : "开启飞镖闸门（需二次确认）";
+            _dartGateButton.Text = gateOpen ? "关闭飞镖闸门（需二次确认）" : "开启飞镖闸门（需二次确认）";
             _dartGateButton.Disabled = !isDartOperator;
             _dartLaunchButton.Disabled = !isDartOperator || state.Dart.GateState != 2;
             return;
@@ -302,7 +376,10 @@ public partial class StagePanel : TerminalPanel
         }
         else
         {
-            RunCommand(c => c.SendDartCommand(targetId, open: false, launchConfirm: false));
+            AskConfirmation(
+                $"确认关闭飞镖闸门（当前目标【{DartTargets[targetIndex]}】）？",
+                () => RunCommand(c => c.SendDartCommand(targetId, open: false, launchConfirm: false)),
+                confirmText: "确认关闭");
         }
     }
 

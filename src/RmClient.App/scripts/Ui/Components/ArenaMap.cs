@@ -18,6 +18,7 @@ namespace RmClient.App.Ui.Components;
 public partial class ArenaMap : Control
 {
     public event Action<Vector2, string>? MarkerRequested;
+    public event Action<NormalizedPoint, int>? EnemyTargetClicked;
     public event Action? MarkersChanged;
 
     // Both views must make the same decision even if an echo arrives at the window boundary.
@@ -25,8 +26,12 @@ public partial class ArenaMap : Control
 
     public const int MaxMarkers = 12;
     public const ulong MarkerTtlMs = 12_000;
+    public const ulong RadarTimeoutMs = 5_000;
+    private const ulong BaseHitPulseDurationMs = 2_500;
     internal const ulong EchoWindowMs = 500;
     internal Func<ulong> MarkerClock { get => _markers.NowMs; set => _markers.NowMs = value; }
+
+    private readonly record struct RadarTrackEntry(NormalizedPoint Position, int HighlightState, ulong LastSeenMs);
 
     private enum MarkerSource { None, Local, Remote }
     private readonly record struct Marker(
@@ -206,7 +211,10 @@ public partial class ArenaMap : Control
     private TerminalStore? _store;
     private readonly List<IDisposable> _subscriptions = new();
     private MarkerHistory _markers = new();
-    private readonly HashSet<(TeamSide Side, int RobotId)> _radarHighlighted = new();
+    private readonly Dictionary<(TeamSide Side, int RobotId), RadarTrackEntry> _radarEntries = new();
+    private readonly HashSet<(TeamSide Side, int RobotId)> _radarLost = new();
+    private int _lastAllyBaseHealth = -1;
+    private ulong _baseHitPulseStartMs;
     private bool _hasGeometryHash;
     private ulong _geometryHash;
     private int _geometryAliveCount;
@@ -220,19 +228,78 @@ public partial class ArenaMap : Control
         MapTexture ??= ResourceLoader.Load<Texture2D>("res://assets/reference/arena_map.png");
         MouseDefaultCursorShape = _interactive ? CursorShape.Cross : CursorShape.Arrow;
         MouseFilter = _interactive ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
-        SetProcess(!Engine.IsEditorHint() && _markers.Items.Count > 0);
+        UpdateProcessState();
         Resized += OnMapResized;
         VisibilityChanged += OnVisibilityChanged;
     }
 
     public override void _Process(double delta)
     {
-        if (_markers.Items.Count == 0)
+        var now = MarkerClock();
+        if (_markers.Items.Count > 0)
         {
-            SetProcess(false);
+            _markers.PruneExpired();
+        }
+        var radarExpired = PruneExpiredRadarEntries(now);
+        if (radarExpired)
+        {
+            RefreshGeometryIfChanged();
+        }
+        if (_baseHitPulseStartMs != 0)
+        {
+            if (now >= _baseHitPulseStartMs && now - _baseHitPulseStartMs < BaseHitPulseDurationMs)
+            {
+                if (IsVisibleInTree())
+                {
+                    QueueRedraw();
+                }
+            }
+            else
+            {
+                _baseHitPulseStartMs = 0;
+                if (IsVisibleInTree())
+                {
+                    QueueRedraw();
+                }
+            }
+        }
+        UpdateProcessState();
+    }
+
+    private void UpdateProcessState()
+    {
+        if (!IsNodeReady() || Engine.IsEditorHint())
+        {
             return;
         }
-        _markers.PruneExpired();
+        SetProcess(_markers.Items.Count > 0 || _radarEntries.Count > 0 || _baseHitPulseStartMs != 0);
+    }
+
+    private bool PruneExpiredRadarEntries(ulong now)
+    {
+        if (_radarEntries.Count == 0)
+        {
+            return false;
+        }
+        List<(TeamSide Side, int RobotId)>? expired = null;
+        foreach (var kvp in _radarEntries)
+        {
+            if (now >= kvp.Value.LastSeenMs && now - kvp.Value.LastSeenMs >= RadarTimeoutMs)
+            {
+                expired ??= new List<(TeamSide Side, int RobotId)>();
+                expired.Add(kvp.Key);
+            }
+        }
+        if (expired is null)
+        {
+            return false;
+        }
+        foreach (var key in expired)
+        {
+            _radarEntries.Remove(key);
+            _radarLost.Add(key);
+        }
+        return true;
     }
 
     public override void _ExitTree()
@@ -255,9 +322,22 @@ public partial class ArenaMap : Control
         ClearSubscriptions();
         _store = store;
         var bus = store.Bus;
-        _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ => RefreshGeometryIfChanged()));
+        _lastAllyBaseHealth = store.State.GetTeam(store.State.ActiveTeam).BaseHealth;
+        _baseHitPulseStartMs = 0;
+        _subscriptions.Add(bus.Subscribe<ActiveRobotChangedEvent>(_ =>
+        {
+            _lastAllyBaseHealth = store.State.GetTeam(store.State.ActiveTeam).BaseHealth;
+            _baseHitPulseStartMs = 0;
+            UpdateProcessState();
+            RefreshGeometryIfChanged();
+        }));
+        _subscriptions.Add(bus.Subscribe<BaseHealthUpdatedEvent>(OnBaseHealthUpdated));
         _subscriptions.Add(bus.Subscribe<RobotHealthUpdatedEvent>(_ => RefreshGeometryIfChanged()));
-        _subscriptions.Add(bus.Subscribe<RobotPositionUpdatedEvent>(_ => RefreshGeometryIfChanged()));
+        _subscriptions.Add(bus.Subscribe<RobotPositionUpdatedEvent>(e =>
+        {
+            _radarLost.Remove((e.Team, e.RobotId));
+            RefreshGeometryIfChanged();
+        }));
         _subscriptions.Add(bus.Subscribe<RobotYawUpdatedEvent>(_ => RefreshGeometryIfChanged()));
         _subscriptions.Add(bus.Subscribe<RadarPositionsUpdatedEvent>(OnRadarPositionsUpdated));
         _subscriptions.Add(bus.Subscribe<RobotPathPlanReceivedEvent>(_ =>
@@ -279,25 +359,57 @@ public partial class ArenaMap : Control
         OnMarkersChanged();
         _subscriptions.Add(bus.Subscribe<DemoStateResetEvent>(_ =>
         {
-            _radarHighlighted.Clear();
+            _radarEntries.Clear();
+            _radarLost.Clear();
+            _baseHitPulseStartMs = 0;
+            _lastAllyBaseHealth = store.State.GetTeam(store.State.ActiveTeam).BaseHealth;
             _markers.Clear();
+            UpdateProcessState();
             RefreshGeometryIfChanged();
         }));
-        _radarHighlighted.Clear();
+        _radarEntries.Clear();
+        _radarLost.Clear();
         _hasGeometryHash = false;
+        UpdateProcessState();
         RefreshGeometryIfChanged();
+    }
+
+    private void OnBaseHealthUpdated(BaseHealthUpdatedEvent e)
+    {
+        if (_store is null || e.Side != _store.State.ActiveTeam)
+        {
+            return;
+        }
+        if (_lastAllyBaseHealth > 0 && e.BaseHealth < _lastAllyBaseHealth)
+        {
+            _baseHitPulseStartMs = MarkerClock();
+            UpdateProcessState();
+            if (IsVisibleInTree())
+            {
+                QueueRedraw();
+            }
+        }
+        _lastAllyBaseHealth = e.BaseHealth;
     }
 
     private void OnRadarPositionsUpdated(RadarPositionsUpdatedEvent e)
     {
-        _radarHighlighted.Clear();
+        var now = MarkerClock();
         foreach (var target in e.Targets)
         {
-            if (target.IsValid && target.IsHighlighted)
+            var key = (target.Team, target.RobotId);
+            if (target.IsValid)
             {
-                _radarHighlighted.Add((target.Team, target.RobotId));
+                _radarLost.Remove(key);
+                _radarEntries[key] = new RadarTrackEntry(target.Position, target.HighlightState, now);
+            }
+            else
+            {
+                _radarEntries.Remove(key);
+                _radarLost.Add(key);
             }
         }
+        UpdateProcessState();
         RefreshGeometryIfChanged();
     }
 
@@ -307,10 +419,7 @@ public partial class ArenaMap : Control
         {
             return;
         }
-        if (IsNodeReady() && !Engine.IsEditorHint())
-        {
-            SetProcess(_markers.Items.Count > 0);
-        }
+        UpdateProcessState();
         MarkersChanged?.Invoke();
         if (IsVisibleInTree())
         {
@@ -349,7 +458,16 @@ public partial class ArenaMap : Control
             {
                 var robot = robots[i];
                 var dead = robot.IsDead;
-                if ((dead || (!robot.Online && !robot.HasHealthSample)) && robot.MapPosition == NormalizedPoint.Zero)
+                var isEnemy = side != state.ActiveTeam;
+                if (isEnemy && _radarLost.Contains((side, robot.Id)))
+                {
+                    continue;
+                }
+                var hasRadar = _radarEntries.TryGetValue((side, robot.Id), out var radarEntry);
+                var drawPos = isEnemy && hasRadar && radarEntry.Position.IsInBounds
+                    ? radarEntry.Position
+                    : robot.MapPosition;
+                if ((dead || (!robot.Online && !robot.HasHealthSample)) && drawPos == NormalizedPoint.Zero)
                 {
                     continue;
                 }
@@ -357,17 +475,17 @@ public partial class ArenaMap : Control
                 {
                     aliveCount++;
                 }
-                var qx = (int)MathF.Round(robot.MapPosition.X * 10000f);
-                var qy = (int)MathF.Round(robot.MapPosition.Y * 10000f);
+                var qx = (int)MathF.Round(drawPos.X * 10000f);
+                var qy = (int)MathF.Round(drawPos.Y * 10000f);
                 var yawDeg = (int)MathF.Round(robot.YawDegrees);
-                var highlighted = !dead && _radarHighlighted.Contains((side, robot.Id)) ? 1U : 0U;
+                var highlightState = !dead && hasRadar ? (uint)radarEntry.HighlightState : 0U;
                 hash = MixHash(hash, (uint)side);
                 hash = MixHash(hash, (uint)robot.Id);
                 hash = MixHash(hash, dead ? 0U : 1U);
                 hash = MixHash(hash, unchecked((uint)qx));
                 hash = MixHash(hash, unchecked((uint)qy));
                 hash = MixHash(hash, unchecked((uint)yawDeg));
-                hash = MixHash(hash, highlighted);
+                hash = MixHash(hash, highlightState);
             }
         }
 
@@ -443,6 +561,7 @@ public partial class ArenaMap : Control
             for (var s = 0; s < BothSides.Length; s++)
             {
                 var side = BothSides[s];
+                var isEnemy = side != state.ActiveTeam;
                 var team = state.GetTeam(side);
                 var color = side == TeamSide.Red ? UiKit.Red : UiKit.Blue;
                 var robots = team.Robots;
@@ -450,13 +569,21 @@ public partial class ArenaMap : Control
                 {
                     var robot = robots[i];
                     var dead = robot.IsDead;
-                    if (((dead || (!robot.Online && !robot.HasHealthSample)) && robot.MapPosition == NormalizedPoint.Zero)
-                        || !robot.MapPosition.IsFinite)
+                    if (isEnemy && _radarLost.Contains((side, robot.Id)))
+                    {
+                        continue;
+                    }
+                    var hasRadar = _radarEntries.TryGetValue((side, robot.Id), out var radarEntry);
+                    var drawPos = isEnemy && hasRadar && radarEntry.Position.IsInBounds
+                        ? radarEntry.Position
+                        : robot.MapPosition;
+                    if (((dead || (!robot.Online && !robot.HasHealthSample)) && drawPos == NormalizedPoint.Zero)
+                        || !drawPos.IsFinite)
                     {
                         continue;
                     }
                     var alpha = dead ? 0.35f : 0.92f;
-                    var point = NormalizedToViewPixel(new Vector2(robot.MapPosition.X, robot.MapPosition.Y));
+                    var point = NormalizedToViewPixel(new Vector2(drawPos.X, drawPos.Y));
                     DrawCircle(point, radius + 2f, new Color(0.02f, 0.03f, 0.05f, dead ? 0.35f : 0.75f));
                     DrawCircle(point, radius, new Color(color, alpha));
                     var isActive = side == state.ActiveTeam && robot.Id == state.ActiveRobotId;
@@ -470,9 +597,18 @@ public partial class ArenaMap : Control
                         }
                         DrawLine(point, point + heading, UiKit.Cyan, 2.2f, true);
                     }
-                    if (!dead && _radarHighlighted.Contains((side, robot.Id)))
+                    if (!dead && hasRadar && radarEntry.HighlightState > 0)
                     {
-                        DrawArc(point, radius + 8f, 0f, Mathf.Tau, 24, UiKit.Accent, 2f, true);
+                        if (radarEntry.HighlightState >= 2)
+                        {
+                            var purple = new Color(0.76f, 0.36f, 1.0f, 0.96f);
+                            DrawArc(point, radius + 6f, 0f, Mathf.Tau, 28, purple, 2.2f, true);
+                            DrawArc(point, radius + 11f, 0f, Mathf.Tau, 28, new Color(purple, 0.72f), 1.8f, true);
+                        }
+                        else
+                        {
+                            DrawArc(point, radius + 7f, 0f, Mathf.Tau, 24, UiKit.Gold, 2.2f, true);
+                        }
                     }
                     DrawString(font, point + labelOffset, GetRobotIdLabel(robot.Id), HorizontalAlignment.Left, -1, fontSize, new Color(Colors.White, dead ? 0.5f : 1f));
                     if (!dead && isActive)
@@ -482,8 +618,9 @@ public partial class ArenaMap : Control
                 }
             }
 
+            DrawBaseHitPulse(state.ActiveTeam);
             DrawSentryPathPlan(state.SentryPathPlan);
-            DrawRuneIndicator(state.Rune);
+            DrawRuneIndicator(font, state.Rune);
         }
 
         var markerRadius = Size.X > 600f ? 19f : 11f;
@@ -597,21 +734,116 @@ public partial class ArenaMap : Control
         return NormalizedToViewPixel(new Vector2(nx, ny));
     }
 
-    private void DrawRuneIndicator(RuneState rune)
+    private void DrawBaseHitPulse(TeamSide activeTeam)
+    {
+        if (_baseHitPulseStartMs == 0)
+        {
+            return;
+        }
+        var now = MarkerClock();
+        if (now < _baseHitPulseStartMs || now - _baseHitPulseStartMs >= BaseHitPulseDurationMs)
+        {
+            return;
+        }
+        var t = (float)(now - _baseHitPulseStartMs) / BaseHitPulseDurationMs;
+        var baseNormalized = activeTeam == TeamSide.Red
+            ? new Vector2(0.075f, 0.50f)
+            : new Vector2(0.925f, 0.50f);
+        var center = NormalizedToViewPixel(baseNormalized);
+        var minR = Size.X > 600f ? 22f : 12f;
+        var maxR = Size.X > 600f ? 110f : 56f;
+        var r1 = Mathf.Lerp(minR, maxR, t);
+        var alpha1 = (1f - t) * 0.92f;
+        DrawCircle(center, r1 * 0.45f, new Color(UiKit.Red, (1f - t) * 0.22f));
+        DrawArc(center, r1, 0f, Mathf.Tau, 36, new Color(UiKit.Red, alpha1), Size.X > 600f ? 3.2f : 2.2f, true);
+        if (t > 0.22f)
+        {
+            var t2 = (t - 0.22f) / 0.78f;
+            var r2 = Mathf.Lerp(minR, maxR * 0.85f, t2);
+            var alpha2 = (1f - t2) * 0.75f;
+            DrawArc(center, r2, 0f, Mathf.Tau, 36, new Color(UiKit.Red.Lightened(0.18f), alpha2), Size.X > 600f ? 2.4f : 1.6f, true);
+        }
+    }
+
+    private void DrawRuneIndicator(Font font, RuneState rune)
     {
         if (rune.RuneStatus <= 0)
         {
             return;
         }
-        var center = new Vector2(Size.X * 0.5f, Size.Y * 0.5f);
-        var r = Size.X > 600f ? 14f : 8f;
         var color = rune.RuneStatus switch
         {
             3 => UiKit.Green,
             2 => UiKit.Gold,
             _ => UiKit.Cyan,
         };
-        DrawArc(center, r, 0f, Mathf.Tau, 24, new Color(color, 0.85f), 2f, true);
+        var large = Size.X > 600f;
+        var label = rune.RuneStatus switch
+        {
+            3 => "机关已激活",
+            2 => "机关激活中",
+            _ => "机关待激活",
+        };
+        var fontSize = large ? 13 : 10;
+        var textSize = font.GetStringSize(label, HorizontalAlignment.Left, -1, fontSize);
+        var dotR = large ? 5f : 3.5f;
+        var padX = large ? 10f : 6f;
+        var pillW = textSize.X + dotR * 2f + padX * 2f + 6f;
+        var pillH = large ? 24f : 18f;
+        var pillPos = new Vector2((Size.X - pillW) * 0.5f, large ? 10f : 6f);
+        var pillRect = new Rect2(pillPos, new Vector2(pillW, pillH));
+        DrawRect(pillRect, new Color(0.031f, 0.047f, 0.071f, 0.88f));
+        DrawRect(pillRect, new Color(color, 0.85f), false, 1.2f);
+        var dotCenter = new Vector2(pillPos.X + padX + dotR, pillPos.Y + pillH * 0.5f);
+        DrawArc(dotCenter, dotR, 0f, Mathf.Tau, 16, color, 1.8f, true);
+        DrawString(
+            font,
+            new Vector2(dotCenter.X + dotR + 6f, pillPos.Y + (pillH + fontSize) * 0.5f - 2f),
+            label,
+            HorizontalAlignment.Left,
+            -1,
+            fontSize,
+            color);
+    }
+
+    private bool TryPickEnemyRobot(Vector2 viewPixel, out int enemyId)
+    {
+        enemyId = 0;
+        if (_store is null || Size.X <= 0f || Size.Y <= 0f)
+        {
+            return false;
+        }
+        var state = _store.State;
+        var enemySide = state.ActiveTeam == TeamSide.Red ? TeamSide.Blue : TeamSide.Red;
+        var enemyTeam = state.GetTeam(enemySide);
+        var hitRadius = (Size.X > 600f ? 14f : 8f) + 10f;
+        var bestDistSq = hitRadius * hitRadius;
+        var found = false;
+
+        var robots = enemyTeam.Robots;
+        for (var i = 0; i < robots.Count; i++)
+        {
+            var robot = robots[i];
+            if (robot.IsDead || _radarLost.Contains((enemySide, robot.Id)))
+            {
+                continue;
+            }
+            var hasRadar = _radarEntries.TryGetValue((enemySide, robot.Id), out var radarEntry);
+            var drawPos = hasRadar && radarEntry.Position.IsInBounds ? radarEntry.Position : robot.MapPosition;
+            if ((!robot.Online && !robot.HasHealthSample && drawPos == NormalizedPoint.Zero) || !drawPos.IsFinite)
+            {
+                continue;
+            }
+            var screenPos = NormalizedToViewPixel(new Vector2(drawPos.X, drawPos.Y));
+            var distSq = screenPos.DistanceSquaredTo(viewPixel);
+            if (distSq <= bestDistSq)
+            {
+                bestDistSq = distSq;
+                enemyId = robot.Id >= 100 ? robot.Id - 100 : robot.Id;
+                found = true;
+            }
+        }
+        return found;
     }
 
     public int MarkerCount => _markers.Items.Count;
@@ -641,7 +873,15 @@ public partial class ArenaMap : Control
                 {
                     return;
                 }
-                MarkerRequested?.Invoke(ViewPixelToNormalized(mouse.Position), MarkerKind);
+                var normalized = ViewPixelToNormalized(mouse.Position);
+                if (EnemyTargetClicked is not null && TryPickEnemyRobot(mouse.Position, out var enemyId))
+                {
+                    EnemyTargetClicked.Invoke(new NormalizedPoint(normalized.X, normalized.Y), enemyId);
+                }
+                else
+                {
+                    MarkerRequested?.Invoke(normalized, MarkerKind);
+                }
                 AcceptEvent();
                 break;
             case MouseButton.Right:

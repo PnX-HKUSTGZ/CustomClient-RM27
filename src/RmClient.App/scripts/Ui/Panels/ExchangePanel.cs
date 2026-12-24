@@ -82,6 +82,7 @@ public partial class ExchangePanel : TerminalPanel
     protected override void RegisterEventSubscriptions()
     {
         SubscribeRefresh<ActiveRobotChangedEvent>();
+        SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<CreditsUpdatedEvent>();
         SubscribeRefresh<ModuleStatusUpdatedEvent>();
         SubscribeRefresh<RobotCombatStateUpdatedEvent>();
@@ -306,6 +307,15 @@ public partial class ExchangePanel : TerminalPanel
         RefreshIfReady();
     }
 
+    private string GetAssemblyNonCombatSuffix()
+    {
+        if (Store is { State.IsLiveMode: true } store && store.State.CurrentStage != 4)
+        {
+            return $"\n⚠ 当前非比赛阶段（{MatchTextFormatter.FormatStage(store.State.CurrentStage)}），请确认裁判系统是否允许装配。";
+        }
+        return string.Empty;
+    }
+
     private void StartAssembly()
     {
         if (Store is { State.ActiveRobotId: not 1 })
@@ -313,7 +323,11 @@ public partial class ExchangePanel : TerminalPanel
             SetFeedback("仅 1 号重装可执行装配。", isError: true);
             return;
         }
-        RunCommand(c => c.SendAssembly(0, _selectedDifficulty));
+        var diff = _selectedDifficulty;
+        AskConfirmation(
+            $"确认开始重装装配能量单元（难度 {diff} 级）？{GetAssemblyNonCombatSuffix()}",
+            () => RunCommand(c => c.SendAssembly(0, diff)),
+            confirmText: "确认开始");
     }
 
     private void ConfirmAssembly()
@@ -323,7 +337,11 @@ public partial class ExchangePanel : TerminalPanel
             SetFeedback("仅 1 号重装可执行装配。", isError: true);
             return;
         }
-        RunCommand(c => c.SendAssembly(1, _selectedDifficulty));
+        var diff = _selectedDifficulty;
+        AskConfirmation(
+            $"确认提交并完成装配（难度 {diff} 级）？{GetAssemblyNonCombatSuffix()}",
+            () => RunCommand(c => c.SendAssembly(1, diff)),
+            confirmText: "确认装配");
     }
 
     private void CancelAssembly()
@@ -333,7 +351,11 @@ public partial class ExchangePanel : TerminalPanel
             SetFeedback("仅 1 号重装可执行装配。", isError: true);
             return;
         }
-        RunCommand(c => c.SendAssembly(2, _selectedDifficulty));
+        var diff = _selectedDifficulty;
+        AskConfirmation(
+            $"确认退出重装装配（难度 {diff} 级）？退出前请移出装配机构。{GetAssemblyNonCombatSuffix()}",
+            () => RunCommand(c => c.SendAssembly(2, diff)),
+            confirmText: "确认退出");
     }
 
     public override void _UnhandledKeyInput(InputEvent @event)
@@ -456,8 +478,12 @@ public partial class ExchangePanel : TerminalPanel
             _cancelAssemblyBtn.Disabled = !isHeavy;
 
             var roleWarning = isHeavy ? string.Empty : "⚠ 仅 1 号重装可执行装配，当前开始/确认/退出按钮已禁用。\n";
+            var stageWarning = state.IsLiveMode && state.CurrentStage != 4
+                ? $"⚠ 当前非战斗阶段（{MatchTextFormatter.FormatStage(state.CurrentStage)}），装配指令可能被裁判系统拒绝。\n"
+                : string.Empty;
             _assemblyStateLabel.Text =
                 roleWarning +
+                stageWarning +
                 $"已选难度：{_selectedDifficulty} 级 (当前最高允许 {maxDiff} 级)\n" +
                 $"机械臂状态：基础 {MatchTextFormatter.FormatTechCoreBasicState(motion.BasicState)} · 放入 {MatchTextFormatter.FormatTechCorePutInState(motion.PutInState)}\n" +
                 $"          平移 {MatchTextFormatter.FormatTechCoreMoveState(motion.MoveState)} · 旋转 {MatchTextFormatter.FormatTechCoreRotateState(motion.RotateState)}\n" +
@@ -503,9 +529,25 @@ public partial class ExchangePanel : TerminalPanel
         card.Button.AddThemeStyleboxOverride("disabled", _cardDisabledStyle);
 
         card.KeyLabel.AddThemeColorOverride("font_color", !available ? UiKit.Muted : (isArmed ? UiKit.Gold : UiKit.Cyan));
+        var displayTitle = option.SlotKind == ExchangeSlotKind.RemoteAmmo17 && isLive
+            ? (state.ActiveRobotId == 1 ? "远程补弹 (42mm)" : "远程补弹 (17mm)")
+            : option.Title;
+        var displayEffect = isLive
+            ? option.SlotKind switch
+            {
+                ExchangeSlotKind.RemoteHealth => "远程回血 · 按赛制规则生效",
+                ExchangeSlotKind.RemoteAmmo17 => "远程补弹 · 按赛制规则生效",
+                _ => option.EffectText,
+            }
+            : option.EffectText;
+        var displayCost = isLive && option.SlotKind is ExchangeSlotKind.RemoteHealth or ExchangeSlotKind.RemoteAmmo17
+            ? "按赛制规则计费"
+            : $"花费 {cost} 金币";
+        UiKit.SetLabelText(card.TitleLabel, displayTitle);
         card.TitleLabel.AddThemeColorOverride("font_color", available ? UiKit.Text : UiKit.Muted);
+        UiKit.SetLabelText(card.EffectLabel, displayEffect);
         card.EffectLabel.AddThemeColorOverride("font_color", available ? UiKit.Cyan : UiKit.Muted);
-        UiKit.SetLabelText(card.CostLabel, $"花费 {cost} 金币");
+        UiKit.SetLabelText(card.CostLabel, displayCost);
         card.CostLabel.AddThemeColorOverride("font_color", available ? UiKit.Gold : UiKit.Muted);
 
         if (isArmed)
@@ -660,7 +702,10 @@ public partial class ExchangePanel : TerminalPanel
         }
 
         ArmSlot(index, robot.Id, Store.State.ActiveTeam, now);
-        SetFeedback($"再按一次 [{option.HotkeyNumber}] 或再次点击确认兑换「{option.Title}」（花费 {cost} 金币，{ConfirmWindowSeconds:F1} 秒内有效）");
+        var costHint = state.IsLiveMode && option.SlotKind is ExchangeSlotKind.RemoteHealth or ExchangeSlotKind.RemoteAmmo17
+            ? "按赛制规则计费"
+            : $"花费 {cost} 金币";
+        SetFeedback($"再按一次 [{option.HotkeyNumber}] 或再次点击确认兑换「{option.Title}」（{costHint}，{ConfirmWindowSeconds:F1} 秒内有效）");
         RefreshIfReady();
     }
 

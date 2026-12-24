@@ -153,7 +153,8 @@ public partial class ScoreboardPanel : TerminalPanel
                     row.Portrait.Texture = portrait;
                 }
                 UiKit.SetLabelText(row.Id, robot.Id.ToString());
-                UiKit.SetLabelText(row.Title, robot.HasExperience ? $"{robot.Title}  Lv{robot.Level}" : robot.Title);
+                var showLevel = (robot.HasExperience || robot.Id == 1) && robot.Level > 0;
+                UiKit.SetLabelText(row.Title, showLevel ? $"{robot.Title}  Lv.{robot.Level}" : robot.Title);
                 UiKit.SetLabelText(row.Health, robot.HasHealthSample ? $"{robot.Health} / {robot.MaxHealth}" : "—");
                 var nextMax = Math.Max(robot.MaxHealth, 1);
                 if (Math.Abs(row.Bar.MaxValue - nextMax) > 0.001)

@@ -41,7 +41,7 @@ public partial class SettlementPanel : TerminalPanel
         }
 
         var comparison = Body.GetNode<Control>("Comparison");
-        _comparison = TextAt(comparison, string.Empty, new Rect2(16f, 12f, 400f, 496f), 19, UiKit.Text, HorizontalAlignment.Center);
+        _comparison = TextAt(comparison, string.Empty, new Rect2(16f, 12f, 400f, 496f), 17, UiKit.Text, HorizontalAlignment.Center);
         _footerHint = TextAt(Body, "等待比赛结算数据。", new Rect2(24f, 656f, 1372f, 36f), 18, UiKit.Muted);
     }
 
@@ -65,7 +65,7 @@ public partial class SettlementPanel : TerminalPanel
             };
             var reasonLabel = MatchTextFormatter.FormatEndReason(state.EndReason, "比赛未结束");
             _result.Text = $"第 {state.RoundIndex}/{state.TotalRounds} 局 · {resultLabel} ({reasonLabel}) · {state.Red.Title} {state.Red.Score} : {state.Blue.Score} {state.Blue.Title}";
-            _footerHint.Text = "实时模式：显示比分、基地/前哨、总伤害、控制度、累计获得经济与判罚次数。";
+            _footerHint.Text = "实时模式：显示比分、基地/前哨、总剩余血量、总伤害、控制度、累计经济、判罚次数与本局耗时。";
         }
         else
         {
@@ -99,13 +99,16 @@ public partial class SettlementPanel : TerminalPanel
         var penaltyText = state.HasPenalty
             ? $"{state.LastPenalty.TotalPenaltyCount} 次（{MatchTextFormatter.FormatPenaltyType(state.LastPenalty.PenaltyType)}）"
             : (isLive ? "0 次" : "—");
+        var elapsedText = MatchTextFormatter.FormatClock(state.StageElapsedSeconds);
         var modeFooter = isLive ? "MQTT 实时数据" : "比赛数据快照";
         _comparison.Text =
-            $"基地血量\n{state.Red.BaseHealth}  :  {state.Blue.BaseHealth}\n\n" +
-            $"R / B 前哨血量\n{state.Red.OutpostHealth}  :  {state.Blue.OutpostHealth}\n\n" +
-            $"总伤害\n{damageLine}\n\n" +
-            $"累计控制度\n{cpLine}\n\n" +
-            $"累计获得经济\n{economyText}\n\n" +
-            $"累计判罚次数\n{penaltyText}\n\n{modeFooter}";
+            $"基地血量：{state.Red.BaseHealth}  :  {state.Blue.BaseHealth}\n\n" +
+            $"R / B 前哨血量：{state.Red.OutpostHealth}  :  {state.Blue.OutpostHealth}\n\n" +
+            $"总剩余血量：{state.Red.TotalHealth()}  :  {state.Blue.TotalHealth()}\n\n" +
+            $"总伤害：{damageLine}\n\n" +
+            $"累计控制度：{cpLine}\n\n" +
+            $"累计获得经济：{economyText}\n\n" +
+            $"累计判罚次数：{penaltyText}\n\n" +
+            $"本局耗时：{elapsedText}\n\n{modeFooter}";
     }
 }

@@ -17,7 +17,6 @@ namespace RmClient.App.Ui.Panels;
 public partial class MapPanel : TerminalPanel
 {
     private const int SentryRobotId = 7;
-    private const int TeamBroadcastIncludeSentryOption = -2;
 
     private ArenaMap _map = null!;
     private OptionButton _kind = null!;
@@ -25,7 +24,7 @@ public partial class MapPanel : TerminalPanel
     private OptionButton _enemyTargetChoice = null!;
     private readonly List<int> _receiverIds = new();
     private static readonly int[] EnemyTargetIds = { 0, 1, 3, 4, 5, 6, 7 };
-    private int _receiverId = TerminalCommands.TeamReceiver;
+    private int _receiverId = TerminalCommands.TeamReceiverExcludeSentry;
     private int _selectedEnemyId;
     private Label _note = null!;
     private Button _undoButton = null!;
@@ -203,14 +202,14 @@ public partial class MapPanel : TerminalPanel
         _receiverIds.Clear();
         _receiver.Clear();
 
-        _receiverIds.Add(TerminalCommands.TeamReceiver);
+        _receiverIds.Add(TerminalCommands.TeamReceiverExcludeSentry);
         var excludeItemText = isCommander
             ? "指挥手 · 全队广播（不含哨兵）"
             : (restricted ? "全队广播（仅指挥手）" : "全队广播（不含哨兵）");
         _receiver.AddItem(excludeItemText);
         _receiver.SetItemDisabled(0, restricted);
 
-        _receiverIds.Add(TeamBroadcastIncludeSentryOption);
+        _receiverIds.Add(TerminalCommands.TeamReceiver);
         var includeItemText = isCommander
             ? "指挥手 · 全队广播（含哨兵）"
             : (restricted ? "全队广播含哨兵（仅指挥手）" : "全队广播（含哨兵）");
@@ -281,29 +280,10 @@ public partial class MapPanel : TerminalPanel
     }
 
     private static bool IsBroadcastOption(int optionId) =>
-        optionId == TerminalCommands.TeamReceiver || optionId == TeamBroadcastIncludeSentryOption;
+        optionId is TerminalCommands.TeamReceiver or TerminalCommands.TeamReceiverExcludeSentry;
 
-    /// <summary>
-    /// Resolves the UI receiver option to the TerminalCommands receiver code.
-    /// When TeamReceiverExcludeSentry is merged into TerminalCommands, update the TeamReceiver branch below.
-    /// </summary>
-    private static int ResolveCommandReceiverId(int uiOptionId, bool forwardToSentry)
-    {
-        if (forwardToSentry)
-        {
-            return SentryRobotId;
-        }
-        if (uiOptionId == TeamBroadcastIncludeSentryOption)
-        {
-            return TerminalCommands.TeamReceiver;
-        }
-        if (uiOptionId == TerminalCommands.TeamReceiver)
-        {
-            // TODO(213-wire): return TerminalCommands.TeamReceiverExcludeSentry once merged.
-            return TerminalCommands.TeamReceiver;
-        }
-        return uiOptionId;
-    }
+    private static int ResolveCommandReceiverId(int uiOptionId, bool forwardToSentry) =>
+        forwardToSentry ? SentryRobotId : uiOptionId;
 
     private void UpdateReceiverPicker()
     {
@@ -464,9 +444,9 @@ public partial class MapPanel : TerminalPanel
         var receiverId = SelectedReceiverId;
         var targetDesc = _forwardToSentry
             ? $"当前标点与战术宏均包含并转发给 {receiverId} 号哨兵。"
-            : _receiverId == TerminalCommands.TeamReceiver
+            : _receiverId == TerminalCommands.TeamReceiverExcludeSentry
                 ? "当前接收目标为全队（不含哨兵）。"
-                : _receiverId == TeamBroadcastIncludeSentryOption
+                : _receiverId == TerminalCommands.TeamReceiver
                     ? "当前接收目标为全队（含哨兵，自动哨兵可能消耗 50 金币）。"
                     : IsTeamBroadcastRestricted()
                         ? $"全队广播仅限指挥手发起；当前目标 {receiverId} 号。"
@@ -516,7 +496,7 @@ public partial class MapPanel : TerminalPanel
     private void SubmitMarkerAt(NormalizedPoint point, string kind, int enemyId)
     {
         var targetReceiver = SelectedReceiverId;
-        if (!IsVisibleInTree() || (targetReceiver != TerminalCommands.TeamReceiver && targetReceiver < 0))
+        if (!IsVisibleInTree() || (!IsBroadcastOption(targetReceiver) && targetReceiver < 0))
         {
             SetFeedback("没有有效接收目标，未发送。", isError: true);
             return;

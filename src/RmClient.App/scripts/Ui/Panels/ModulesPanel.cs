@@ -291,7 +291,7 @@ public partial class ModulesPanel : TerminalPanel
     }
 
     private static bool IsModuleApplicableToRobot(string key, int robotId) =>
-        LiveScenario.IsModuleApplicableToRobot(key, robotId);
+        key == "custom_controller" || LiveScenario.IsModuleApplicableToRobot(key, robotId);
 
     private static string GetModuleDisplayName(string key) => MatchTextFormatter.FormatModuleName(key);
 }

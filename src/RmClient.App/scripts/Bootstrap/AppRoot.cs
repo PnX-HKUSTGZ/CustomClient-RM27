@@ -59,6 +59,7 @@ public partial class AppRoot : Control
     private GlobalHotkeyRouter _hotkeyRouter = null!;
     private EventSoundPlayer _soundPlayer = null!;
     private Control? _quitDialog;
+    private readonly HashSet<string> _connectedPeripherals = new(StringComparer.Ordinal);
     private readonly List<IDisposable> _subscriptions = new();
 
     private bool IsQuitConfirmationOpen => _quitDialog is not null && IsInstanceValid(_quitDialog);
@@ -488,13 +489,25 @@ public partial class AppRoot : Control
         Peripherals = new PeripheralHub(Bus, _dispatcher);
         _subscriptions.Add(Bus.Subscribe<PeripheralConnectionChangedEvent>(e =>
         {
+            if (e.Connected)
+            {
+                _connectedPeripherals.Add(e.PeripheralId);
+            }
+            else
+            {
+                _connectedPeripherals.Remove(e.PeripheralId);
+            }
             Store.AppendSystemEvent($"外设 {e.PeripheralId} {(e.Connected ? "已连接" : "已断开")}");
-            Store.SetModuleState("custom_controller", e.Connected ? ModuleConnectionState.Online : ModuleConnectionState.Offline);
+            Store.SetModuleState("custom_controller", _connectedPeripherals.Count > 0 ? ModuleConnectionState.Online : ModuleConnectionState.Offline);
         }));
         _subscriptions.Add(Bus.Subscribe<PeripheralFaultEvent>(e =>
             Store.AppendSystemEvent($"外设 {e.PeripheralId}：{e.Message}")));
         _subscriptions.Add(Bus.Subscribe<PeripheralInputReceivedEvent>(e =>
         {
+            if (!string.IsNullOrWhiteSpace(e.PeripheralId))
+            {
+                _connectedPeripherals.Add(e.PeripheralId);
+            }
             Store.SetModuleState("custom_controller", ModuleConnectionState.Online);
             _inputBridge?.EnqueuePeripheralInput(e);
         }));

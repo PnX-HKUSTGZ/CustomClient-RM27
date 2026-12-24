@@ -11,6 +11,7 @@ using RmClient.App.Ui.Panels;
 using RmClient.App.Ui.Widgets;
 using RmClient.Core.Commands;
 using RmClient.Core.Events.Robot;
+using RmClient.Core.Events.Runtime;
 using RmClient.Core.Events.Tactical;
 using RmClient.Core.Profiles;
 using RmClient.Core.Settings;
@@ -572,8 +573,8 @@ public static class AppSelfTest
         // 17. Vehicle slot switching (1 -> 3 -> 7), PNX-Bin v1 demuxing, and CustomProtocolRenderer
         var upperRightSlot = hud.GetNode<HudSlotContainer>("%UpperRightSlot");
         root.Store!.SelectRobot(1, TeamSide.Red);
-        Check(!hud.GetNode<Control>("ExpBar").Visible && !hud.GetNode<Control>("LocalLevelLabel").Visible,
-            "Heavy has no experience bar or level");
+        Check(!hud.GetNode<Control>("ExpBar").Visible && hud.GetNode<Control>("LocalLevelLabel").Visible,
+            "Heavy has no experience bar but shows its level when Level > 0");
         Check(upperLeftSlot.MountedWidgetId == VehicleProfileRegistry.WidgetSuperCapCompass
               && upperRightSlot.MountedWidgetId == VehicleProfileRegistry.WidgetHeavyLob
               && upperLeftSlot.GetChildCount() == 1
@@ -892,6 +893,7 @@ public static class AppSelfTest
             $"TacticalUplinkPublisher throttles failed live retries to 10 Hz (calls={uplinkTransport.CustomControlCalls})");
 
         CheckIntegrationAlignments(root, hud, panels, Check);
+        CheckAlign213Features(root, hud, panels, Check);
 
         root.Store.ResetDemo();
         }
@@ -1305,19 +1307,228 @@ public static class AppSelfTest
                 CollectNodes(mapPanel, optionButtons);
                 var receiverChoice = optionButtons.FirstOrDefault(o =>
                     o.ItemCount > 0 && o.GetItemText(0).Contains("全队广播"));
-                check(receiverChoice is not null && receiverChoice.IsItemDisabled(0),
-                    "MapPanel disables team broadcast OptionButton item when restricted");
+                check(receiverChoice is not null
+                      && receiverChoice.IsItemDisabled(0)
+                      && receiverChoice.ItemCount > 1
+                      && receiverChoice.IsItemDisabled(1),
+                    "MapPanel disables both team broadcast OptionButton items when restricted");
 
                 root.Settings.Current.IsCommanderClient = true;
                 root.Settings.NotifyChanged();
+                mapPanel.SelectReceiverById(TerminalCommands.TeamReceiverExcludeSentry);
+                check(mapPanel.SelectedReceiverId == TerminalCommands.TeamReceiverExcludeSentry,
+                    "MapPanel allows exclude-sentry team broadcast when IsCommanderClient=true");
                 mapPanel.SelectReceiverById(TerminalCommands.TeamReceiver);
                 check(mapPanel.SelectedReceiverId == TerminalCommands.TeamReceiver,
-                    "MapPanel allows team broadcast when IsCommanderClient=true");
+                    "MapPanel allows include-sentry team broadcast when IsCommanderClient=true");
             }
             panels.CloseAll();
         }
         finally
         {
+            root.Settings.Current.IsCommanderClient = savedIsCommander;
+            root.Settings.Current.CommanderOnlyBroadcast = savedCommanderOnly;
+            root.Settings.NotifyChanged();
+        }
+    }
+
+    private static void CheckAlign213Features(AppRoot root, BattleHud hud, PanelHost panels, Action<bool, string> check)
+    {
+        var store = root.Store!;
+        var savedVideoEnabled = root.Settings.Current.VideoEnabled;
+        var savedSensitivity = root.Settings.Current.Sensitivity;
+        var savedVsync = root.Settings.Current.VSync;
+        var savedIsCommander = root.Settings.Current.IsCommanderClient;
+        var savedCommanderOnly = root.Settings.Current.CommanderOnlyBroadcast;
+        try
+        {
+            // 1. Pre-match Stage 1/2/3 overlay and performance setup tip
+            store.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Red, 3));
+            store.UpdateMatchStage(1, 1, 1, 180, false, 255, 0);
+            check(hud.StatusOverlay.IsPreMatchVisible && hud.StatusOverlay.IsPerfTipVisible,
+                "213: Stage 1 shows pre-match overlay and performance setup tip when shooter==0");
+            store.UpdateMatchStage(1, 1, 2, 15, false, 255, 0);
+            check(hud.StatusOverlay.IsPreMatchVisible && hud.StatusOverlay.IsPerfTipVisible,
+                "213: Stage 2 (15s self-check) shows pre-match overlay and performance tip");
+            store.UpdatePerformanceSelection(1, 1, 0);
+            check(!hud.StatusOverlay.IsPerfTipVisible,
+                "213: Selecting performance profile hides Stage 2 reminder tip");
+            store.UpdateMatchStage(1, 1, 3, 5, false, 255, 0);
+            check(hud.StatusOverlay.IsPreMatchVisible && !hud.StatusOverlay.IsPerfTipVisible,
+                "213: Stage 3 shows 5s countdown overlay without perf tip");
+            store.UpdateMatchStage(1, 1, 4, 420, false, 255, 0);
+            check(!hud.StatusOverlay.IsPreMatchVisible,
+                "213: Stage 4 hides pre-match overlay");
+
+            // 2. Penalty real countdown (>10s not truncated) and persistent red card (type=3)
+            store.UpdatePenalty(1, 15, 1);
+            check(hud.StatusOverlay.IsPenaltyVisible && HasLabelContaining(hud.StatusOverlay, "15"),
+                "213: Penalty banner preserves real duration >10s");
+            store.UpdatePenalty(3, 0, 2);
+            check(hud.StatusOverlay.IsPenaltyVisible && HasLabelContaining(hud.StatusOverlay, "红牌"),
+                "213: Red card penalty (type=3) displays persistently");
+            hud.StatusOverlay._Process(30.0);
+            check(hud.StatusOverlay.IsPenaltyVisible,
+                "213: Red card penalty remains visible across elapsed time");
+            store.UpdateMatchStage(2, 1, 1, 180, false, 255, 0);
+            check(!hud.StatusOverlay.IsPenaltyVisible,
+                "213: New round stage 1 clears persistent red card penalty");
+
+            // 3. Video loss banner in live mode when VideoEnabled=true and video offline
+            root.Settings.Current.VideoEnabled = true;
+            store.SetVideoStatus("图传 · 离线", false);
+            root.Settings.NotifyChanged();
+            check(hud.StatusOverlay.IsVideoLossVisible,
+                "213: Video loss banner shows in live mode when VideoEnabled and video offline");
+            store.SetVideoStatus("图传 · 在线", true);
+            check(!hud.StatusOverlay.IsVideoLossVisible,
+                "213: Video loss banner hides when video stream recovers");
+
+            // 4. CombatEdgeOverlay low health (<25%) and barrel overheat (>=90%)
+            store.UpdateRobotHealth(TeamSide.Red, 3, 100, 1000, online: true);
+            check(hud.EdgeOverlay.IsLowHealthActive,
+                "213: CombatEdgeOverlay activates low-health vignette below 25% HP");
+            store.UpdateRobotHealth(TeamSide.Red, 3, 800, 1000, online: true);
+            check(!hud.EdgeOverlay.IsLowHealthActive,
+                "213: CombatEdgeOverlay clears low-health vignette when HP recovers");
+            store.UpdateRobotLimits(TeamSide.Red, 3, level: 1, maxHealth: 1000, heatLimit: 300f, heatCooldownRate: 20f, powerLimit: 60f, bufferEnergyLimit: 60f, chassisEnergyLimit: 100f);
+            store.UpdateRobotHeatAndPower(TeamSide.Red, 3, 275f, 40f);
+            check(hud.EdgeOverlay.IsOverheatActive,
+                "213: CombatEdgeOverlay activates overheat vignette at >=90% heat");
+            store.UpdateRobotHeatAndPower(TeamSide.Red, 3, 100f, 40f);
+            check(!hud.EdgeOverlay.IsOverheatActive,
+                "213: CombatEdgeOverlay clears overheat vignette below 90% heat");
+
+            // 5. BuffBarWidget vulnerable, cooldown/power multiplier, non-permanent max=0 & left>0
+            var vuln = new RobotBuffEntry(2, -20, 10, 6);
+            var nonPerm = new RobotBuffEntry(1, 20, 0, 5);
+            var powerMult = new RobotBuffEntry(4, 2, 10, 4);
+            var powerPct = new RobotBuffEntry(4, 25, 10, 4);
+            check(BuffBarWidget.FormatSummaryItem(vuln).Contains("20% 易伤"),
+                "213: BuffBarWidget formats negative defense buff as 20% 易伤");
+            check(!BuffBarWidget.IsPermanent(nonPerm),
+                "213: BuffBarWidget treats max=0,left>0 as timed (non-permanent)");
+            check(BuffBarWidget.FormatLevel(powerMult.BuffType, powerMult.BuffLevel) == "2x"
+                  && BuffBarWidget.FormatLevel(powerPct.BuffType, powerPct.BuffLevel) == "+25%",
+                "213: BuffBarWidget distinguishes power multiplier vs percentage");
+
+            // 6. custom_controller module name & BattleHud multi-peripheral state
+            check(MatchTextFormatter.FormatModuleName("custom_controller") == "自定义控制器",
+                "213: MatchTextFormatter maps custom_controller to 自定义控制器");
+            root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-a", true));
+            root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-b", true));
+            check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Online,
+                "213: custom_controller indicator turns Online when peripherals connect");
+            root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-b", false));
+            check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Online,
+                "213: custom_controller stays Online while another peripheral remains connected");
+            root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-a", false));
+            check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Unknown,
+                "213: custom_controller returns to Unknown when all peripherals disconnect");
+
+            // 7. MapPanel exclude-sentry vs include-sentry broadcast & radar click-enemy/ghost clear
+            root.Settings.Current.IsCommanderClient = true;
+            root.Settings.Current.CommanderOnlyBroadcast = false;
+            root.Settings.NotifyChanged();
+            panels.ShowPanel(PanelHost.Map);
+            var mapPanel = panels.GetPanel(PanelHost.Map) as MapPanel;
+            if (mapPanel is not null)
+            {
+                check(mapPanel.ReceiverIds.Contains(TerminalCommands.TeamReceiverExcludeSentry)
+                      && mapPanel.ReceiverIds.Contains(TerminalCommands.TeamReceiver),
+                    "213: MapPanel exposes both exclude-sentry (-2) and include-sentry (-1) options");
+                mapPanel.SelectReceiverById(TerminalCommands.TeamReceiverExcludeSentry);
+                check(mapPanel.SelectedReceiverId == TerminalCommands.TeamReceiverExcludeSentry,
+                    "213: MapPanel resolves exclude-sentry option to TeamReceiverExcludeSentry (-2)");
+                mapPanel.SelectReceiverById(TerminalCommands.TeamReceiver);
+                check(mapPanel.SelectedReceiverId == TerminalCommands.TeamReceiver,
+                    "213: MapPanel resolves include-sentry option to TeamReceiver (-1)");
+
+                var map = mapPanel.ArenaMapView;
+                var clickedEnemyId = 0;
+                void OnEnemyClick(NormalizedPoint _, int id) => clickedEnemyId = id;
+                map.EnemyTargetClicked += OnEnemyClick;
+                try
+                {
+                    store.Bus.Publish(new RadarPositionsUpdatedEvent(new[]
+                    {
+                        new RadarTargetSample(TeamSide.Blue, 3, new NormalizedPoint(0.6f, 0.4f), HighlightState: 2, IsValid: true),
+                    }));
+                    var viewPt = new Vector2(map.Size.X * 0.6f, map.Size.Y * 0.4f);
+                    map._GuiInput(new InputEventMouseButton
+                    {
+                        ButtonIndex = MouseButton.Left,
+                        Pressed = true,
+                        Position = viewPt,
+                    });
+                    check(clickedEnemyId == 3,
+                        "213: Clicking enemy radar marker triggers EnemyTargetClicked with local enemy ID");
+
+                    // Invalid (0,0) radar update clears ghost so subsequent click no longer picks enemy
+                    clickedEnemyId = 0;
+                    store.Bus.Publish(new RadarPositionsUpdatedEvent(new[]
+                    {
+                        new RadarTargetSample(TeamSide.Blue, 3, NormalizedPoint.Zero, HighlightState: 0, IsValid: false),
+                    }));
+                    map._GuiInput(new InputEventMouseButton
+                    {
+                        ButtonIndex = MouseButton.Left,
+                        Pressed = true,
+                        Position = viewPt,
+                    });
+                    check(clickedEnemyId == 0,
+                        "213: Invalid (0,0) radar sample clears ghost target");
+                }
+                finally
+                {
+                    map.EnemyTargetClicked -= OnEnemyClick;
+                }
+            }
+            panels.CloseAll();
+
+            // 8. StagePanel dart CycleDartTarget immediately dispatches SendDartCommand(launchConfirm=false)
+            panels.ShowPanel(PanelHost.Rune);
+            var stagePanel = panels.GetPanel(PanelHost.Rune) as StagePanel;
+            if (stagePanel is not null)
+            {
+                var dartTransport = new SelfTestCommandTransport();
+                var dartStore = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 6));
+                var dartCommands = new TerminalCommands(dartStore, dartTransport);
+                dartStore.UpdateBaseHealth(TeamSide.Blue, 5000, 5000, 0);
+                dartStore.UpdateDartStatus(targetId: 2, gateState: 0);
+                try
+                {
+                    stagePanel.Bind(dartStore, dartCommands, root.Settings);
+                    stagePanel.SetDartMode(true);
+                    stagePanel.CycleDartTarget();
+                    check(dartTransport.DartCalls.Count == 1
+                          && dartTransport.DartCalls[0] == (3, false, false),
+                        "213: Cycling dart target immediately dispatches SendDartCommand(launchConfirm=false)");
+                }
+                finally
+                {
+                    stagePanel.Bind(store, root.Commands!, root.Settings);
+                }
+            }
+            panels.CloseAll();
+
+            // 9. Sensitivity lower bound = 1f and VSync default/persistence clamp
+            var cfgCheck = new UserSettingsData();
+            check(!cfgCheck.VSync && cfgCheck.VoiceHintsEnabled,
+                "213: UserSettingsData defaults VSync=false and VoiceHintsEnabled=true");
+            cfgCheck.ApplyRawValues(new Dictionary<string, object?>
+            {
+                ["sensitivity"] = 0f,
+                ["vsync"] = true,
+            });
+            check(MathF.Abs(cfgCheck.Sensitivity - 1f) < 0.001f && cfgCheck.VSync,
+                "213: UserSettingsData clamps sensitivity to 1 and persists VSync=true");
+        }
+        finally
+        {
+            root.Settings.Current.VideoEnabled = savedVideoEnabled;
+            root.Settings.Current.Sensitivity = savedSensitivity;
+            root.Settings.Current.VSync = savedVsync;
             root.Settings.Current.IsCommanderClient = savedIsCommander;
             root.Settings.Current.CommanderOnlyBroadcast = savedCommanderOnly;
             root.Settings.NotifyChanged();
@@ -1448,11 +1659,17 @@ public static class AppSelfTest
         if (exchangePanel is not null)
         {
             PressButton(exchangePanel, "开始装配 [K]");
+            check(exchangePanel.IsConfirmationOpen,
+                "Starting assembly asks for secondary confirmation");
+            PressButton(exchangePanel, "确认开始");
             check(store.State.RobotMessage.Contains("开始装配") && store.State.TechCoreMotion.BasicState == 3,
-                "Starting assembly dispatches operation 0");
+                "Starting assembly dispatches operation 0 after confirmation");
             PressButton(exchangePanel, "退出装配 [L]");
+            check(exchangePanel.IsConfirmationOpen,
+                "Cancelling assembly asks for secondary confirmation");
+            PressButton(exchangePanel, "确认退出");
             check(store.State.TechCoreMotion.BasicState == 1 && store.State.TechCoreMotion.RemainTimeAllSeconds == 0,
-                "Cancelling assembly dispatches operation 2 instead of starting");
+                "Cancelling assembly dispatches operation 2 after confirmation");
         }
 
         panels.ShowPanel(PanelHost.Rune);
@@ -1869,7 +2086,12 @@ public static class AppSelfTest
         public CommandDispatchResult SendAssembly(int operation, int difficulty) => new(true, "ok");
         public CommandDispatchResult SendPerformanceSelection(int shooter, int chassis, int sentryControl) => new(true, "ok");
         public CommandDispatchResult SendSentryControl(int commandId) => new(true, "ok");
-        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm) => new(true, "ok");
+        public List<(int TargetId, bool Open, bool LaunchConfirm)> DartCalls { get; } = new();
+        public CommandDispatchResult SendDartCommand(int targetId, bool open, bool launchConfirm)
+        {
+            DartCalls.Add((targetId, open, launchConfirm));
+            return new(true, "ok");
+        }
         public CommandDispatchResult SendKeyboardMouse(int mouseX, int mouseY, int mouseZ, bool leftDown, bool rightDown, uint keyboardValue, bool midDown)
         {
             KeyboardCalls.Add((mouseX, mouseY, mouseZ, leftDown, rightDown, keyboardValue, midDown));

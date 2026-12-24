@@ -32,6 +32,7 @@ public static class MatchTextFormatter
         "referee" => "裁判系统",
         "video" => "图传",
         "custom_terminal" => "自定义终端",
+        "custom_controller" => "自定义控制器",
         "power_manager" => "电源管理",
         "rfid" => "RFID识别",
         "light_strip" => "灯条模块",

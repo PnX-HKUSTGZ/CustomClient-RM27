@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using RmClient.Core.Events;
 using RmClient.Core.Events.Match;
 using RmClient.Core.Events.Robot;
@@ -22,9 +23,9 @@ public sealed partial class TerminalStore
     private readonly Func<MatchState> _initialStateFactory;
     private readonly Func<double> _clockSeconds;
     private readonly RespawnInvincibilityTracker _invincibilityTracker = new();
+    private readonly Dictionary<(TeamSide Side, int RobotId, int BuffType), double> _buffExpiresAt = new();
+    private readonly Dictionary<(TeamSide Side, int RobotId), double> _allyInvincibleUntil = new();
     private string _lastVideoError = string.Empty;
-    private bool _smallShooterFault;
-    private bool _bigShooterFault;
 
     public IEventBus Bus { get; }
     public MatchState State { get; private set; }
@@ -76,6 +77,8 @@ public sealed partial class TerminalStore
         if (previousRobot is not null)
         {
             previousRobot.IsPenalized = false;
+            previousRobot.PenaltyType = 0;
+            previousRobot.PenaltyExpiresAtUnixSeconds = 0;
         }
 
         if (teamChanged)
@@ -92,6 +95,7 @@ public sealed partial class TerminalStore
                 }
             }
             _invincibilityTracker.Clear();
+            _allyInvincibleUntil.Clear();
             if (!State.TeamCoordination.IsEmptyState)
             {
                 State.TeamCoordination = TeamCoordinationState.Empty;
@@ -122,8 +126,8 @@ public sealed partial class TerminalStore
         State.OutOfCombatCountdown = 0;
         State.CanRemoteHeal = false;
         State.CanRemoteAmmo = false;
-        _smallShooterFault = false;
-        _bigShooterFault = false;
+        State.SmallShooterFault = false;
+        State.BigShooterFault = false;
         UpdateVehicleCustomState(VehicleCustomState.Empty);
 
         if (wasPendingRespawn)
@@ -210,52 +214,101 @@ public sealed partial class TerminalStore
         Bus.Publish(new TeamScoreUpdatedEvent(side, score));
     }
 
-    public void SetModuleStatus(string moduleKey, bool online)
+    public void SetModuleState(string key, ModuleConnectionState state)
     {
-        if (string.IsNullOrWhiteSpace(moduleKey))
+        if (string.IsNullOrWhiteSpace(key))
         {
             return;
         }
-        if (State.Modules.TryGetValue(moduleKey, out var current) && current == online)
+        var online = state is ModuleConnectionState.Online or ModuleConnectionState.NonstandardOnline;
+        var stateSame = State.ModuleStates.TryGetValue(key, out var currentState) && currentState == state;
+        var boolSame = State.Modules.TryGetValue(key, out var currentOnline) && currentOnline == online;
+        if (stateSame && boolSame)
         {
             return;
         }
-        State.Modules[moduleKey] = online;
-        Bus.Publish(new ModuleStatusUpdatedEvent(moduleKey, online));
+        State.ModuleStates[key] = state;
+        State.Modules[key] = online;
+        Bus.Publish(new ModuleStatusUpdatedEvent(key, online));
     }
+
+    public void SetModuleStatus(string moduleKey, bool online) =>
+        SetModuleState(moduleKey, online ? ModuleConnectionState.Online : ModuleConnectionState.Offline);
 
     public void UpdateShooterModules(int? smallShooterState, int? bigShooterState)
     {
         if (smallShooterState.HasValue)
         {
-            SetModuleStatus("small_shooter", smallShooterState.Value == 1);
-            _smallShooterFault = smallShooterState.Value == 2;
+            var mapped = MapFourStateModule(smallShooterState.Value, "small_shooter", State.ActiveRobotId);
+            SetModuleState("small_shooter", mapped);
+            State.SmallShooterFault = mapped == ModuleConnectionState.Fault;
         }
         if (bigShooterState.HasValue)
         {
-            SetModuleStatus("big_shooter", bigShooterState.Value == 1);
-            _bigShooterFault = bigShooterState.Value == 2;
+            var mapped = MapFourStateModule(bigShooterState.Value, "big_shooter", State.ActiveRobotId);
+            SetModuleState("big_shooter", mapped);
+            State.BigShooterFault = mapped == ModuleConnectionState.Fault;
         }
         if (smallShooterState.HasValue || bigShooterState.HasValue)
         {
+            var smallState = State.ModuleStates.GetValueOrDefault("small_shooter", ModuleConnectionState.Unknown);
+            var bigState = State.ModuleStates.GetValueOrDefault("big_shooter", ModuleConnectionState.Unknown);
             var smallOnline = State.Modules.TryGetValue("small_shooter", out var s) && s;
             var bigOnline = State.Modules.TryGetValue("big_shooter", out var b) && b;
-            SetModuleStatus("shooter", (smallOnline || bigOnline) && !_smallShooterFault && !_bigShooterFault);
+
+            ModuleConnectionState aggregate;
+            if (State.SmallShooterFault || State.BigShooterFault)
+            {
+                aggregate = ModuleConnectionState.Fault;
+            }
+            else if (smallState == ModuleConnectionState.NonstandardOnline
+                || bigState == ModuleConnectionState.NonstandardOnline)
+            {
+                aggregate = ModuleConnectionState.NonstandardOnline;
+            }
+            else if (smallOnline || bigOnline)
+            {
+                aggregate = ModuleConnectionState.Online;
+            }
+            else if (smallState == ModuleConnectionState.NotApplicable
+                && bigState == ModuleConnectionState.NotApplicable)
+            {
+                aggregate = ModuleConnectionState.NotApplicable;
+            }
+            else
+            {
+                aggregate = ModuleConnectionState.Offline;
+            }
+
+            SetModuleState("shooter", aggregate);
         }
     }
+
+    private static ModuleConnectionState MapFourStateModule(int raw, string key, int activeRobotId) => raw switch
+    {
+        1 => ModuleConnectionState.Online,
+        2 => ModuleConnectionState.Fault,
+        3 => ModuleConnectionState.NonstandardOnline,
+        _ => LiveScenario.IsModuleApplicableToRobot(key, activeRobotId)
+            ? ModuleConnectionState.Offline
+            : ModuleConnectionState.NotApplicable,
+    };
 
     public void SetVideoStatus(string label, bool live, string error = "")
     {
         var normalizedLabel = label ?? string.Empty;
         var normalizedError = error ?? string.Empty;
         var currentLive = State.Modules.TryGetValue("video", out var existing) && existing;
+        var nextState = live ? ModuleConnectionState.Online : ModuleConnectionState.Offline;
         if (State.VideoLabel == normalizedLabel && currentLive == live && string.Equals(_lastVideoError, normalizedError, StringComparison.Ordinal))
         {
+            State.ModuleStates["video"] = nextState;
             return;
         }
         _lastVideoError = normalizedError;
         State.VideoLabel = normalizedLabel;
         State.Modules["video"] = live;
+        State.ModuleStates["video"] = nextState;
         Bus.Publish(new VideoStatusUpdatedEvent(normalizedLabel, live, normalizedError));
         if (currentLive != live)
         {
@@ -332,9 +385,9 @@ public sealed partial class TerminalStore
         ArgumentNullException.ThrowIfNull(snapshot);
         var previousCoordination = State.TeamCoordination;
         _invincibilityTracker.Clear();
+        _buffExpiresAt.Clear();
+        _allyInvincibleUntil.Clear();
         _lastVideoError = string.Empty;
-        _smallShooterFault = false;
-        _bigShooterFault = false;
         snapshot.TeamCoordination = TeamCoordinationState.Empty;
         State = snapshot;
         Bus.Publish(new DemoStateResetEvent());
@@ -358,6 +411,9 @@ public sealed partial class TerminalStore
         if (currentStage != 5 || gameResult is < 0 or > 2) gameResult = 255;
         if (currentStage != 5 || endReason is < 1 or > 7) endReason = 255;
         var clampedSeconds = Math.Max(remainingSeconds, 0);
+        var previousRound = State.RoundIndex;
+        var previousStage = State.CurrentStage;
+        var shouldResetRound = currentRound != previousRound || (previousStage >= 4 && currentStage <= 1);
         var clockChanged = State.RemainingSeconds != clampedSeconds || State.RoundIndex != currentRound;
         var stageChanged = State.RoundIndex != currentRound
             || State.TotalRounds != totalRounds
@@ -381,6 +437,11 @@ public sealed partial class TerminalStore
         State.GameResult = gameResult;
         State.EndReason = endReason;
 
+        if (shouldResetRound)
+        {
+            ResetRoundState();
+        }
+
         if (clockChanged)
         {
             Bus.Publish(new MatchClockUpdatedEvent(currentRound, clampedSeconds));
@@ -396,6 +457,182 @@ public sealed partial class TerminalStore
                 gameResult,
                 endReason));
         }
+    }
+
+    public void SetOutpostSpinStopped(TeamSide side, bool stopped)
+    {
+        var team = State.GetTeam(side);
+        if (team.OutpostSpinStopped == stopped)
+        {
+            return;
+        }
+        team.OutpostSpinStopped = stopped;
+        Bus.Publish(new OutpostSpinStoppedEvent(side, stopped));
+    }
+
+    public void TickExpirations(double? nowUnixSeconds = null)
+    {
+        var now = nowUnixSeconds ?? NowUnixSeconds();
+        if (!double.IsFinite(now))
+        {
+            return;
+        }
+
+        // Countdown and prune timed buffs across both teams.
+        foreach (var team in new[] { State.Red, State.Blue })
+        {
+            foreach (var robot in team.Robots)
+            {
+                for (var i = robot.Buffs.Count - 1; i >= 0; i--)
+                {
+                    var buff = robot.Buffs[i];
+                    var key = (team.Side, robot.Id, buff.BuffType);
+                    if (!_buffExpiresAt.TryGetValue(key, out var expiresAt))
+                    {
+                        continue;
+                    }
+                    var remaining = (int)Math.Ceiling(expiresAt - now);
+                    if (remaining <= 0)
+                    {
+                        robot.Buffs.RemoveAt(i);
+                        _buffExpiresAt.Remove(key);
+                        Bus.Publish(new RobotBuffUpdatedEvent(
+                            team.Side,
+                            robot.Id,
+                            buff.BuffType,
+                            buff.BuffLevel,
+                            buff.MaxTimeSeconds,
+                            0));
+                    }
+                    else if (remaining != buff.LeftTimeSeconds)
+                    {
+                        var updated = buff with { LeftTimeSeconds = remaining };
+                        robot.Buffs[i] = updated;
+                        Bus.Publish(new RobotBuffUpdatedEvent(
+                            team.Side,
+                            robot.Id,
+                            updated.BuffType,
+                            updated.BuffLevel,
+                            updated.MaxTimeSeconds,
+                            updated.LeftTimeSeconds));
+                    }
+                }
+
+                // Expire timed penalties; red card (3) remains for the entire round.
+                if (robot.IsPenalized
+                    && robot.PenaltyType != 3
+                    && robot.PenaltyExpiresAtUnixSeconds > 0
+                    && now >= robot.PenaltyExpiresAtUnixSeconds)
+                {
+                    var prevType = robot.PenaltyType;
+                    robot.IsPenalized = false;
+                    robot.PenaltyType = 0;
+                    robot.PenaltyExpiresAtUnixSeconds = 0;
+                    if (team.Side == State.ActiveTeam && robot.Id == State.ActiveRobotId)
+                    {
+                        State.HasPenalty = false;
+                        State.LastPenalty = PenaltyState.Empty;
+                    }
+                    Bus.Publish(new RobotPenaltyClearedEvent(team.Side, robot.Id, prevType));
+                }
+            }
+        }
+
+        // Expire enemy and ally post-respawn invincibility windows.
+        RefreshEnemyInvincibleMask(now);
+        if (_allyInvincibleUntil.Count > 0)
+        {
+            List<(TeamSide Side, int RobotId)>? expiredAllies = null;
+            foreach (var pair in _allyInvincibleUntil)
+            {
+                if (pair.Value <= now)
+                {
+                    expiredAllies ??= new List<(TeamSide, int)>();
+                    expiredAllies.Add(pair.Key);
+                }
+            }
+            if (expiredAllies is not null)
+            {
+                foreach (var key in expiredAllies)
+                {
+                    _allyInvincibleUntil.Remove(key);
+                    var robot = State.GetTeam(key.Side).FindRobot(key.RobotId);
+                    if (robot is { IsInvincible: true })
+                    {
+                        robot.IsInvincible = false;
+                        Bus.Publish(new RobotInvincibilityUpdatedEvent(key.Side, key.RobotId, false, robot.AliveState));
+                    }
+                }
+            }
+        }
+    }
+
+    private void ResetRoundState()
+    {
+        _buffExpiresAt.Clear();
+        _invincibilityTracker.Clear();
+        _allyInvincibleUntil.Clear();
+
+        foreach (var team in new[] { State.Red, State.Blue })
+        {
+            foreach (var robot in team.Robots)
+            {
+                if (robot.Buffs.Count > 0)
+                {
+                    var clearedBuffs = robot.Buffs.ToArray();
+                    robot.Buffs.Clear();
+                    foreach (var buff in clearedBuffs)
+                    {
+                        Bus.Publish(new RobotBuffUpdatedEvent(
+                            team.Side,
+                            robot.Id,
+                            buff.BuffType,
+                            0,
+                            buff.MaxTimeSeconds,
+                            0));
+                    }
+                }
+
+                if (robot.IsPenalized || robot.PenaltyType != 0 || robot.PenaltyExpiresAtUnixSeconds != 0)
+                {
+                    var prevType = robot.PenaltyType;
+                    robot.IsPenalized = false;
+                    robot.PenaltyType = 0;
+                    robot.PenaltyExpiresAtUnixSeconds = 0;
+                    Bus.Publish(new RobotPenaltyClearedEvent(team.Side, robot.Id, prevType));
+                }
+
+                if (robot.IsInvincible)
+                {
+                    robot.IsInvincible = false;
+                    Bus.Publish(new RobotInvincibilityUpdatedEvent(team.Side, robot.Id, false, robot.AliveState));
+                }
+            }
+        }
+
+        State.HasPenalty = false;
+        State.LastPenalty = PenaltyState.Empty;
+
+        if (State.HasInjuryStat)
+        {
+            State.HasInjuryStat = false;
+            State.InjuryStat = RobotInjurySummary.Empty;
+            Bus.Publish(new RobotInjuryStatUpdatedEvent(RobotInjurySummary.Empty));
+        }
+
+        if (State.SpecialMechanisms.Count > 0)
+        {
+            UpdateSpecialMechanisms(Array.Empty<int>(), Array.Empty<int>());
+        }
+
+        if (State.TeamCoordination.EnemyInvincibleMask != 0)
+        {
+            State.TeamCoordination = State.TeamCoordination with { EnemyInvincibleMask = 0 };
+            Bus.Publish(new TeamCoordinationUpdatedEvent(State.TeamCoordination));
+        }
+
+        SetOutpostSpinStopped(TeamSide.Red, false);
+        SetOutpostSpinStopped(TeamSide.Blue, false);
     }
 
     public void UpdateMatchStage(
@@ -520,7 +757,8 @@ public sealed partial class TerminalStore
 
     public void UpdatePenalty(int penaltyType, int effectSeconds, int totalPenaltyCount)
     {
-        var next = new PenaltyState(penaltyType, Math.Max(0, effectSeconds), Math.Max(0, totalPenaltyCount));
+        var clampedEffect = Math.Max(0, effectSeconds);
+        var next = new PenaltyState(penaltyType, clampedEffect, Math.Max(0, totalPenaltyCount));
         if (State.HasPenalty && State.LastPenalty == next)
         {
             return;
@@ -530,7 +768,18 @@ public sealed partial class TerminalStore
         var activeRobot = State.GetActiveRobot();
         if (activeRobot is not null)
         {
-            activeRobot.IsPenalized = penaltyType > 0 && (effectSeconds > 0 || penaltyType == 3);
+            var penalized = penaltyType > 0 && (clampedEffect > 0 || penaltyType == 3);
+            activeRobot.IsPenalized = penalized;
+            activeRobot.PenaltyType = penalized ? penaltyType : 0;
+            if (penalized && penaltyType != 3 && clampedEffect > 0)
+            {
+                var now = NowUnixSeconds();
+                activeRobot.PenaltyExpiresAtUnixSeconds = double.IsFinite(now) ? now + clampedEffect : 0;
+            }
+            else
+            {
+                activeRobot.PenaltyExpiresAtUnixSeconds = 0;
+            }
         }
         Bus.Publish(new PenaltyReceivedEvent(next.PenaltyType, next.EffectSeconds, next.TotalPenaltyCount));
     }
@@ -542,19 +791,14 @@ public sealed partial class TerminalStore
             return;
         }
         var next = new RuneState(runeStatus, activatedArms, averageRings);
-        var active = runeStatus == 2 || runeStatus == 3;
         var runeChanged = State.Rune.RuneStatus != next.RuneStatus
             || State.Rune.ActivatedArms != next.ActivatedArms
             || Math.Abs(State.Rune.AverageRings - next.AverageRings) >= FloatTolerance;
-        if (runeChanged)
-        {
-            State.Rune = next;
-        }
-        SetModuleStatus("rune", active);
         if (!runeChanged)
         {
             return;
         }
+        State.Rune = next;
         Bus.Publish(new RuneStatusUpdatedEvent(runeStatus, activatedArms, averageRings));
     }
 

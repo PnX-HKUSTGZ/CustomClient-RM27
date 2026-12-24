@@ -50,11 +50,15 @@ public static class LiveScenario
         }
 
         state.Modules["chassis"] = false;
-        state.Modules["gimbal"] = false;
         state.Modules["shooter"] = false;
         state.Modules["referee"] = false;
         state.Modules["video"] = false;
         state.Modules["custom_terminal"] = false;
+        state.ModuleStates["chassis"] = ModuleConnectionState.Unknown;
+        state.ModuleStates["shooter"] = ModuleConnectionState.Unknown;
+        state.ModuleStates["referee"] = ModuleConnectionState.Unknown;
+        state.ModuleStates["video"] = ModuleConnectionState.Unknown;
+        state.ModuleStates["custom_terminal"] = ModuleConnectionState.Unknown;
         state.Events.Add("实时：已切换 MQTT 模式，等待连接裁判系统服务器。");
         return state;
     }
@@ -127,6 +131,23 @@ public static class LiveScenario
             ExpRatio = 0f,
             MapPosition = NormalizedPoint.Zero,
             Online = false,
+        };
+    }
+
+    public static bool IsModuleApplicableToRobot(string moduleKey, int robotId)
+    {
+        if (string.IsNullOrWhiteSpace(moduleKey))
+        {
+            return false;
+        }
+        var localId = robotId >= 100 ? robotId - 100 : robotId;
+        return localId switch
+        {
+            1 => moduleKey is not "small_shooter",
+            3 or 4 or 5 or 7 => moduleKey is not ("big_shooter" or "modular_42mm"),
+            6 => moduleKey is not ("armor" or "light_strip" or "rfid" or "capacitor" or "big_shooter" or "modular_42mm"),
+            8 or 9 => moduleKey is "main_controller" or "referee" or "custom_terminal",
+            _ => true,
         };
     }
 

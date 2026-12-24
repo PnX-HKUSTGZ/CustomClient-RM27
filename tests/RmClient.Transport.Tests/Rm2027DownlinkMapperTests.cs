@@ -404,4 +404,123 @@ public sealed class Rm2027DownlinkMapperTests
         Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 1, X = float.NaN, Yaw = 123.5f });
         Assert.Equal(123.5f, store.State.Red.FindRobot(1)!.YawDegrees, 2);
     }
+
+    [Fact]
+    public void StaticStatusMapsMetadataReviveInvincibilityAndBlocksLaggingGlobalHpWhenDead()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 1));
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus
+        {
+            RobotId = 1,
+            ConnectionState = 1,
+            FieldState = 1,
+            RobotType = 1,
+            AliveState = 2,
+            Level = 5,
+            MaxHealth = 450,
+        });
+
+        var heavy = store.State.GetActiveRobot()!;
+        Assert.Equal(1, heavy.FieldState);
+        Assert.Equal(1, heavy.RobotType);
+        Assert.Equal(5, heavy.Level);
+        Assert.True(heavy.IsDead);
+        Assert.False(heavy.IsInvincible);
+
+        // Lagging GlobalUnitStatus with non-zero HP must NOT overwrite active robot dead state (AliveState == 2).
+        var global = new GlobalUnitStatus();
+        global.RobotHealth.AddRange(new uint[] { 320, 200, 180, 350, 300, 150, 160, 380 });
+        Rm2027DownlinkMapper.Apply(store, global);
+        Assert.Equal(0, heavy.Health);
+        Assert.True(heavy.IsDead);
+
+        // Reviving from AliveState 2 -> 1 triggers invincibility on active robot.
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus { RobotId = 1, AliveState = 1 });
+        Assert.True(heavy.IsInvincible);
+        Assert.Equal(1, heavy.AliveState);
+    }
+
+    [Fact]
+    public void ModuleStatusMapsFourStateUwbShooterAndChineseLogs()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        Rm2027DownlinkMapper.Apply(store, new RobotModuleStatus
+        {
+            PowerManager = 1,
+            SmallShooter = 3,
+            BigShooter = 0,
+            Uwb = 3,
+            MainController = 1,
+        });
+
+        Assert.Equal(ModuleConnectionState.Online, store.State.ModuleStates["power_manager"]);
+        Assert.Equal(ModuleConnectionState.NonstandardOnline, store.State.ModuleStates["small_shooter"]);
+        Assert.Equal(ModuleConnectionState.NotApplicable, store.State.ModuleStates["big_shooter"]);
+        Assert.Equal(ModuleConnectionState.NonstandardOnline, store.State.ModuleStates["uwb"]);
+        Assert.True(store.State.Modules["uwb"]);
+        Assert.True(store.State.Modules["small_shooter"]);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotModuleStatus { Uwb = 2, BigShooter = 2 });
+        Assert.Equal(ModuleConnectionState.Fault, store.State.ModuleStates["uwb"]);
+        Assert.False(store.State.Modules["uwb"]);
+        Assert.True(store.State.BigShooterFault);
+
+        // Chinese labels for penalty, kill event, sentry result, and Event 12 outpost spin stopped.
+        Rm2027DownlinkMapper.Apply(store, new PenaltyInfo { PenaltyType = 3, PenaltyEffectSec = 0, TotalPenaltyNum = 1 });
+        Assert.Contains("红牌罚下", store.State.Events[^1]);
+        Assert.Equal(3, store.State.GetActiveRobot()!.PenaltyType);
+
+        Rm2027DownlinkMapper.Apply(store, new SentryCtrlResult { CommandId = 5, ResultCode = 0 });
+        Assert.Contains("指令执行成功", store.State.Events[^1]);
+
+        Rm2027DownlinkMapper.Apply(store, new Event { EventId = 1, Param = "3,104" });
+        Assert.Contains("红方 3号 步兵 击杀 蓝方 4号 步兵", store.State.Events[^1]);
+
+        Rm2027DownlinkMapper.Apply(store, new Event { EventId = 12, Param = "" });
+        Assert.True(store.State.Blue.OutpostSpinStopped);
+        Assert.False(store.State.Red.OutpostSpinStopped);
+    }
+
+    [Fact]
+    public void RadarPreservesHighlightStateAndNeverOverwritesActiveOrAuthoritativeAllyPosition()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        RadarPositionsUpdatedEvent? radarEvent = null;
+        using var sub = store.Bus.Subscribe<RadarPositionsUpdatedEvent>(e => radarEvent = e);
+
+        // Give active robot (Red 3) and ally Heavy (Red 1) authoritative RobotPosition samples; leave Red 4 without one.
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 3, X = 14f, Y = 7.5f });
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 1, X = 7f, Y = 3.75f });
+        var activePos = store.State.Red.FindRobot(3)!.MapPosition;
+        var ally1Pos = store.State.Red.FindRobot(1)!.MapPosition;
+
+        var radar = new RadarInfoToClient();
+        for (uint i = 0; i < 8; i++)
+        {
+            radar.RadarSingleRobotInfo.Add(new RadarInfoToClient.Types.RadarSingleRobotInfo
+            {
+                TargetPosX = 2100u,
+                TargetPosY = 1125u,
+                IsHighLight = i == 0 ? 2u : 1u,
+            });
+        }
+        Rm2027DownlinkMapper.Apply(store, radar);
+
+        Assert.NotNull(radarEvent);
+        Assert.Equal(2, radarEvent!.Targets[0].HighlightState);
+        Assert.True(radarEvent.Targets[0].IsHighlighted);
+        // Enemy (Blue 1) is updated.
+        Assert.Equal(0.75f, store.State.Blue.FindRobot(1)!.MapPosition.X, 3);
+        // Active robot (Red 3) and ally with authoritative RobotPosition (Red 1) are NOT overwritten.
+        Assert.Equal(activePos, store.State.Red.FindRobot(3)!.MapPosition);
+        Assert.Equal(ally1Pos, store.State.Red.FindRobot(1)!.MapPosition);
+        // Non-active ally without RobotPosition (Red 4) gets radar fallback.
+        Assert.Equal(0.75f, store.State.Red.FindRobot(4)!.MapPosition.X, 3);
+
+        // Once Red 4 receives authoritative RobotPosition, radar stops overwriting it.
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 4, X = 2.8f, Y = 1.5f });
+        var ally4Auth = store.State.Red.FindRobot(4)!.MapPosition;
+        Rm2027DownlinkMapper.Apply(store, radar);
+        Assert.Equal(ally4Auth, store.State.Red.FindRobot(4)!.MapPosition);
+    }
 }

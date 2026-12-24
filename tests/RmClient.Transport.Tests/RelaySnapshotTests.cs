@@ -505,6 +505,29 @@ public sealed class RelaySnapshotTests
         Assert.Empty(mismatches);
     }
 
+    [Fact]
+    public void SnapshotCachesMultipleBuffsByRobotAndTypeWithoutOverwriting()
+    {
+        var (primary, secondary) = ReplaySnapshot(
+            (Rm2027Topics.RobotStaticStatus, new RobotStaticStatus { RobotId = 3 }),
+            (Rm2027Topics.Buff, new Buff { RobotId = 3, BuffType = 1, BuffLevel = 50, BuffMaxTime = 0, BuffLeftTime = 0 }),
+            (Rm2027Topics.Buff, new Buff { RobotId = 3, BuffType = 2, BuffLevel = 25, BuffMaxTime = 30, BuffLeftTime = 15 }),
+            (Rm2027Topics.Buff, new Buff { RobotId = 3, BuffType = 5, BuffLevel = 10, BuffMaxTime = 20, BuffLeftTime = 10 }),
+            (Rm2027Topics.Buff, new Buff { RobotId = 104, BuffType = 1, BuffLevel = 30, BuffMaxTime = 0, BuffLeftTime = 0 }),
+            // Remove buffType 5 on robot 3 by setting level=0; expire buffType 2 by setting left=0? Keep 2 active!
+            (Rm2027Topics.Buff, new Buff { RobotId = 3, BuffType = 5, BuffLevel = 0, BuffMaxTime = 20, BuffLeftTime = 8 }));
+
+        var primaryR3 = primary.Red.FindRobot(3)!.Buffs;
+        var secondaryR3 = secondary.Red.FindRobot(3)!.Buffs;
+        Assert.Equal(2, primaryR3.Count);
+        Assert.Equal(primaryR3, secondaryR3);
+
+        var primaryB4 = primary.Blue.FindRobot(4)!.Buffs;
+        var secondaryB4 = secondary.Blue.FindRobot(4)!.Buffs;
+        Assert.Single(primaryB4);
+        Assert.Equal(primaryB4, secondaryB4);
+    }
+
     private static IEnumerable<(string Topic, byte[] Data)> DecodeSnapshot(IEnumerable<RelayFrame> frames)
     {
         foreach (var frame in frames.Where(f => f.Type == RelayMessageType.DownlinkFrame))

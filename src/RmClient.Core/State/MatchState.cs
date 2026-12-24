@@ -26,6 +26,7 @@ public sealed class RobotState
     public float ChassisEnergy { get; set; } = 75f;
     public float ExpRatio { get; set; } = 0.65f;
     public NormalizedPoint MapPosition { get; set; } = NormalizedPoint.Zero;
+    public bool HasPositionSample { get; set; }
     public float YawDegrees { get; set; }
     public float BufferEnergyLimit { get; set; } = 60f;
     public float ChassisEnergyLimit { get; set; } = 100f;
@@ -34,9 +35,13 @@ public sealed class RobotState
     public int ExperienceForUpgrade { get; set; }
     public int TotalProjectilesFired { get; set; }
     public bool Online { get; set; } = true;
+    public int FieldState { get; set; }
+    public int RobotType { get; set; }
     public int AliveState { get; set; }
     public bool IsInvincible { get; set; }
     public bool IsPenalized { get; set; }
+    public int PenaltyType { get; set; }
+    public double PenaltyExpiresAtUnixSeconds { get; set; }
     public List<RobotBuffEntry> Buffs { get; } = new();
 }
 
@@ -52,6 +57,7 @@ public sealed class TeamState
     public int BaseStatus { get; set; }
     public int BaseControlState { get; set; }
     public int OutpostControlState { get; set; }
+    public bool OutpostSpinStopped { get; set; }
     public int TotalDamage { get; set; }
     public int TotalControlPoints { get; set; }
     public int Score { get; set; }
@@ -126,6 +132,7 @@ public sealed class MatchState
     public TeamSide ActiveTeam { get; set; } = TeamSide.Red;
     public int ActiveRobotId { get; set; } = 3;
     public Dictionary<string, bool> Modules { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, ModuleConnectionState> ModuleStates { get; } = new(StringComparer.Ordinal);
     public bool SmallShooterFault { get; set; }
     public bool BigShooterFault { get; set; }
     public Dictionary<string, bool> StaleTopics { get; } = new(StringComparer.Ordinal);

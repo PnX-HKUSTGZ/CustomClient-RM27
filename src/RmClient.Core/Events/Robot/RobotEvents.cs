@@ -114,3 +114,14 @@ public sealed record RobotInvincibilityUpdatedEvent(
     int RobotId,
     bool IsInvincible,
     int AliveState) : IDomainEvent;
+
+public sealed record RobotStaticMetadataUpdatedEvent(
+    TeamSide Team,
+    int RobotId,
+    int FieldState,
+    int RobotType) : IDomainEvent;
+
+public sealed record RobotPenaltyClearedEvent(
+    TeamSide Team,
+    int RobotId,
+    int PreviousPenaltyType) : IDomainEvent;

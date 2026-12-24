@@ -410,7 +410,9 @@ public sealed class TerminalStoreTests
         store.UpdateRuneStatus(2, 3, 8.5f);
         store.UpdateRuneStatus(2, 3, 8.5f);
         Assert.Equal(1, runeEvents);
-        Assert.True(store.State.Modules["rune"]);
+        Assert.Equal(2, store.State.Rune.RuneStatus);
+        Assert.False(store.State.Modules.ContainsKey("rune"));
+        Assert.False(store.State.ModuleStates.ContainsKey("rune"));
 
         store.UpdateSentryStatus(1, false, true);
         store.UpdateSentryStatus(1, false, true);
@@ -505,12 +507,13 @@ public sealed class TerminalStoreTests
         Assert.Equal(string.Empty, videoEvents[1].Error);
 
         int observedRuneStatus = -1;
-        using var s2 = store.Bus.Subscribe<RmClient.Core.Events.Runtime.ModuleStatusUpdatedEvent>(e =>
+        using var s2 = store.Bus.Subscribe<RmClient.Core.Events.Match.RuneStatusUpdatedEvent>(e =>
         {
-            if (e.ModuleKey == "rune") observedRuneStatus = store.State.Rune.RuneStatus;
+            observedRuneStatus = store.State.Rune.RuneStatus;
         });
         store.UpdateRuneStatus(2, 3, 8.5f);
         Assert.Equal(2, observedRuneStatus);
+        Assert.False(store.State.Modules.ContainsKey("rune"));
 
         store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
         store.UpdateRobotHealth(TeamSide.Blue, 3, 0, online: true);
@@ -541,9 +544,11 @@ public sealed class TerminalStoreTests
         Assert.Equal(1, clockEvents);
 
         store.UpdateRuneStatus(1, 0, 0f);
-        Assert.False(store.State.Modules["rune"]);
+        Assert.Equal(1, store.State.Rune.RuneStatus);
+        Assert.False(store.State.Modules.ContainsKey("rune"));
         store.UpdateRuneStatus(3, 5, 9.0f);
-        Assert.True(store.State.Modules["rune"]);
+        Assert.Equal(3, store.State.Rune.RuneStatus);
+        Assert.False(store.State.Modules.ContainsKey("rune"));
 
         Assert.Equal(RmClient.Core.Profiles.VehicleKind.Infantry, RmClient.Core.Profiles.VehicleProfileRegistry.ResolveVehicleKind(5));
         Assert.Equal(RmClient.Core.Profiles.VehicleKind.Heavy, RmClient.Core.Profiles.VehicleProfileRegistry.ResolveVehicleKind(1));
@@ -656,5 +661,184 @@ public sealed class TerminalStoreTests
         store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 5, buffLevel: 0, maxTimeSeconds: 20, leftTimeSeconds: 10);
         Assert.Empty(buffs);
         Assert.Equal(6, events.Count);
+    }
+
+    [Fact]
+    public void ModuleConnectionStateSyncsLegacyModulesShooterFaultsAndApplicability()
+    {
+        var live = LiveScenario.CreateInitialState(TeamSide.Red, 3);
+        Assert.False(live.Modules.ContainsKey("gimbal"));
+        Assert.False(live.ModuleStates.ContainsKey("gimbal"));
+
+        var store = new TerminalStore(initialStateFactory: () => live);
+        store.SetModuleState("uwb", ModuleConnectionState.NonstandardOnline);
+        Assert.Equal(ModuleConnectionState.NonstandardOnline, store.State.ModuleStates["uwb"]);
+        Assert.True(store.State.Modules["uwb"]);
+
+        store.SetModuleState("uwb", ModuleConnectionState.Fault);
+        Assert.Equal(ModuleConnectionState.Fault, store.State.ModuleStates["uwb"]);
+        Assert.False(store.State.Modules["uwb"]);
+
+        // Infantry (3): small_shooter applicable, big_shooter not applicable.
+        store.UpdateShooterModules(smallShooterState: 3, bigShooterState: 0);
+        Assert.Equal(ModuleConnectionState.NonstandardOnline, store.State.ModuleStates["small_shooter"]);
+        Assert.Equal(ModuleConnectionState.NotApplicable, store.State.ModuleStates["big_shooter"]);
+        Assert.Equal(ModuleConnectionState.NonstandardOnline, store.State.ModuleStates["shooter"]);
+        Assert.True(store.State.Modules["shooter"]);
+        Assert.False(store.State.SmallShooterFault);
+        Assert.False(store.State.BigShooterFault);
+
+        // Explicit fault (2) synchronizes MatchState.SmallShooterFault / BigShooterFault.
+        store.UpdateShooterModules(smallShooterState: 2, bigShooterState: 0);
+        Assert.True(store.State.SmallShooterFault);
+        Assert.False(store.State.BigShooterFault);
+        Assert.Equal(ModuleConnectionState.Fault, store.State.ModuleStates["shooter"]);
+        Assert.False(store.State.Modules["shooter"]);
+
+        // RobotModuleConfig.csv applicability matrix checks.
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("big_shooter", 3));
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("modular_42mm", 107));
+        Assert.True(LiveScenario.IsModuleApplicableToRobot("small_shooter", 4));
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("small_shooter", 1));
+        Assert.True(LiveScenario.IsModuleApplicableToRobot("big_shooter", 1));
+        Assert.True(LiveScenario.IsModuleApplicableToRobot("modular_42mm", 101));
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("armor", 6));
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("capacitor", 6));
+        Assert.True(LiveScenario.IsModuleApplicableToRobot("uwb", 6));
+        Assert.True(LiveScenario.IsModuleApplicableToRobot("main_controller", 8));
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("power_manager", 8));
+        Assert.False(LiveScenario.IsModuleApplicableToRobot("uwb", 9));
+    }
+
+    [Fact]
+    public void TickExpirationsCountsDownTimedBuffsKeepsPermanentAndExpiresYellowButNotRedPenalty()
+    {
+        var now = 1000.0;
+        var store = new TerminalStore(
+            initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3),
+            clockSeconds: () => now);
+        var clearedPenalties = new System.Collections.Generic.List<RobotPenaltyClearedEvent>();
+        using var sub = store.Bus.Subscribe<RobotPenaltyClearedEvent>(clearedPenalties.Add);
+
+        // Permanent buffs: 0/0 and official -1/-1 are retained and never expire.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 1, buffLevel: 50, maxTimeSeconds: 0, leftTimeSeconds: 0);
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 4, buffLevel: 20, maxTimeSeconds: -1, leftTimeSeconds: -1);
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 2, buffLevel: 25, maxTimeSeconds: 30, leftTimeSeconds: 10);
+        Assert.Equal(3, store.State.GetActiveRobot()!.Buffs.Count);
+
+        now = 1004.0;
+        store.TickExpirations();
+        var timed = store.State.GetActiveRobot()!.Buffs.Single(b => b.BuffType == 2);
+        Assert.Equal(6, timed.LeftTimeSeconds);
+
+        now = 1010.0;
+        store.TickExpirations();
+        Assert.Equal(2, store.State.GetActiveRobot()!.Buffs.Count);
+        Assert.DoesNotContain(store.State.GetActiveRobot()!.Buffs, b => b.BuffType == 2);
+
+        // Yellow card expires after effect_sec.
+        store.UpdatePenalty(penaltyType: 1, effectSeconds: 5, totalPenaltyCount: 1);
+        var active = store.State.GetActiveRobot()!;
+        Assert.True(active.IsPenalized);
+        Assert.Equal(1, active.PenaltyType);
+        Assert.Equal(1015.0, active.PenaltyExpiresAtUnixSeconds, 3);
+
+        now = 1015.0;
+        store.TickExpirations();
+        Assert.False(active.IsPenalized);
+        Assert.Equal(0, active.PenaltyType);
+        Assert.False(store.State.HasPenalty);
+        Assert.Single(clearedPenalties);
+        Assert.Equal(1, clearedPenalties[0].PreviousPenaltyType);
+
+        // Red card (3) persists for the entire round.
+        store.UpdatePenalty(penaltyType: 3, effectSeconds: 0, totalPenaltyCount: 2);
+        Assert.True(active.IsPenalized);
+        Assert.Equal(3, active.PenaltyType);
+        now = 2000.0;
+        store.TickExpirations();
+        Assert.True(active.IsPenalized);
+        Assert.Equal(3, active.PenaltyType);
+
+        // Ally invincibility expires via TickExpirations.
+        store.UpdateRobotInvincibility(TeamSide.Red, 3, isInvincible: true, aliveState: 1);
+        Assert.True(active.IsInvincible);
+        now = 2006.0;
+        store.TickExpirations();
+        Assert.False(active.IsInvincible);
+    }
+
+    [Fact]
+    public void UpdateGameStatusResetsRoundStateAcrossRoundsAndReturnToPrep()
+    {
+        var now = 500.0;
+        var store = new TerminalStore(
+            initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3),
+            clockSeconds: () => now);
+        store.UpdateGameStatus(1, 3, 4, 300, 10, false, 255, 255);
+
+        void PopulateRoundState()
+        {
+            store.UpdateRobotBuff(TeamSide.Red, 3, 1, 50, 0, 0);
+            store.UpdatePenalty(3, 0, 1);
+            store.UpdateRobotInjuryStat(new RobotInjurySummary(100, 0, 100, 0, 0, 0, 0, 0, 0, 103));
+            store.UpdateSpecialMechanisms(new[] { 1 }, new[] { 20 });
+            store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
+            store.UpdateRobotHealth(TeamSide.Blue, 3, 0, online: true);
+            store.UpdateRobotHealth(TeamSide.Blue, 3, 200, online: true);
+            store.SetOutpostSpinStopped(TeamSide.Blue, true);
+        }
+
+        PopulateRoundState();
+        Assert.NotEmpty(store.State.GetActiveRobot()!.Buffs);
+        Assert.True(store.State.HasPenalty);
+        Assert.True(store.State.GetActiveRobot()!.IsPenalized);
+        Assert.Equal(3, store.State.GetActiveRobot()!.PenaltyType);
+        Assert.True(store.State.HasInjuryStat);
+        Assert.NotEmpty(store.State.SpecialMechanisms);
+        Assert.NotEqual(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.True(store.State.Blue.OutpostSpinStopped);
+
+        // Cross-round reset (round 1 -> 2).
+        store.UpdateGameStatus(2, 3, 1, 180, 0, false, 255, 255);
+        Assert.Empty(store.State.GetActiveRobot()!.Buffs);
+        Assert.False(store.State.HasPenalty);
+        Assert.False(store.State.GetActiveRobot()!.IsPenalized);
+        Assert.Equal(0, store.State.GetActiveRobot()!.PenaltyType);
+        Assert.False(store.State.HasInjuryStat);
+        Assert.Empty(store.State.SpecialMechanisms);
+        Assert.Equal(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.False(store.State.Blue.OutpostSpinStopped);
+
+        // Return from settlement/in-match back to preparation stage (stage 5 -> 1) resets state as well.
+        store.UpdateGameStatus(2, 3, 5, 0, 10, false, 1, 1);
+        PopulateRoundState();
+        store.UpdateGameStatus(2, 3, 1, 180, 0, false, 255, 255);
+        Assert.Empty(store.State.GetActiveRobot()!.Buffs);
+        Assert.False(store.State.HasPenalty);
+        Assert.False(store.State.HasInjuryStat);
+        Assert.Empty(store.State.SpecialMechanisms);
+        Assert.Equal(0, store.State.TeamCoordination.EnemyInvincibleMask);
+        Assert.False(store.State.Blue.OutpostSpinStopped);
+    }
+
+    [Fact]
+    public void HeavyAllowsLevelSyncAndDomainLabelsFormatChineseDescriptions()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 1));
+        store.UpdateRobotLimits(TeamSide.Red, 1, level: 4, maxHealth: 450, 300f, 50f, 120f, 60f, 200f);
+        var heavy = store.State.GetActiveRobot()!;
+        Assert.False(heavy.HasExperience);
+        Assert.Equal(4, heavy.Level);
+
+        Assert.Equal("黄牌警告", DomainLabels.FormatPenaltyType(1));
+        Assert.Equal("红牌罚下", DomainLabels.FormatPenaltyType(3));
+        Assert.Equal("超功率/热量判罚", DomainLabels.FormatPenaltyType(5));
+        Assert.Equal("指令执行成功", DomainLabels.FormatSentryResultCode(0));
+        Assert.Contains("代码 9", DomainLabels.FormatSentryResultCode(9));
+        Assert.Equal("无", DomainLabels.FormatRobotProtocolId(0));
+        Assert.Equal("蓝方 3号 步兵", DomainLabels.FormatRobotProtocolId(103));
+        Assert.Equal("红方 1号 重装", DomainLabels.FormatRobotProtocolId(1));
+        Assert.Equal("蓝方 前哨站", DomainLabels.FormatRobotProtocolId(111));
     }
 }

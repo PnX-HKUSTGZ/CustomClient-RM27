@@ -96,6 +96,9 @@ internal sealed class RelayTelemetrySnapshot
                 case Rm2027Topics.RobotPosition:
                     ObservePosition(Parse(payload, RobotPosition.Parser), receivedAt);
                     break;
+                case Rm2027Topics.Buff:
+                    ObserveBuff(Parse(payload, Buff.Parser), receivedAt);
+                    break;
                 case Rm2027Topics.RuneStatusSync:
                 {
                     var rune = Parse(payload, RuneStatusSync.Parser);
@@ -183,9 +186,10 @@ internal sealed class RelayTelemetrySnapshot
             }
 
             // Static identity must replay first. Repeat only fields that supersede older HP samples.
-            var clampMax = activeState.StaticStatus is { HasMaxHealth: true }
-                && activeState.TrackedMaxHealth < replayMaxHealth
-                && activeState.StaticMaxHealthOrder >= activeState.DynamicOrder;
+            var clampMax = activeState.TrackedMaxHealth < replayMaxHealth
+                && (activeState.TrackedMaxHealth == 0
+                    || (activeState.StaticStatus is { HasMaxHealth: true }
+                        && activeState.StaticMaxHealthOrder >= activeState.DynamicOrder));
             if (clampMax || activeState.ReplayAliveAfterHealth)
             {
                 var trailing = new RobotStaticStatus();
@@ -240,7 +244,10 @@ internal sealed class RelayTelemetrySnapshot
     {
         const string topic = Rm2027Topics.GameStatus;
         var previous = _entries.GetValueOrDefault((topic, 0u))?.Merged as GameStatus;
-        if (update.HasCurrentRound && update.CurrentRound != (previous is { HasCurrentRound: true } ? previous.CurrentRound : 1u))
+        var prevRound = previous is { HasCurrentRound: true } ? previous.CurrentRound : 1u;
+        var prevStage = previous is { HasCurrentStage: true } ? previous.CurrentStage : 0u;
+        var newRound = update.HasCurrentRound && update.CurrentRound != prevRound;
+        if (newRound)
         {
             if (!update.HasCurrentStage) update.CurrentStage = 0;
             previous?.ClearGameResult();
@@ -254,6 +261,66 @@ internal sealed class RelayTelemetrySnapshot
             merged.ClearGameResult();
             merged.ClearEndReason();
         }
+
+        if (newRound || (prevStage >= 4 && merged.CurrentStage <= 1))
+        {
+            ClearRoundScopedEntries();
+        }
+    }
+
+    private void ClearRoundScopedEntries()
+    {
+        _entries.Remove((Rm2027Topics.GlobalSpecialMechanism, 0));
+        _entries.Remove((Rm2027Topics.RobotInjuryStat, 0));
+        List<(string Topic, uint Unit)>? buffKeys = null;
+        foreach (var key in _entries.Keys)
+        {
+            if (key.Topic == Rm2027Topics.Buff)
+            {
+                buffKeys ??= new List<(string, uint)>();
+                buffKeys.Add(key);
+            }
+        }
+        if (buffKeys is not null)
+        {
+            foreach (var key in buffKeys)
+            {
+                _entries.Remove(key);
+            }
+        }
+    }
+
+    private void ObserveBuff(Buff update, long receivedAt)
+    {
+        if (!update.HasBuffType)
+        {
+            return;
+        }
+        uint robotId;
+        if (update.HasRobotId && update.RobotId > 0)
+        {
+            if (!TryParseSupportedRobot(update.RobotId, out _, out _))
+            {
+                return;
+            }
+            robotId = update.RobotId;
+        }
+        else
+        {
+            robotId = _activeRobot;
+            update.RobotId = robotId;
+        }
+
+        var key = (Rm2027Topics.Buff, (robotId * 256u) + update.BuffType);
+        var buffLevel = update.HasBuffLevel ? update.BuffLevel : 0;
+        var maxTime = update.HasBuffMaxTime ? (int)update.BuffMaxTime : 0;
+        var leftTime = update.HasBuffLeftTime ? (int)update.BuffLeftTime : 0;
+        if (buffLevel == 0 || (maxTime > 0 && leftTime <= 0))
+        {
+            _entries.Remove(key);
+            return;
+        }
+        _entries[key] = new(update, null, receivedAt, ++_order);
     }
 
     private void ObserveStaticStatus(RobotStaticStatus status, long receivedAt)
@@ -567,6 +634,7 @@ internal sealed class RelayTelemetrySnapshot
 
         var enemySide = Rm2027Ids.OpponentOf(_activeTeam);
         var healthCount = Math.Min(8, update.RobotHealth.Count);
+        var skipActiveIndex = -1;
         for (var i = 0; i < healthCount; i++)
         {
             var side = i < 4 ? _activeTeam : enemySide;
@@ -574,6 +642,13 @@ internal sealed class RelayTelemetrySnapshot
             var protoId = (uint)Rm2027Ids.ToProtocolRobotId(side, localId);
             var hp = (int)update.RobotHealth[i];
             var robotState = GetOrCreateRobot(protoId);
+            if (protoId == _activeRobot
+                && robotState.StaticStatus is { HasAliveState: true, AliveState: 2 }
+                && hp > 0)
+            {
+                skipActiveIndex = i;
+                continue;
+            }
             robotState.ReplayAliveAfterHealth = false;
             robotState.TrackedMaxHealth = robotState.TrackedMaxHealth > 0
                 ? Math.Max(robotState.TrackedMaxHealth, hp)
@@ -598,8 +673,9 @@ internal sealed class RelayTelemetrySnapshot
         // These repeated fields are indexed slots, not protobuf append-only lists.
         for (var i = 0; i < healthCount; i++)
         {
-            if (i == current.RobotHealth.Count) current.RobotHealth.Add(update.RobotHealth[i]);
-            else current.RobotHealth[i] = update.RobotHealth[i];
+            var slotVal = i == skipActiveIndex ? 0u : update.RobotHealth[i];
+            if (i == current.RobotHealth.Count) current.RobotHealth.Add(slotVal);
+            else if (i != skipActiveIndex) current.RobotHealth[i] = slotVal;
         }
         for (var i = 0; i < bulletsCount; i++)
         {

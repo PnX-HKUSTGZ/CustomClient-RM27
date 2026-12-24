@@ -53,3 +53,5 @@ public sealed record TeamCombatStatsUpdatedEvent(
     int OutpostControlState,
     int TotalDamage,
     int TotalControlPoints) : IDomainEvent;
+
+public sealed record OutpostSpinStoppedEvent(TeamSide Side, bool Stopped) : IDomainEvent;

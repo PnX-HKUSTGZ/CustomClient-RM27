@@ -42,6 +42,17 @@ public sealed partial class TerminalStore
                 RefreshEnemyInvincibleMask(NowUnixSeconds());
             }
         }
+        else if (side == State.ActiveTeam)
+        {
+            if (prevOnline && nextOnline && wasDead && health > 0)
+            {
+                UpdateRobotInvincibility(side, robotId, isInvincible: true, aliveState: robot.AliveState == 2 ? 1 : robot.AliveState);
+            }
+            else if ((robot.IsDead || !nextOnline) && robot.IsInvincible)
+            {
+                UpdateRobotInvincibility(side, robotId, isInvincible: false, aliveState: robot.AliveState);
+            }
+        }
     }
 
     public void UpdateRobotAmmo(TeamSide side, int robotId, int ammo, float? muzzleSpeed = null)
@@ -112,12 +123,16 @@ public sealed partial class TerminalStore
         Bus.Publish(new RobotEnergyUpdatedEvent(side, robotId, robot.ChassisEnergy, robot.BufferEnergy));
     }
 
-    public void UpdateRobotPosition(TeamSide side, int robotId, NormalizedPoint position)
+    public void UpdateRobotPosition(TeamSide side, int robotId, NormalizedPoint position, bool isAuthoritative = true)
     {
         var robot = State.GetTeam(side).FindRobot(robotId);
         if (robot is null || !position.IsInBounds)
         {
             return;
+        }
+        if (isAuthoritative)
+        {
+            robot.HasPositionSample = true;
         }
         if (robot.MapPosition == position)
         {
@@ -149,7 +164,7 @@ public sealed partial class TerminalStore
             return;
         }
 
-        if (!robot.HasExperience) level = robot.Level;
+        if (!robot.HasExperience && robot.Id != 1) level = robot.Level;
         if (robot.Level == level
             && robot.MaxHealth == maxHealth
             && Math.Abs(robot.HeatLimit - heatLimit) < FloatTolerance
@@ -324,6 +339,22 @@ public sealed partial class TerminalStore
         Bus.Publish(new VehicleCustomStateUpdatedEvent(nextState));
     }
 
+    public void UpdateRobotStaticMetadata(TeamSide side, int robotId, int fieldState, int robotType)
+    {
+        var robot = State.GetTeam(side).FindRobot(robotId);
+        if (robot is null)
+        {
+            return;
+        }
+        if (robot.FieldState == fieldState && robot.RobotType == robotType)
+        {
+            return;
+        }
+        robot.FieldState = fieldState;
+        robot.RobotType = robotType;
+        Bus.Publish(new RobotStaticMetadataUpdatedEvent(side, robotId, fieldState, robotType));
+    }
+
     public void UpdateRobotInvincibility(TeamSide side, int robotId, bool isInvincible, int aliveState)
     {
         var robot = State.GetTeam(side).FindRobot(robotId);
@@ -352,6 +383,21 @@ public sealed partial class TerminalStore
             }
             RefreshEnemyInvincibleMask(now);
         }
+        else if (side == State.ActiveTeam)
+        {
+            if (isInvincible)
+            {
+                var now = NowUnixSeconds();
+                if (double.IsFinite(now))
+                {
+                    _allyInvincibleUntil[(side, robotId)] = now + DefaultInvincibleWindowSeconds;
+                }
+            }
+            else
+            {
+                _allyInvincibleUntil.Remove((side, robotId));
+            }
+        }
     }
 
     public void UpdateRobotBuff(
@@ -368,12 +414,12 @@ public sealed partial class TerminalStore
             return;
         }
         var existingIndex = robot.Buffs.FindIndex(b => b.BuffType == buffType);
-        var shouldRemove = buffLevel == 0
-            || (maxTimeSeconds > 0 && leftTimeSeconds <= 0)
-            || maxTimeSeconds < 0
-            || leftTimeSeconds < 0;
+        var isPermanent = maxTimeSeconds <= 0 && leftTimeSeconds <= 0;
+        var shouldRemove = buffLevel == 0 || (maxTimeSeconds > 0 && leftTimeSeconds <= 0);
+        var key = (side, robotId, buffType);
         if (shouldRemove)
         {
+            _buffExpiresAt.Remove(key);
             if (existingIndex < 0)
             {
                 return;
@@ -382,6 +428,19 @@ public sealed partial class TerminalStore
         }
         else
         {
+            if (isPermanent)
+            {
+                _buffExpiresAt.Remove(key);
+            }
+            else
+            {
+                var now = NowUnixSeconds();
+                if (double.IsFinite(now))
+                {
+                    _buffExpiresAt[key] = now + leftTimeSeconds;
+                }
+            }
+
             var entry = new RobotBuffEntry(buffType, buffLevel, maxTimeSeconds, leftTimeSeconds);
             if (existingIndex >= 0)
             {

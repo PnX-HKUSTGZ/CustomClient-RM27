@@ -536,7 +536,7 @@ public sealed partial class TerminalStore
 
     public void UpdateDartStatus(int targetId, int gateState)
     {
-        var clampedGate = Math.Clamp(gateState, 0, 2);
+        var clampedGate = Math.Clamp(gateState, 0, 3);
         var next = new DartState(targetId, clampedGate);
         if (State.Dart == next)
         {

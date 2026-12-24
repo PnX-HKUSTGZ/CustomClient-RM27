@@ -270,6 +270,11 @@ public sealed partial class TerminalStore
             {
                 aggregate = ModuleConnectionState.Online;
             }
+            else if (smallState == ModuleConnectionState.Offline
+                || bigState == ModuleConnectionState.Offline)
+            {
+                aggregate = ModuleConnectionState.Offline;
+            }
             else if (smallState == ModuleConnectionState.NotApplicable
                 && bigState == ModuleConnectionState.NotApplicable)
             {
@@ -277,7 +282,7 @@ public sealed partial class TerminalStore
             }
             else
             {
-                aggregate = ModuleConnectionState.Offline;
+                aggregate = ModuleConnectionState.Unknown;
             }
 
             SetModuleState("shooter", aggregate);

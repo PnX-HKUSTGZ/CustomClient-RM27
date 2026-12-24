@@ -1010,6 +1010,38 @@ public static class AppSelfTest
               && !cmds.RemoteExchange(RemoteExchangeKind.Health)
               && cmdTransport.RemoteExchangeCalls == 0,
             "Live remote exchange rejects commands when CanRemoteAmmo/CanRemoteHeal are false");
+
+        // 7. DartStatusUpdatedEvent refreshes StagePanel and gateState=3 keeps launch disabled
+        store.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Red, 8));
+        panels.ShowPanel(PanelHost.Rune);
+        var stagePanel = panels.GetPanel(PanelHost.Rune) as StagePanel;
+        stagePanel?.SetDartMode(true);
+        store.UpdateDartStatus(targetId: 1, gateState: 3);
+        var launchBtn = stagePanel is not null ? FindButton(stagePanel, "确认发射飞镖") : null;
+        check(store.State.Dart.GateState == 3 && !store.State.Dart.IsOpen && launchBtn is { Disabled: true },
+            "Dart gateState=3 stays emergency-stopped and keeps launch button disabled");
+        store.UpdateDartStatus(targetId: 1, gateState: 2);
+        launchBtn = stagePanel is not null ? FindButton(stagePanel, "确认发射飞镖") : null;
+        check(store.State.Dart.IsOpen && launchBtn is { Disabled: false },
+            "DartStatusUpdatedEvent refreshes StagePanel and enables launch when gateState=2");
+        panels.CloseAll();
+
+        // 8. Local custom ASCII marker deduplicates against remote mode=4 echo even when local kind is Defend
+        store.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        panels.ShowPanel(PanelHost.Map);
+        var asciiMapPanel = panels.GetPanel(PanelHost.Map) as MapPanel;
+        if (asciiMapPanel is not null)
+        {
+            var m = asciiMapPanel.ArenaMapView;
+            m.ClearMarkers();
+            var pt = new NormalizedPoint(0.45f, 0.55f);
+            store.Bus.Publish(new MapMarkerSubmittedEvent(pt, MapMarkerKind.Defend, 0, EnemyId: 103, AsciiCode: 'C'));
+            store.Bus.Publish(new RemoteMapMarkerReceivedEvent(pt, MapMarkerKind.Attack, EnemyId: 103, Mode: 4, MarkType: 2, AsciiCode: 'C'));
+            check(m.MarkerCount == 1,
+                $"Local custom ASCII marker deduplicates with remote mode=4 echo (count={m.MarkerCount})");
+            m.ClearMarkers();
+        }
+        panels.CloseAll();
     }
 
     private static void CheckRobotIconCatalog(Action<bool, string> check)

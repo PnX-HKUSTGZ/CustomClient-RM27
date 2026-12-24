@@ -51,16 +51,15 @@ public sealed class Rm2027DownlinkMapperTests
     }
 
     [Fact]
-    public void HeavyIgnoresExperienceAndInfantrySelection()
+    public void HeavyIgnoresExperienceAndChassisSelectionButSyncsShooterProfile()
     {
         var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Blue, 1));
-        var initial = store.State.PerformanceSelection;
         Rm2027DownlinkMapper.Apply(store, new RobotPerformanceSelectionSync { Shooter = 2, Chassis = 1 });
         Rm2027DownlinkMapper.Apply(store, new RobotDynamicStatus { CurrentExperience = 20, ExperienceForUpgrade = 80 });
         var robot = store.State.GetActiveRobot()!;
         Assert.Equal(0, robot.CurrentExperience);
         Assert.Equal(0, robot.ExperienceForUpgrade);
-        Assert.Equal(initial, store.State.PerformanceSelection);
+        Assert.Equal(new PerformanceSelectionState(Shooter: 2, Chassis: 0, SentryControl: 0), store.State.PerformanceSelection);
     }
 
     [Fact]
@@ -377,10 +376,10 @@ public sealed class Rm2027DownlinkMapperTests
         Rm2027DownlinkMapper.Apply(store, new MapClickInfo { MapX = float.NaN, MapY = 5f, Mode = 4, Ascii = 'F' });
         Assert.Equal(0, markerEvents);
 
-        // Non-infantry RobotStaticStatus must not overwrite Infantry PerformanceSelection (§2.2.24).
+        // Non-infantry/non-heavy RobotStaticStatus must not overwrite Infantry PerformanceSelection (§2.2.24).
         Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus
         {
-            RobotId = 1,
+            RobotId = 6,
             ConnectionState = 1,
             AliveState = 1,
             PerformanceSystemShooter = 0,
@@ -389,7 +388,7 @@ public sealed class Rm2027DownlinkMapperTests
         Assert.Equal(2, store.State.PerformanceSelection.Shooter);
         Assert.Equal(1, store.State.PerformanceSelection.Chassis);
 
-        // Non-infantry RobotPerformanceSelectionSync still updates SentryControl while ignoring Shooter/Chassis.
+        // Non-infantry/non-heavy RobotPerformanceSelectionSync still updates SentryControl while ignoring Shooter/Chassis.
         Rm2027DownlinkMapper.Apply(store, new RobotPerformanceSelectionSync
         {
             Shooter = 1,
@@ -401,8 +400,8 @@ public sealed class Rm2027DownlinkMapperTests
         Assert.Equal(1, store.State.PerformanceSelection.SentryControl);
 
         // RobotPosition with NaN X still preserves valid Yaw.
-        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 1, X = float.NaN, Yaw = 123.5f });
-        Assert.Equal(123.5f, store.State.Red.FindRobot(1)!.YawDegrees, 2);
+        Rm2027DownlinkMapper.Apply(store, new RobotPosition { RobotId = 6, X = float.NaN, Yaw = 123.5f });
+        Assert.Equal(123.5f, store.State.Red.FindRobot(6)!.YawDegrees, 2);
     }
 
     [Fact]
@@ -522,5 +521,29 @@ public sealed class Rm2027DownlinkMapperTests
         var ally4Auth = store.State.Red.FindRobot(4)!.MapPosition;
         Rm2027DownlinkMapper.Apply(store, radar);
         Assert.Equal(ally4Auth, store.State.Red.FindRobot(4)!.MapPosition);
+    }
+
+    [Fact]
+    public void HeavyRobot1SyncsShooterProfileButIgnoresChassisOnDownlink()
+    {
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 1));
+        Rm2027DownlinkMapper.Apply(store, new RobotPerformanceSelectionSync
+        {
+            Shooter = 2u,
+            Chassis = 1u,
+            SentryControl = 1u,
+        });
+        Assert.Equal(2, store.State.PerformanceSelection.Shooter);
+        Assert.Equal(0, store.State.PerformanceSelection.Chassis);
+        Assert.Equal(1, store.State.PerformanceSelection.SentryControl);
+
+        Rm2027DownlinkMapper.Apply(store, new RobotStaticStatus
+        {
+            RobotId = 1u,
+            PerformanceSystemShooter = 1u,
+            PerformanceSystemChassis = 2u,
+        });
+        Assert.Equal(1, store.State.PerformanceSelection.Shooter);
+        Assert.Equal(0, store.State.PerformanceSelection.Chassis);
     }
 }

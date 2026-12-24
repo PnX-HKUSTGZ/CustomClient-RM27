@@ -92,8 +92,9 @@ public static class Rm2027DownlinkMapper
             {
                 var cur = store.State.PerformanceSelection;
                 var isInfantry = store.State.ActiveRobotId is 3 or 4 or 5;
+                var supportsShooterProfile = store.State.ActiveRobotId is 1 or 3 or 4 or 5;
                 store.UpdatePerformanceSelection(
-                    isInfantry && m.HasShooter ? (int)m.Shooter : cur.Shooter,
+                    supportsShooterProfile && m.HasShooter ? (int)m.Shooter : cur.Shooter,
                     isInfantry && m.HasChassis ? (int)m.Chassis : cur.Chassis,
                     m.HasSentryControl ? (int)m.SentryControl : cur.SentryControl);
                 break;
@@ -344,12 +345,13 @@ public static class Rm2027DownlinkMapper
             store.UpdateRobotStaticMetadata(side, robotId, fieldState, robotType);
         }
 
-        if (robotId is 3 or 4 or 5 && (m.HasPerformanceSystemShooter || m.HasPerformanceSystemChassis))
+        if (robotId is 1 or 3 or 4 or 5 && (m.HasPerformanceSystemShooter || m.HasPerformanceSystemChassis))
         {
             var perf = store.State.PerformanceSelection;
+            var isInfantry = robotId is 3 or 4 or 5;
             store.UpdatePerformanceSelection(
                 m.HasPerformanceSystemShooter ? (int)m.PerformanceSystemShooter : perf.Shooter,
-                m.HasPerformanceSystemChassis ? (int)m.PerformanceSystemChassis : perf.Chassis,
+                isInfantry && m.HasPerformanceSystemChassis ? (int)m.PerformanceSystemChassis : perf.Chassis,
                 perf.SentryControl);
         }
 

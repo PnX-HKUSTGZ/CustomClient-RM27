@@ -229,7 +229,7 @@ public sealed class TerminalCommands
         var receiverLabel = receiverId == TeamReceiver ? "全队" : $"{receiverId} 号机器人";
         var kindCode = kind.ToCode();
         _store.SetRobotMessage($"地图标记：{kindCode}");
-        _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
+        _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId, safeEnemyId, safeAscii));
         return Accept($"地图标记 {kindCode}，位置 ({position.X:F2}, {position.Y:F2})，接收者 {receiverLabel}");
     }
 
@@ -304,7 +304,7 @@ public sealed class TerminalCommands
         }
 
         ApplyAcceptedMacro();
-        _bus.Publish(new MapMarkerSubmittedEvent(position, markerKind, receiverId));
+        _bus.Publish(new MapMarkerSubmittedEvent(position, markerKind, receiverId, clampedEnemyId, (int)macro));
         _store.SetRobotMessage($"战术宏：{note}");
         return Accept($"战术宏 {note} ({position.X:F2}, {position.Y:F2})");
     }
@@ -331,7 +331,7 @@ public sealed class TerminalCommands
                     && _store.State.ActiveRobotId == expectedRobot)
                 {
                     extraOnAccepted?.Invoke();
-                    _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId));
+                    _bus.Publish(new MapMarkerSubmittedEvent(position, kind, receiverId, enemyId, ascii));
                 }
             });
     }

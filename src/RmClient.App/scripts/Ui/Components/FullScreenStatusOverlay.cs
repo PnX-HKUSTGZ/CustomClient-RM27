@@ -273,14 +273,7 @@ public partial class FullScreenStatusOverlay : Control
         {
             return;
         }
-        var typeName = e.PenaltyType switch
-        {
-            1 => "黄牌警告",
-            2 => "双黄牌警告",
-            3 => "红牌罚下",
-            4 => "判负",
-            _ => $"判罚 #{e.PenaltyType}",
-        };
+        var typeName = MatchTextFormatter.FormatPenaltyType(e.PenaltyType);
         _penaltyLabel.Text = $"{typeName} · 时长 {e.EffectSeconds}s · 累计 {e.TotalPenaltyCount} 次";
         _penaltyBanner.Visible = true;
         _penaltyRemaining = Math.Max(4.0, Math.Min(e.EffectSeconds, 10));

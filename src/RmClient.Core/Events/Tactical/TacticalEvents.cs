@@ -5,7 +5,9 @@ namespace RmClient.Core.Events.Tactical;
 public sealed record MapMarkerSubmittedEvent(
     NormalizedPoint Position,
     MapMarkerKind Kind,
-    int ReceiverId) : IDomainEvent;
+    int ReceiverId,
+    int EnemyId = 0,
+    int AsciiCode = 0) : IDomainEvent;
 
 public sealed record RobotMessageUpdatedEvent(string Message) : IDomainEvent;
 

@@ -695,6 +695,19 @@ public sealed class TerminalStoreTests
         Assert.Equal(ModuleConnectionState.Fault, store.State.ModuleStates["shooter"]);
         Assert.False(store.State.Modules["shooter"]);
 
+        // Partial update reporting only non-applicable big_shooter=0 leaves aggregate Unknown (not false Offline).
+        var partialStore = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
+        partialStore.UpdateShooterModules(smallShooterState: null, bigShooterState: 0);
+        Assert.Equal(ModuleConnectionState.NotApplicable, partialStore.State.ModuleStates["big_shooter"]);
+        Assert.Equal(ModuleConnectionState.Unknown, partialStore.State.ModuleStates["shooter"]);
+
+        // Dart gate emergency stop (3) is preserved without clamping to open (2) and IsOpen is false.
+        partialStore.UpdateDartStatus(targetId: 1, gateState: 3);
+        Assert.Equal(3, partialStore.State.Dart.GateState);
+        Assert.False(partialStore.State.Dart.IsOpen);
+        partialStore.UpdateDartStatus(targetId: 1, gateState: 2);
+        Assert.True(partialStore.State.Dart.IsOpen);
+
         // RobotModuleConfig.csv applicability matrix checks.
         Assert.False(LiveScenario.IsModuleApplicableToRobot("big_shooter", 3));
         Assert.False(LiveScenario.IsModuleApplicableToRobot("modular_42mm", 107));

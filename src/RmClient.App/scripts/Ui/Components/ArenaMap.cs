@@ -51,7 +51,14 @@ public partial class ArenaMap : Control
         {
             Changed += onChanged;
             if (store is null || _local is not null) return;
-            _local = store.Bus.Subscribe<MapMarkerSubmittedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Local, 0, 0, 0, 0));
+            _local = store.Bus.Subscribe<MapMarkerSubmittedEvent>(e => Receive(
+                e.Position,
+                e.Kind,
+                MarkerSource.Local,
+                mode: e.AsciiCode != 0 ? 4 : 0,
+                markType: e.EnemyId > 0 ? 2 : 1,
+                asciiCode: e.AsciiCode,
+                enemyId: e.EnemyId));
             _remote = store.Bus.Subscribe<RemoteMapMarkerReceivedEvent>(e => Receive(e.Position, e.Kind, MarkerSource.Remote, e.Mode, e.MarkType, e.AsciiCode, e.EnemyId));
         }
 
@@ -77,7 +84,9 @@ public partial class ArenaMap : Control
             {
                 var marker = Items[i];
                 if (now >= marker.AddedAt && now - marker.AddedAt > EchoWindowMs) break;
-                if (marker.Source == opposite && marker.Kind == code && marker.Position.DistanceSquaredTo(point) < 0.005f * 0.005f)
+                if (marker.Source == opposite
+                    && (marker.Kind == code || ((mode == 4 || marker.Mode == 4) && marker.AsciiCode != 0 && marker.AsciiCode == asciiCode))
+                    && marker.Position.DistanceSquaredTo(point) < 0.005f * 0.005f)
                     match = i;
             }
             if (match >= 0)

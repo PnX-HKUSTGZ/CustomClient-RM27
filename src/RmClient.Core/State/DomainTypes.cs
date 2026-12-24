@@ -158,7 +158,7 @@ public readonly record struct DartState(
     int TargetId,
     int GateState)
 {
-    public bool IsOpen => GateState != 0;
+    public bool IsOpen => GateState is 1 or 2;
 
     public DartState(int targetId, bool isOpen)
         : this(targetId, isOpen ? 2 : 0)

@@ -42,6 +42,7 @@ public partial class StagePanel : TerminalPanel
         SubscribeRefresh<MatchClockUpdatedEvent>();
         SubscribeRefresh<MatchStageUpdatedEvent>();
         SubscribeRefresh<ActiveRobotChangedEvent>();
+        SubscribeRefresh<DartStatusUpdatedEvent>();
         Subscribe<BaseHealthUpdatedEvent>(e =>
         {
             if (Store is not null)

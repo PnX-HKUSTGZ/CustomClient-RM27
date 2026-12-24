@@ -60,6 +60,7 @@ def main() -> int:
     ap.add_argument("--radar-format", choices=["nested", "flat"], default="nested")
     ap.add_argument("--duration", type=float, default=0.0, help="Seconds to run (0 = until SIGINT/SIGTERM)")
     ap.add_argument("--log-json", default=None, help="Optional JSONL path to record received uplinks")
+    ap.add_argument("--with-penalty", action="store_true", help="Periodically emit PenaltyInfo events")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
@@ -237,7 +238,7 @@ def main() -> int:
                     })
                     srv.send("RobotStaticStatus", {
                         "connection_state": 1,
-                        "field_state": 0,
+                        "field_state": 1,
                         "alive_state": 1,
                         "robot_id": 3,
                         "robot_type": 3,
@@ -262,7 +263,7 @@ def main() -> int:
                         "video_transmission": 1,
                         "capacitor": 1,
                         "main_controller": 1,
-                        "modular_42mm": 0,
+                        "modular_42mm": 1,
                     })
                     srv.send("RobotPosition", {"x": px, "y": py, "z": 0.0, "yaw": round(state.tick * 0.25, 2), "robot_id": 3})
                     srv.send("RadarInfoToClient", {
@@ -315,6 +316,15 @@ def main() -> int:
                     if state.tick % 6 == 3:
                         gate_param = "开启" if (state.tick // 6) % 2 == 0 else "关闭"
                         srv.send("Event", {"event_id": 10, "param": gate_param})
+                    if state.tick % 10 == 5:
+                        srv.send("Event", {"event_id": 12, "param": ""})
+                    if args.with_penalty and state.tick % 8 == 4:
+                        penalty_count = (state.tick // 8) + 1
+                        srv.send("PenaltyInfo", {
+                            "penalty_type": 1,
+                            "penalty_effect_sec": 10,
+                            "total_penalty_num": penalty_count,
+                        })
 
             time.sleep(0.05)
     finally:

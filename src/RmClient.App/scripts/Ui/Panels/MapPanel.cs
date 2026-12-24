@@ -368,10 +368,13 @@ public partial class MapPanel : TerminalPanel
         {
             return 0;
         }
-        var sentryIdx = _receiverIds.IndexOf(7);
-        if (sentryIdx > 0)
+        for (var i = 0; i < _receiverIds.Count; i++)
         {
-            return sentryIdx;
+            var id = _receiverIds[i];
+            if (!IsBroadcastOption(id) && id != SentryRobotId)
+            {
+                return i;
+            }
         }
         return _receiverIds.Count > 2 ? 2 : 0;
     }
@@ -443,7 +446,7 @@ public partial class MapPanel : TerminalPanel
         }
         var receiverId = SelectedReceiverId;
         var targetDesc = _forwardToSentry
-            ? $"当前标点与战术宏均包含并转发给 {receiverId} 号哨兵。"
+            ? $"当前标点与战术宏将仅发送给 {receiverId} 号哨兵。"
             : _receiverId == TerminalCommands.TeamReceiverExcludeSentry
                 ? "当前接收目标为全队（不含哨兵）。"
                 : _receiverId == TerminalCommands.TeamReceiver
@@ -668,7 +671,7 @@ public partial class MapPanel : TerminalPanel
                 SendMacro(TacticalMacroKind.NeedSupport);
                 return true;
             default:
-                if (keyCode >= Key.C && keyCode <= Key.Z && !IsBoundPanelOrMacroHotkey(Settings?.Current, key))
+                if (keyCode >= Key.C && keyCode <= Key.Z && !IsMapEscapeOrMacroHotkey(Settings?.Current, key))
                 {
                     if (TacticalMacroKinds.TryFromAscii((int)keyCode, out _))
                     {
@@ -690,18 +693,16 @@ public partial class MapPanel : TerminalPanel
         }
     }
 
-    private static bool IsBoundPanelOrMacroHotkey(UserSettingsData? cfg, InputEventKey key)
+    private static bool IsMapEscapeOrMacroHotkey(UserSettingsData? cfg, InputEventKey key)
     {
         if (cfg is null || !HotkeyFormatter.TryFormatKeyEvent(key, out var canonical))
         {
             return false;
         }
-        foreach (var (actionId, _, _) in UserSettingsData.DefaultHotkeyDefinitions)
+        if (string.Equals(cfg.GetHotkey("settings"), canonical, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cfg.GetHotkey("map"), canonical, StringComparison.OrdinalIgnoreCase))
         {
-            if (string.Equals(cfg.GetHotkey(actionId), canonical, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
+            return true;
         }
         foreach (var macro in cfg.QuickMacros)
         {

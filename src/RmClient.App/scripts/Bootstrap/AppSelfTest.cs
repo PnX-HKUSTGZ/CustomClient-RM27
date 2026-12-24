@@ -1297,8 +1297,10 @@ public static class AppSelfTest
             check(mapPanel is not null, "MapPanel is available for commander broadcast check");
             if (mapPanel is not null)
             {
-                check(mapPanel.SelectedReceiverId != TerminalCommands.TeamReceiver,
-                    "MapPanel defaults away from team broadcast when CommanderOnlyBroadcast=true and !IsCommanderClient");
+                check(mapPanel.SelectedReceiverId != TerminalCommands.TeamReceiver
+                      && mapPanel.SelectedReceiverId != TerminalCommands.TeamReceiverExcludeSentry
+                      && mapPanel.SelectedReceiverId != 7,
+                    "MapPanel defaults away from team broadcast and sentry #7 when restricted");
                 mapPanel.SelectReceiverById(TerminalCommands.TeamReceiver);
                 check(mapPanel.SelectedReceiverId != TerminalCommands.TeamReceiver,
                     "MapPanel blocks selecting team broadcast when restricted");
@@ -1412,19 +1414,25 @@ public static class AppSelfTest
                   && BuffBarWidget.FormatLevel(powerPct.BuffType, powerPct.BuffLevel) == "+25%",
                 "213: BuffBarWidget distinguishes power multiplier vs percentage");
 
-            // 6. custom_controller module name & BattleHud multi-peripheral state
+            // 6. custom_controller module name, multi-peripheral sync, DemoStateReset reprojection, and no false red
             check(MatchTextFormatter.FormatModuleName("custom_controller") == "自定义控制器",
                 "213: MatchTextFormatter maps custom_controller to 自定义控制器");
             root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-a", true));
             root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-b", true));
             check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Online,
                 "213: custom_controller indicator turns Online when peripherals connect");
+            store.LoadSnapshot(LiveScenario.CreateInitialState(TeamSide.Red, 3));
+            check(store.State.ModuleStates.TryGetValue("custom_controller", out var ccAfterReset)
+                  && ccAfterReset == ModuleConnectionState.Online,
+                "213: custom_controller stays Online in ModuleStates after LoadSnapshot/DemoStateResetEvent");
             root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-b", false));
             check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Online,
                 "213: custom_controller stays Online while another peripheral remains connected");
             root.Bus.Publish(new PeripheralConnectionChangedEvent("pad-a", false));
-            check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Unknown,
-                "213: custom_controller returns to Unknown when all peripherals disconnect");
+            check(BattleHud.ResolveModuleVisualState(store.State, "custom_controller") == BattleHud.ModuleVisualState.Unknown
+                  && store.State.ModuleStates.TryGetValue("custom_controller", out var ccAfterOff)
+                  && ccAfterOff == ModuleConnectionState.Unknown,
+                "213: custom_controller returns to Unknown (never red Offline) when all peripherals disconnect");
 
             // 7. MapPanel exclude-sentry vs include-sentry broadcast & radar click-enemy/ghost clear
             root.Settings.Current.IsCommanderClient = true;
@@ -1483,6 +1491,37 @@ public static class AppSelfTest
                 {
                     map.EnemyTargetClicked -= OnEnemyClick;
                 }
+                mapPanel.SetSentryMode(false);
+                var keyO = new InputEventKey { Keycode = Key.O, PhysicalKeycode = Key.O, Pressed = true };
+                mapPanel._UnhandledKeyInput(keyO);
+                check(mapPanel.CustomAscii == 'O',
+                    "213: MapPanel accepts ceded panel key O as custom marker instead of dead-keying");
+                var keyU = new InputEventKey { Keycode = Key.U, PhysicalKeycode = Key.U, Pressed = true };
+                mapPanel._UnhandledKeyInput(keyU);
+                check(mapPanel.CustomAscii == 'U',
+                    "213: MapPanel accepts ceded panel key U as custom marker instead of dead-keying");
+            }
+            panels.CloseAll();
+
+            // 10. Quit confirmation dialog swallows all keys without leaking to underlying ExchangePanel
+            store.SelectRobot(1, TeamSide.Red);
+            panels.ShowPanel(PanelHost.Exchange);
+            var exchangeForQuit = panels.GetPanel(PanelHost.Exchange) as ExchangePanel;
+            if (exchangeForQuit is not null)
+            {
+                root.ShowQuitConfirmation();
+                check(root.IsQuitConfirmationOpen,
+                    "213: Quit confirmation modal opens cleanly");
+                SendKey(root, Key.K, pressed: true);
+                check(root.IsQuitConfirmationOpen && !exchangeForQuit.IsConfirmationOpen,
+                    "213: Quit modal blocks K from leaking to ExchangePanel assembly action");
+                SendKey(root, Key.Enter, pressed: true);
+                check(!root.IsQuitConfirmationOpen && !exchangeForQuit.IsConfirmationOpen,
+                    "213: Quit modal handles Enter on focused Cancel without leaking to ExchangePanel");
+                root.ShowQuitConfirmation();
+                SendKey(root, Key.Escape, pressed: true);
+                check(!root.IsQuitConfirmationOpen,
+                    "213: Escape dismisses quit confirmation modal");
             }
             panels.CloseAll();
 

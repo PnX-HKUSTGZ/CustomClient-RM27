@@ -276,7 +276,7 @@ public sealed class TerminalCommandsTests
         Assert.True(liveCommands.RemoteExchange(RemoteExchangeKind.Ammo));
         Assert.Equal("RemoteExchange:Ammo", liveTransport.Calls[^1]);
         Assert.True(liveCommands.SendTacticalMacro(TacticalMacroKind.NeedSupport, new NormalizedPoint(0.5f, 0.5f)));
-        Assert.Equal("SubmitMapMarker:defend:-1", liveTransport.Calls[^1]);
+        Assert.Equal($"SubmitMapMarker:defend:{TerminalCommands.TeamReceiverExcludeSentry}", liveTransport.Calls[^1]);
 
         // Live macro rejection must be atomic: no TeamCoordination mutation or TacticalMacroReceivedEvent.
         liveTransport.AcceptMarkerCommands = false;

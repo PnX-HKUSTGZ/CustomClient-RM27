@@ -59,10 +59,12 @@ public partial class AppRoot : Control
     private GlobalHotkeyRouter _hotkeyRouter = null!;
     private EventSoundPlayer _soundPlayer = null!;
     private Control? _quitDialog;
+    private Button? _quitCancelBtn;
+    private Button? _quitConfirmBtn;
     private readonly HashSet<string> _connectedPeripherals = new(StringComparer.Ordinal);
     private readonly List<IDisposable> _subscriptions = new();
 
-    private bool IsQuitConfirmationOpen => _quitDialog is not null && IsInstanceValid(_quitDialog);
+    internal bool IsQuitConfirmationOpen => _quitDialog is not null && IsInstanceValid(_quitDialog);
 
     private VideoStreamConfig? _videoConfig;
     private VideoStreamConfig? _failedVideoConfig;
@@ -142,7 +144,11 @@ public partial class AppRoot : Control
 
         _subscriptions.Add(Bus.Subscribe<CommandFeedbackEvent>(e => ShowFeedback(e.Message)));
         _subscriptions.Add(Bus.Subscribe<SettingsChangedEvent>(_ => ApplySettings()));
-        _subscriptions.Add(Bus.Subscribe<DemoStateResetEvent>(_ => ProjectVideo()));
+        _subscriptions.Add(Bus.Subscribe<DemoStateResetEvent>(_ =>
+        {
+            ProjectVideo();
+            ProjectCustomController();
+        }));
         _subscriptions.Add(Bus.Subscribe<TacticalMacroReceivedEvent>(e =>
         {
             if (e.IsLocalOrigin)
@@ -301,14 +307,43 @@ public partial class AppRoot : Control
     {
         if (IsQuitConfirmationOpen)
         {
-            if (@event is InputEventKey { Pressed: true, Echo: false } quitKey)
+            if (@event is InputEventKey quitKey)
             {
-                var key = quitKey.PhysicalKeycode != Key.None ? quitKey.PhysicalKeycode : quitKey.Keycode;
-                if (key == Key.Escape)
+                if (quitKey.Pressed && !quitKey.Echo)
                 {
-                    DismissQuitConfirmation();
-                    GetViewport().SetInputAsHandled();
+                    var key = quitKey.PhysicalKeycode != Key.None ? quitKey.PhysicalKeycode : quitKey.Keycode;
+                    switch (key)
+                    {
+                        case Key.Escape:
+                            DismissQuitConfirmation();
+                            break;
+                        case Key.Enter or Key.KpEnter or Key.Space:
+                            if (_quitConfirmBtn is not null && IsInstanceValid(_quitConfirmBtn) && _quitConfirmBtn.HasFocus())
+                            {
+                                ConfirmQuit();
+                            }
+                            else
+                            {
+                                DismissQuitConfirmation();
+                            }
+                            break;
+                        case Key.Tab or Key.Left or Key.Right:
+                            if (_quitCancelBtn is not null && IsInstanceValid(_quitCancelBtn)
+                                && _quitConfirmBtn is not null && IsInstanceValid(_quitConfirmBtn))
+                            {
+                                if (_quitCancelBtn.HasFocus())
+                                {
+                                    _quitConfirmBtn.GrabFocus();
+                                }
+                                else
+                                {
+                                    _quitCancelBtn.GrabFocus();
+                                }
+                            }
+                            break;
+                    }
                 }
+                GetViewport().SetInputAsHandled();
             }
             return;
         }
@@ -498,7 +533,7 @@ public partial class AppRoot : Control
                 _connectedPeripherals.Remove(e.PeripheralId);
             }
             Store.AppendSystemEvent($"外设 {e.PeripheralId} {(e.Connected ? "已连接" : "已断开")}");
-            Store.SetModuleState("custom_controller", _connectedPeripherals.Count > 0 ? ModuleConnectionState.Online : ModuleConnectionState.Offline);
+            ProjectCustomController();
         }));
         _subscriptions.Add(Bus.Subscribe<PeripheralFaultEvent>(e =>
             Store.AppendSystemEvent($"外设 {e.PeripheralId}：{e.Message}")));
@@ -508,10 +543,18 @@ public partial class AppRoot : Control
             {
                 _connectedPeripherals.Add(e.PeripheralId);
             }
-            Store.SetModuleState("custom_controller", ModuleConnectionState.Online);
+            ProjectCustomController();
             _inputBridge?.EnqueuePeripheralInput(e);
         }));
         Peripherals.StartAll();
+        ProjectCustomController();
+    }
+
+    private void ProjectCustomController()
+    {
+        Store?.SetModuleState(
+            "custom_controller",
+            _connectedPeripherals.Count > 0 ? ModuleConnectionState.Online : ModuleConnectionState.Unknown);
     }
 
     private void SetupVideo()
@@ -679,7 +722,7 @@ public partial class AppRoot : Control
         UiMotion.Dismiss(_toast);
     }
 
-    private void ShowQuitConfirmation()
+    internal void ShowQuitConfirmation()
     {
         if (IsQuitConfirmationOpen || !IsInsideTree())
         {
@@ -724,9 +767,11 @@ public partial class AppRoot : Control
         var btnWidth = (boxWidth - 56f) * 0.5f;
         var cancelBtn = UiKit.CreateButton(box, "取消 (Esc)", new Rect2(22f, 158f, btnWidth, 42f), DismissQuitConfirmation);
         cancelBtn.FocusMode = FocusModeEnum.All;
+        _quitCancelBtn = cancelBtn;
 
         var confirmBtn = UiKit.CreateButton(box, "确认退出", new Rect2(34f + btnWidth, 158f, btnWidth, 42f), ConfirmQuit);
         confirmBtn.FocusMode = FocusModeEnum.All;
+        _quitConfirmBtn = confirmBtn;
         var dangerBg = new Color(0.28f, 0.10f, 0.11f, 0.96f);
         var dangerHover = new Color(0.36f, 0.13f, 0.14f, 1f);
         var dangerRail = new Color(0.90f, 0.36f, 0.34f);
@@ -748,6 +793,8 @@ public partial class AppRoot : Control
             _quitDialog.QueueFree();
         }
         _quitDialog = null;
+        _quitCancelBtn = null;
+        _quitConfirmBtn = null;
         if (IsInsideTree())
         {
             SyncMouseCaptureMode();

@@ -153,6 +153,14 @@ public partial class ModulesPanel : TerminalPanel
         bool legacyOnline,
         MatchState state)
     {
+        if (key == "custom_controller")
+        {
+            var isOnline = (state.ModuleStates.TryGetValue(key, out var ccState) && ccState == ModuleConnectionState.Online)
+                           || legacyOnline;
+            return isOnline
+                ? (UiKit.Green, "已连接", true)
+                : (UiKit.Dim, "未连接", false);
+        }
         var isFault = (key == "small_shooter" && state.SmallShooterFault)
                       || (key == "big_shooter" && state.BigShooterFault);
         if (isFault)

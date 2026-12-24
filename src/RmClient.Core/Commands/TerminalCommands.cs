@@ -238,7 +238,7 @@ public sealed class TerminalCommands
         TacticalMacroKind macro,
         NormalizedPoint position,
         int enemyId = 0,
-        int receiverId = TeamReceiver,
+        int receiverId = TeamReceiverExcludeSentry,
         bool isHighSpeedSpin = false)
     {
         if (macro == TacticalMacroKind.None || !Enum.IsDefined(typeof(TacticalMacroKind), macro))

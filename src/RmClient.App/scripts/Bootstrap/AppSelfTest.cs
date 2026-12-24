@@ -1394,8 +1394,9 @@ public static class AppSelfTest
         bridge.OnInputEvent(motion, combatInputAllowed: true);
         bridge.Tick(tick, combatInputAllowed: true);
         bridge.Tick(tick, combatInputAllowed: true);
-        check(transport.KeyboardCalls.SequenceEqual(new[] { (3, 0, 0, false, false, 0u, false) }),
-            "Pure relative motion at sensitivity=50 uses 1.0x scale and requires no extra release frame");
+        bridge.Tick(tick, combatInputAllowed: true);
+        check(transport.KeyboardCalls.SequenceEqual(new[] { (3, 0, 0, false, false, 0u, false), default }),
+            "Pure relative motion at sensitivity=50 uses 1.0x scale and sends one neutral stop frame when idle");
 
         transport.KeyboardCalls.Clear();
         bridgeSettings.Current.Sensitivity = 100f;
@@ -1404,6 +1405,10 @@ public static class AppSelfTest
         bridge.Tick(tick, combatInputAllowed: true);
         check(transport.KeyboardCalls.SequenceEqual(new[] { (6, -4, 0, false, false, 0u, false) }),
             "Sensitivity=100 scales relative motion by 2.0x");
+
+        bridge.Tick(tick, combatInputAllowed: true);
+        check(transport.KeyboardCalls.SequenceEqual(new[] { (6, -4, 0, false, false, 0u, false), default }),
+            "Stopping after scaled relative motion sends a neutral stop frame");
 
         transport.KeyboardCalls.Clear();
         bridgeSettings.Current.Sensitivity = 25f;

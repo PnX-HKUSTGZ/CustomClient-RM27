@@ -355,7 +355,7 @@ public sealed class TerminalStoreTests
     [Fact]
     public void Official176StateSlicesUpdatePersistDeduplicateAndEmitEvents()
     {
-        var store = new TerminalStore();
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
         var buffEvents = 0;
         var mechEvents = 0;
         var penaltyEvents = 0;
@@ -615,7 +615,7 @@ public sealed class TerminalStoreTests
     [Fact]
     public void UpdateRobotBuffRetainsPermanentBuffsAndRemovesExpiredOrZeroLevelBuffs()
     {
-        var store = new TerminalStore();
+        var store = new TerminalStore(initialStateFactory: () => LiveScenario.CreateInitialState(TeamSide.Red, 3));
         var events = new System.Collections.Generic.List<RobotBuffUpdatedEvent>();
         using var sub = store.Bus.Subscribe<RobotBuffUpdatedEvent>(events.Add);
 

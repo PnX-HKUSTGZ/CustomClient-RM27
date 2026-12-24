@@ -285,6 +285,7 @@ public partial class BattleHud : Control
         _subscriptions.Add(bus.Subscribe<PenaltyReceivedEvent>(_ => RefreshAllCards()));
         _subscriptions.Add(bus.Subscribe<RuneStatusUpdatedEvent>(OnRuneStatusUpdated));
         _subscriptions.Add(bus.Subscribe<SystemEventAppendedEvent>(_ => RefreshSystemEvents()));
+        _subscriptions.Add(bus.Subscribe<DiagnosticLogAppendedEvent>(e => DebugLogs.AppendLog(e.Message)));
         _subscriptions.Add(bus.Subscribe<RobotMessageUpdatedEvent>(e => _robotMessages.Text = e.Message));
         _subscriptions.Add(bus.Subscribe<ModuleStatusUpdatedEvent>(OnModuleStatusUpdated));
         _subscriptions.Add(bus.Subscribe<VideoStatusUpdatedEvent>(OnVideoStatusUpdated));
@@ -596,6 +597,7 @@ public partial class BattleHud : Control
         RefreshAllCards();
         RefreshActiveRobot(snapBars, pulsePortrait);
         RefreshSystemEvents();
+        DebugLogs.SetLogs(state.DiagnosticLogs);
         OnRuneStatusUpdated(new RuneStatusUpdatedEvent(state.Rune.RuneStatus, state.Rune.ActivatedArms, state.Rune.AverageRings));
         MountVehicleSlots(state.ActiveRobotId);
 

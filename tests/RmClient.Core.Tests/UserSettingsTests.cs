@@ -706,4 +706,59 @@ public sealed class UserSettingsTests
         Assert.NotEqual(0, service.Load());
         Assert.Equal(144, service.Current.FpsLimit);
     }
+
+    [Fact]
+    public void SensitivityLowerBoundVsyncVoiceHintsAndControlSourcePersistAndClamp()
+    {
+        var data = new UserSettingsData();
+        Assert.Equal(36f, data.Sensitivity);
+        Assert.False(data.VSync);
+        Assert.True(data.VoiceHintsEnabled);
+        Assert.Equal(UserSettingsData.ControlSourceHybrid, data.ControlSource);
+
+        // Zero or negative sensitivity must clamp to 1f to prevent gimbal lockout.
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["sensitivity"] = 0f,
+            ["vsync"] = true,
+            ["voice_hints_enabled"] = false,
+            ["control_source"] = UserSettingsData.ControlSourcePeripheralOnly,
+        });
+        Assert.Equal(1f, data.Sensitivity);
+        Assert.True(data.VSync);
+        Assert.False(data.VoiceHintsEnabled);
+        Assert.Equal(UserSettingsData.ControlSourcePeripheralOnly, data.ControlSource);
+
+        data.ApplyRawValues(new Dictionary<string, object?>
+        {
+            ["sensitivity"] = -15f,
+            ["control_source"] = "invalid_source",
+        });
+        Assert.Equal(1f, data.Sensitivity);
+        Assert.Equal(UserSettingsData.ControlSourcePeripheralOnly, data.ControlSource);
+
+        // Round-trip through UserSettingsService.
+        var bus = new EventBus();
+        var repo = new InMemorySettingsRepository();
+        var service = new UserSettingsService(bus, repo);
+        service.Current.Sensitivity = 0f;
+        service.Current.VSync = true;
+        service.Current.VoiceHintsEnabled = false;
+        service.Current.ControlSource = UserSettingsData.ControlSourceKeyboardMouseOnly;
+        Assert.Equal(0, service.Save());
+
+        var reloaded = new UserSettingsService(bus, repo);
+        Assert.Equal(0, reloaded.Load());
+        Assert.Equal(1f, reloaded.Current.Sensitivity);
+        Assert.True(reloaded.Current.VSync);
+        Assert.False(reloaded.Current.VoiceHintsEnabled);
+        Assert.Equal(UserSettingsData.ControlSourceKeyboardMouseOnly, reloaded.Current.ControlSource);
+
+        // ResetUiAndControlDefaults restores VSync=false, VoiceHintsEnabled=true, Sensitivity=36f, ControlSource="自定义终端".
+        reloaded.Current.ResetUiAndControlDefaults();
+        Assert.Equal(36f, reloaded.Current.Sensitivity);
+        Assert.False(reloaded.Current.VSync);
+        Assert.True(reloaded.Current.VoiceHintsEnabled);
+        Assert.Equal(UserSettingsData.ControlSourceHybrid, reloaded.Current.ControlSource);
+    }
 }

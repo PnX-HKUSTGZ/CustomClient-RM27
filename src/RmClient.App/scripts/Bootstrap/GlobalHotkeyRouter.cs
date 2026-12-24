@@ -453,7 +453,8 @@ public sealed class GlobalHotkeyRouter
 
     private static bool IsMapPanelReservedKey(Key key, InputEventKey keyEvent) =>
         !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
-        && key is Key.A or Key.B or Key.I or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4;
+        && (key is Key.A or Key.B or Key.I or Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4
+            || (key >= Key.A && key <= Key.Z && DomainLabels.IsAllowedMapClickAscii((int)key)));
 
     private static bool IsExchangePanelReservedKey(Key key, InputEventKey keyEvent, bool isAssemblyMode)
     {
@@ -472,7 +473,7 @@ public sealed class GlobalHotkeyRouter
 
     private static bool IsDartPanelReservedKey(Key key, InputEventKey keyEvent) =>
         !keyEvent.CtrlPressed && !keyEvent.AltPressed && !keyEvent.MetaPressed
-        && key == Key.J;
+        && key is Key.J or Key.F or Key.L;
 
     private void ClearPendingRemoteMacro()
     {

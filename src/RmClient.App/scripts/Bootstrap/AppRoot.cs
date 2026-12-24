@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using RmClient.App.Audio;
 using RmClient.App.Settings;
 using RmClient.App.Theme;
 using RmClient.App.Ui.Components;
@@ -56,7 +57,11 @@ public partial class AppRoot : Control
     private RuntimeSessionHost _sessionHost = null!;
     private TacticalUplinkPublisher _tacticalPublisher = null!;
     private GlobalHotkeyRouter _hotkeyRouter = null!;
+    private EventSoundPlayer _soundPlayer = null!;
+    private Control? _quitDialog;
     private readonly List<IDisposable> _subscriptions = new();
+
+    private bool IsQuitConfirmationOpen => _quitDialog is not null && IsInstanceValid(_quitDialog);
 
     private VideoStreamConfig? _videoConfig;
     private VideoStreamConfig? _failedVideoConfig;
@@ -147,12 +152,19 @@ public partial class AppRoot : Control
 
         SetupVideo();
         SetupPeripherals();
+        _soundPlayer = new EventSoundPlayer { Name = "EventSoundPlayer" };
+        AddChild(_soundPlayer);
+        _soundPlayer.Bind(Bus, Store, Settings);
         ApplySettings();
 
         if (runSelfTest)
         {
             Callable.From(() => AppSelfTest.RunAndQuit(this)).CallDeferred();
             return;
+        }
+        if (DisplayServer.GetName() != "headless")
+        {
+            GetTree().AutoAcceptQuit = false;
         }
 #if DEBUG || RM_VERIFY
         if (StartupOptionsResolver.HasCmdlineArg("--relay-verify"))
@@ -251,6 +263,11 @@ public partial class AppRoot : Control
         {
             CustomProtocolRenderer.Unbind();
         }
+        if (_soundPlayer is not null && IsInstanceValid(_soundPlayer))
+        {
+            _soundPlayer.Unbind();
+        }
+        DismissQuitConfirmation();
         Peripherals?.Dispose();
     }
 
@@ -258,6 +275,11 @@ public partial class AppRoot : Control
     {
         if (DisplayServer.GetName() == "headless")
         {
+            return;
+        }
+        if (what == NotificationWMCloseRequest)
+        {
+            ShowQuitConfirmation();
             return;
         }
         if (what == MainLoop.NotificationApplicationFocusOut)
@@ -276,6 +298,20 @@ public partial class AppRoot : Control
 
     public override void _Input(InputEvent @event)
     {
+        if (IsQuitConfirmationOpen)
+        {
+            if (@event is InputEventKey { Pressed: true, Echo: false } quitKey)
+            {
+                var key = quitKey.PhysicalKeycode != Key.None ? quitKey.PhysicalKeycode : quitKey.Keycode;
+                if (key == Key.Escape)
+                {
+                    DismissQuitConfirmation();
+                    GetViewport().SetInputAsHandled();
+                }
+            }
+            return;
+        }
+
         if (@event is InputEventKey { Pressed: true, Echo: false } escKey
             && (escKey.PhysicalKeycode != Key.None ? escKey.PhysicalKeycode : escKey.Keycode) == Key.Escape
             && !escKey.CtrlPressed && !escKey.AltPressed && !escKey.ShiftPressed && !escKey.MetaPressed
@@ -324,7 +360,8 @@ public partial class AppRoot : Control
         {
             return false;
         }
-        if (_hud.IsLayoutEditMode
+        if (IsQuitConfirmationOpen
+            || _hud.IsLayoutEditMode
             || !string.IsNullOrEmpty(_panels.CurrentPanel)
             || _mouseCapturePausedByEscape
             || _hud.StatusOverlay.IsRespawnVisible
@@ -367,7 +404,8 @@ public partial class AppRoot : Control
         {
             return false;
         }
-        if (_hud.IsLayoutEditMode
+        if (IsQuitConfirmationOpen
+            || _hud.IsLayoutEditMode
             || !string.IsNullOrEmpty(_panels.CurrentPanel)
             || !Commands.IsLiveTransport
             || _mouseCapturePausedByEscape
@@ -423,6 +461,11 @@ public partial class AppRoot : Control
             {
                 DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
             }
+            var desiredVsync = cfg.VSync ? DisplayServer.VSyncMode.Enabled : DisplayServer.VSyncMode.Disabled;
+            if (DisplayServer.WindowGetVsyncMode() != desiredVsync)
+            {
+                DisplayServer.WindowSetVsyncMode(desiredVsync);
+            }
         }
         if (AudioServer.BusCount > 0)
         {
@@ -444,10 +487,17 @@ public partial class AppRoot : Control
     {
         Peripherals = new PeripheralHub(Bus, _dispatcher);
         _subscriptions.Add(Bus.Subscribe<PeripheralConnectionChangedEvent>(e =>
-            Store.AppendSystemEvent($"外设 {e.PeripheralId} {(e.Connected ? "已连接" : "已断开")}")));
+        {
+            Store.AppendSystemEvent($"外设 {e.PeripheralId} {(e.Connected ? "已连接" : "已断开")}");
+            Store.SetModuleState("custom_controller", e.Connected ? ModuleConnectionState.Online : ModuleConnectionState.Offline);
+        }));
         _subscriptions.Add(Bus.Subscribe<PeripheralFaultEvent>(e =>
             Store.AppendSystemEvent($"外设 {e.PeripheralId}：{e.Message}")));
-        _subscriptions.Add(Bus.Subscribe<PeripheralInputReceivedEvent>(e => _inputBridge?.EnqueuePeripheralInput(e)));
+        _subscriptions.Add(Bus.Subscribe<PeripheralInputReceivedEvent>(e =>
+        {
+            Store.SetModuleState("custom_controller", ModuleConnectionState.Online);
+            _inputBridge?.EnqueuePeripheralInput(e);
+        }));
         Peripherals.StartAll();
     }
 
@@ -614,5 +664,89 @@ public partial class AppRoot : Control
         }
         _toast.Text = string.Empty;
         UiMotion.Dismiss(_toast);
+    }
+
+    private void ShowQuitConfirmation()
+    {
+        if (IsQuitConfirmationOpen || !IsInsideTree())
+        {
+            return;
+        }
+
+        _hotkeyRouter?.ReleaseHeldPanels();
+        var blocker = new ColorRect
+        {
+            Name = "QuitConfirmBlocker",
+            Color = new Color(0.02f, 0.03f, 0.045f, 0.82f),
+            MouseFilter = MouseFilterEnum.Stop,
+            ZIndex = 100,
+        };
+        AddChild(blocker);
+        blocker.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _quitDialog = blocker;
+
+        var viewportSize = GetViewportRect().Size;
+        var boxWidth = MathF.Min(MathF.Max(viewportSize.X - 48f, 360f), 540f);
+        const float boxHeight = 220f;
+        var box = UiKit.CreatePanel(
+            blocker,
+            new Rect2((viewportSize.X - boxWidth) * 0.5f, (viewportSize.Y - boxHeight) * 0.5f, boxWidth, boxHeight),
+            new Color(0.04f, 0.055f, 0.08f, 1f));
+
+        var stripe = new ColorRect
+        {
+            Color = UiKit.Gold,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        box.AddChild(stripe);
+        UiKit.SetRect(stripe, 0f, 0f, boxWidth, 3f);
+
+        UiKit.CreateLabel(box, "退出确认", new Rect2(22f, 14f, boxWidth - 44f, 30f), 22, UiKit.Gold);
+        var promptText = Store?.State.IsLiveMode == true && Store.State.IsConnected
+            ? "确认退出 RoboMaster 自定义终端？\n当前已连接裁判系统，退出将中断操控与遥测接收。"
+            : "确认退出 RoboMaster 自定义终端？";
+        var prompt = UiKit.CreateLabel(box, promptText, new Rect2(22f, 54f, boxWidth - 44f, 88f), 17, UiKit.Text);
+        prompt.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+
+        var btnWidth = (boxWidth - 56f) * 0.5f;
+        var cancelBtn = UiKit.CreateButton(box, "取消 (Esc)", new Rect2(22f, 158f, btnWidth, 42f), DismissQuitConfirmation);
+        cancelBtn.FocusMode = FocusModeEnum.All;
+
+        var confirmBtn = UiKit.CreateButton(box, "确认退出", new Rect2(34f + btnWidth, 158f, btnWidth, 42f), ConfirmQuit);
+        confirmBtn.FocusMode = FocusModeEnum.All;
+        var dangerBg = new Color(0.28f, 0.10f, 0.11f, 0.96f);
+        var dangerHover = new Color(0.36f, 0.13f, 0.14f, 1f);
+        var dangerRail = new Color(0.90f, 0.36f, 0.34f);
+        confirmBtn.AddThemeStyleboxOverride("normal", UiKit.CreateButtonStyle(dangerBg, dangerRail));
+        confirmBtn.AddThemeStyleboxOverride("hover", UiKit.CreateButtonStyle(dangerHover, dangerRail));
+        confirmBtn.AddThemeStyleboxOverride("pressed", UiKit.CreateButtonStyle(dangerBg.Darkened(0.2f), dangerRail));
+
+        UiMotion.AttachButtons(blocker);
+        UiMotion.Present(box);
+        SyncMouseCaptureMode();
+        cancelBtn.GrabFocus();
+    }
+
+    private void DismissQuitConfirmation()
+    {
+        if (_quitDialog is not null && IsInstanceValid(_quitDialog))
+        {
+            _quitDialog.Hide();
+            _quitDialog.QueueFree();
+        }
+        _quitDialog = null;
+        if (IsInsideTree())
+        {
+            SyncMouseCaptureMode();
+        }
+    }
+
+    private void ConfirmQuit()
+    {
+        DismissQuitConfirmation();
+        if (IsInsideTree())
+        {
+            GetTree().Quit();
+        }
     }
 }

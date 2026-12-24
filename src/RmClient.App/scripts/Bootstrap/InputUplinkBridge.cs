@@ -62,11 +62,19 @@ public sealed class InputUplinkBridge : IDisposable
     public string ActiveKeySummary { get; private set; } = "—";
 
     public static float ComputeSensitivityScale(float sensitivity) =>
-        Math.Clamp(sensitivity, 0f, 100f) / 50f;
+        float.IsFinite(sensitivity)
+            ? Math.Clamp(sensitivity, UserSettingsData.MinSensitivity, UserSettingsData.MaxSensitivity) / 50f
+            : 36f / 50f;
+
+    private bool AllowKeyboardMouseUplink =>
+        !string.Equals(_settings.Current.ControlSource, UserSettingsData.ControlSourcePeripheralOnly, StringComparison.Ordinal);
+
+    private bool AllowPeripheralUplink =>
+        !string.Equals(_settings.Current.ControlSource, UserSettingsData.ControlSourceKeyboardMouseOnly, StringComparison.Ordinal);
 
     public void OnInputEvent(InputEvent @event, bool combatInputAllowed)
     {
-        if (_disposed || !combatInputAllowed || !_commands.IsLiveTransport)
+        if (_disposed || !combatInputAllowed || !_commands.IsLiveTransport || !AllowKeyboardMouseUplink)
         {
             return;
         }
@@ -112,7 +120,7 @@ public sealed class InputUplinkBridge : IDisposable
 
     public void EnqueuePeripheralInput(PeripheralInputReceivedEvent e)
     {
-        if (_disposed || IsSuppressed || !_commands.IsLiveTransport || string.IsNullOrWhiteSpace(e.Channel))
+        if (_disposed || IsSuppressed || !_commands.IsLiveTransport || !AllowPeripheralUplink || string.IsNullOrWhiteSpace(e.Channel))
         {
             return;
         }
@@ -196,8 +204,31 @@ public sealed class InputUplinkBridge : IDisposable
         }
         else
         {
-            FlushKeyboardMouse();
-            FlushPeripheralQueue();
+            if (AllowKeyboardMouseUplink)
+            {
+                FlushKeyboardMouse();
+            }
+            else
+            {
+                ClearPendingMouseAndButtons();
+                if (_heldInputSent && _releaseFramesRemaining == 0)
+                {
+                    _releaseFramesRemaining = ReleaseBurstFrames;
+                }
+                if (_releaseFramesRemaining > 0)
+                {
+                    SendReleaseFrame();
+                }
+            }
+
+            if (AllowPeripheralUplink)
+            {
+                FlushPeripheralQueue();
+            }
+            else
+            {
+                _peripheralQueue.Clear();
+            }
         }
     }
 

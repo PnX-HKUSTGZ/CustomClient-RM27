@@ -17,7 +17,7 @@ public partial class HelpPanel : TerminalPanel
         string[] keys =
         {
             "P", "Tab（按住）", "~（按住）", "O / I", "M", "A / B / I",
-            "H → 1/2/3", "U / J", "Y / F1", "F12", "Esc", "右键",
+            "H → 1/2/3", "U → J", "Y / F1", "F12", "Esc", "右键",
         };
         string[] descriptions =
         {
@@ -26,12 +26,12 @@ public partial class HelpPanel : TerminalPanel
             "模块状态与伤害统计",
             "17 mm / 42 mm 补弹，二次确认",
             "战术地图与哨兵战术支援",
-            "地图激活时：进攻 / 防守 / 警戒（其他字母自定义）",
+            "地图标点：进攻 / 防守 / 警戒（支持自定义字母标点）",
             "远程兑换（1 补血 / 2 17mm / 3 42mm，2.5s 连按两次确认）与重装装配",
-            "能量机关 / 指挥手飞镖操控（J 切换目标）",
+            "能量机关 / 飞镖操控（J 切目标，F 开关闸门，L 发射）",
             "待复活时：免费复活 (Y) / 金币立即复活 (F1)",
             "显示帮助，松开后关闭",
-            "关闭当前面板或取消确认弹窗",
+            "关闭当前面板、取消弹窗或释放鼠标（关闭窗口将二次确认）",
             "地图内撤回最近标记（仅本地显示）",
         };
 
@@ -77,7 +77,7 @@ public partial class HelpPanel : TerminalPanel
         _keyLabels[3].Text = $"{K("supply17", "O")} / {K("supply42", "I")}";
         _keyLabels[4].Text = K("map", "M");
         _keyLabels[6].Text = $"{K("exchange", "H")} → 1/2/3";
-        _keyLabels[7].Text = $"{K("rune", "U")} / J";
+        _keyLabels[7].Text = $"{K("rune", "U")} → J";
         _keyLabels[9].Text = K("help", "F12");
         if (_macrosLabel is not null)
         {

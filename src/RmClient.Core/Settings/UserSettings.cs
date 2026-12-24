@@ -83,6 +83,12 @@ public sealed class UserSettingsData
 {
     public const int MinInputUplinkHz = 10;
     public const int MaxInputUplinkHz = 75;
+    public const float MinSensitivity = 1f;
+    public const float MaxSensitivity = 100f;
+    public const string ControlSourceHybrid = "自定义终端";
+    public const string ControlSourceHybridAlias = "键鼠+外设";
+    public const string ControlSourceKeyboardMouseOnly = "仅键鼠";
+    public const string ControlSourcePeripheralOnly = "仅自定义控制器";
     public const int DefaultCommanderVideoPort = 3335;
     public const string VehicleSlotOverridePrefix = "vehicle_slot_override.";
     public const string CustomHotkeyPrefix = "custom_hotkey.";
@@ -124,6 +130,13 @@ public sealed class UserSettingsData
     public static readonly string[] ValidVideoDecoders = { "auto", "cuda", "vaapi", "d3d11va", "software" };
     public static readonly string[] ValidVideoTransfers = { "auto", "yuv", "rgba", "gpu" };
     public static readonly string[] ValidRadarWireFormats = { "nested", "flat" };
+    public static readonly string[] ValidControlSources =
+    {
+        ControlSourceHybrid,
+        ControlSourceHybridAlias,
+        ControlSourceKeyboardMouseOnly,
+        ControlSourcePeripheralOnly,
+    };
 
     public static string ClientRoleToCode(ClientRole role) => role switch
     {
@@ -185,10 +198,12 @@ public sealed class UserSettingsData
     public float Sensitivity { get; set; } = 36f;
     public float Volume { get; set; } = 50f;
     public float EffectVolume { get; set; } = 50f;
+    public bool VoiceHintsEnabled { get; set; } = true;
     public int FpsLimit { get; set; } = 60;
+    public bool VSync { get; set; }
     public bool Fullscreen { get; set; }
     public bool ReverseVideo { get; set; }
-    public string ControlSource { get; set; } = "自定义终端";
+    public string ControlSource { get; set; } = ControlSourceHybrid;
 
     public bool VideoEnabled { get; set; } = true;
     public int StandardVideoPort { get; set; } = 3334;
@@ -405,10 +420,12 @@ public sealed class UserSettingsData
         Sensitivity = 36f;
         Volume = 50f;
         EffectVolume = 50f;
+        VoiceHintsEnabled = true;
         FpsLimit = 60;
+        VSync = false;
         Fullscreen = false;
         ReverseVideo = false;
-        ControlSource = "自定义终端";
+        ControlSource = ControlSourceHybrid;
         UseCommanderVideo = false;
 
         CustomStreamEnabled = true;
@@ -462,21 +479,15 @@ public sealed class UserSettingsData
         ShowMinimap = ReadBool(raw, "show_minimap", ShowMinimap);
         MinimapCollapsed = ReadBool(raw, "minimap_collapsed", MinimapCollapsed);
         ShowCustomUi = ReadBool(raw, "show_custom_ui", ShowCustomUi);
-        Sensitivity = ReadFloat(raw, "sensitivity", Sensitivity, 0f, 100f);
+        Sensitivity = ReadFloat(raw, "sensitivity", Sensitivity, MinSensitivity, MaxSensitivity);
         Volume = ReadFloat(raw, "volume", Volume, 0f, 100f);
         EffectVolume = ReadFloat(raw, "effect_volume", EffectVolume, 0f, 100f);
+        VoiceHintsEnabled = ReadBool(raw, "voice_hints_enabled", VoiceHintsEnabled);
         FpsLimit = ReadInt(raw, "fps_limit", FpsLimit, 0, 1000);
+        VSync = ReadBool(raw, "vsync", VSync);
         Fullscreen = ReadBool(raw, "fullscreen", Fullscreen);
         ReverseVideo = ReadBool(raw, "reverse_video", ReverseVideo);
-
-        if (raw.TryGetValue("control_source", out var sourceObj) && sourceObj is string sourceRaw)
-        {
-            var trimmed = sourceRaw.Trim();
-            if (trimmed.Length > 0 && trimmed.Length <= 64)
-            {
-                ControlSource = trimmed;
-            }
-        }
+        ControlSource = ReadChoice(raw, "control_source", ControlSource, ValidControlSources);
 
         VideoEnabled = ReadBool(raw, "video_enabled", VideoEnabled);
         CommanderVideoPort = ReadPort(raw, "commander_video_port", CommanderVideoPort);
@@ -584,13 +595,15 @@ public sealed class UserSettingsData
             ["show_minimap"] = ShowMinimap,
             ["minimap_collapsed"] = MinimapCollapsed,
             ["show_custom_ui"] = ShowCustomUi,
-            ["sensitivity"] = SanitizeFloat(Sensitivity, 36f, 0f, 100f),
+            ["sensitivity"] = SanitizeFloat(Sensitivity, 36f, MinSensitivity, MaxSensitivity),
             ["volume"] = SanitizeFloat(Volume, 50f, 0f, 100f),
             ["effect_volume"] = SanitizeFloat(EffectVolume, 50f, 0f, 100f),
+            ["voice_hints_enabled"] = VoiceHintsEnabled,
             ["fps_limit"] = Math.Clamp(FpsLimit, 0, 1000),
+            ["vsync"] = VSync,
             ["fullscreen"] = Fullscreen,
             ["reverse_video"] = ReverseVideo,
-            ["control_source"] = ControlSource,
+            ["control_source"] = ValidControlSources.Contains(ControlSource, StringComparer.Ordinal) ? ControlSource : ControlSourceHybrid,
             ["video_enabled"] = VideoEnabled,
             ["video_port"] = VideoPort,
             ["standard_video_port"] = StandardVideoPort,

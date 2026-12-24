@@ -485,9 +485,9 @@ public partial class SettingsPanel : TerminalPanel
 
     private void OnRequestResetAll()
     {
-        if (Store is not null && Store.State.IsLiveMode && Store.State.CurrentStage > 1)
+        if (Store is not null && Store.State.IsLiveMode && Store.State.CurrentStage > 2)
         {
-            SetFeedback("仅可在自由阶段或准备阶段使用一键重置。", isError: true);
+            SetFeedback("仅可在自由、准备或 15s 自检阶段使用一键重置。", isError: true);
             return;
         }
         AskConfirmation("确认一键重置界面、热键、HUD 布局与性能体系？（保留网络与图传配置）", ExecuteResetAll, confirmText: "确认重置");
@@ -504,17 +504,27 @@ public partial class SettingsPanel : TerminalPanel
         Settings.NotifyChanged();
         FlushSave(force: true);
         ClearRequested?.Invoke();
-        var isInfantry = Store?.State.ActiveRobotId is 3 or 4 or 5 or 103 or 104 or 105;
-        var canDispatchPerf = isInfantry && (Store is null || !Store.State.IsLiveMode || Store.State.IsConnected);
-        var perfApplied = canDispatchPerf && _matchPage.ApplyPerformance(new PerformanceSelectionState(1, 1, 0));
+        var activeId = Store?.State.ActiveRobotId ?? 0;
+        var localId = activeId >= 100 ? activeId - 100 : activeId;
+        var isInfantry = localId is 3 or 4 or 5;
+        var isHeavy = localId == 1;
+        var hasPerfProfile = isInfantry || isHeavy;
+        var canDispatchPerf = hasPerfProfile && (Store is null || !Store.State.IsLiveMode || Store.State.IsConnected);
+        var sentryControl = (Store is { State.IsLiveMode: true } && Store.State.CurrentStage > 1)
+            ? Store.State.PerformanceSelection.SentryControl
+            : 0;
+        var defaultPerf = isHeavy
+            ? new PerformanceSelectionState(1, 0, sentryControl)
+            : new PerformanceSelectionState(1, 1, sentryControl);
+        var perfApplied = canDispatchPerf && _matchPage.ApplyPerformance(defaultPerf);
         RefreshIfReady();
         if (perfApplied)
         {
             SetFeedback("已一键重置界面、热键、HUD 布局与性能体系为默认值（保留网络与图传配置）。");
         }
-        else if (!isInfantry)
+        else if (!hasPerfProfile)
         {
-            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（当前非步兵，跳过性能体系下发；保留网络与图传配置）。");
+            SetFeedback("已一键重置界面、热键与 HUD 布局为默认值（当前非步兵/重装，跳过性能体系下发；保留网络与图传配置）。");
         }
         else if (!canDispatchPerf)
         {

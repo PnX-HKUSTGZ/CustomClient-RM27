@@ -96,7 +96,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         statusBox.AddChild(_loginStatusLabel);
 
         // Right card: Robot performance profile
-        var (_, right) = SettingsUiBuilder.CreateCard(columns, "机器人性能体系 · 官方", "【官方基础配置】仅在自由阶段或准备阶段可向裁判系统下发性能体系");
+        var (_, right) = SettingsUiBuilder.CreateCard(columns, "机器人性能体系 · 官方", "【官方基础配置】准备与 15s 自检阶段可修改发射/底盘体系，哨兵控制须在自检前设置");
 
         _perfStageHint = SettingsUiBuilder.CreateHintLabel(right, "当前处于准备阶段，可修改性能体系。", UiKit.Green);
 
@@ -154,24 +154,42 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         }
         _lastPerformanceSelection = perf;
 
-        var stageLocked = state.IsLiveMode && state.CurrentStage > 1;
+        var perfLocked = state.IsLiveMode && state.CurrentStage > 2;
+        var sentryLocked = state.IsLiveMode && state.CurrentStage > 1;
         var localId = state.ActiveRobotId >= 100 ? state.ActiveRobotId - 100 : state.ActiveRobotId;
         var isInfantry = localId is 3 or 4 or 5;
         var isHeavy = localId == 1;
         UpdatePerformanceProfileLabels(isHeavy);
 
-        _perfShooter.Disabled = stageLocked || (!isInfantry && !isHeavy);
-        _perfChassis.Disabled = stageLocked || !isInfantry;
-        _perfSentry.Disabled = stageLocked;
-        _perfStageHint.Text = stageLocked
-            ? "比赛已开始（阶段 > 1），裁判系统已锁定性能体系修改。"
-            : isInfantry
+        _perfShooter.Disabled = perfLocked || (!isInfantry && !isHeavy);
+        _perfChassis.Disabled = perfLocked || !isInfantry;
+        _perfSentry.Disabled = sentryLocked;
+        var canApplyAny = (!perfLocked && (isInfantry || isHeavy)) || !sentryLocked;
+
+        if (perfLocked)
+        {
+            _perfStageHint.Text = "比赛已进入倒计时/进行阶段（阶段 > 2），裁判系统已锁定全部性能体系与哨兵控制修改。";
+            _perfStageHint.AddThemeColorOverride("font_color", UiKit.Red);
+        }
+        else if (sentryLocked)
+        {
+            _perfStageHint.Text = isInfantry
+                ? "当前处于 15s 自检阶段，仍可修改步兵发射/底盘体系（哨兵控制模式已锁定）。"
+                : isHeavy
+                    ? "当前处于 15s 自检阶段，1 号重装仍可修改近战/远程体系（哨兵控制模式已锁定）。"
+                    : "当前处于 15s 自检阶段，哨兵控制模式已锁定，当前车型无其他可修改项。";
+            _perfStageHint.AddThemeColorOverride("font_color", (isInfantry || isHeavy) ? UiKit.Gold : UiKit.Red);
+        }
+        else
+        {
+            _perfStageHint.Text = isInfantry
                 ? "当前处于准备阶段，可下发步兵发射/底盘体系与哨兵控制模式。"
                 : isHeavy
                     ? "当前处于准备阶段，1 号重装可选择近战/远程优先体系与哨兵控制模式。"
                     : "非步兵/重装车型仅下发哨兵控制模式（发射与底盘保持不变）。";
-        _perfStageHint.AddThemeColorOverride("font_color", stageLocked ? UiKit.Red : (isInfantry || isHeavy ? UiKit.Green : UiKit.Gold));
-        _applyPerfButton.Disabled = stageLocked;
+            _perfStageHint.AddThemeColorOverride("font_color", (isInfantry || isHeavy) ? UiKit.Green : UiKit.Gold);
+        }
+        _applyPerfButton.Disabled = !canApplyAny;
     }
 
     private void PopulateRobots(MatchState state)
@@ -279,7 +297,10 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         var isInfantry = localId is 3 or 4 or 5;
         var isHeavy = localId == 1;
 
-        var sentry = Math.Clamp(_perfSentry.Selected, 0, 1);
+        var sentryLocked = state?.IsLiveMode == true && state.CurrentStage > 1;
+        var sentry = sentryLocked
+            ? state!.PerformanceSelection.SentryControl
+            : Math.Clamp(_perfSentry.Selected, 0, 1);
         if (isInfantry)
         {
             var shooter = Math.Clamp(_perfShooter.Selected, 0, 2);

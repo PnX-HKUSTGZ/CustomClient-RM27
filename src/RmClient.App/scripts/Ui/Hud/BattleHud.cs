@@ -57,6 +57,8 @@ public partial class BattleHud : Control
     public InputStatusWidget InputStatus { get; private set; } = null!;
     public FloatingEventBanner FloatingEvents { get; private set; } = null!;
     public FullScreenStatusOverlay StatusOverlay { get; private set; } = null!;
+    public BuffBarWidget BuffBar { get; private set; } = null!;
+    public DebugLogDrawer DebugLogs { get; private set; } = null!;
 
     private BeveledBar _redBaseBar = null!;
     private BeveledBar _blueBaseBar = null!;
@@ -95,6 +97,10 @@ public partial class BattleHud : Control
     private BeveledBar _expBar = null!;
     private Label _expLabel = null!;
     private Label _buffStrip = null!;
+    private StyleBoxFlat _combatBadgeIdle = null!;
+    private StyleBoxFlat _combatBadgeOutOfCombat = null!;
+    private StyleBoxFlat _combatBadgeInCombat = null!;
+    private StyleBoxFlat _combatBadgeDead = null!;
     private Button _exchangePrompt = null!;
     private Button _runePrompt = null!;
     private Label _exchangeCaption = null!;
@@ -395,8 +401,27 @@ public partial class BattleHud : Control
         };
         AddChild(_expBar);
 
+        BuffBar = new BuffBarWidget
+        {
+            Name = "BuffBarWidget",
+            Visible = false,
+            AnchorLeft = 0.5f,
+            AnchorRight = 0.5f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            OffsetLeft = -300f,
+            OffsetTop = -242f,
+            OffsetRight = 300f,
+            OffsetBottom = -210f,
+            GrowHorizontal = GrowDirection.Both,
+            GrowVertical = GrowDirection.Begin,
+        };
+        AddChild(BuffBar);
+
+        // Hidden text mirror kept for compatibility with diagnostics/self-tests inspecting LocalBuffStrip.
         _buffStrip = UiKit.CreateLabel(this, string.Empty, new Rect2(0f, 0f, 360f, 24f), 13, UiKit.Gold, HorizontalAlignment.Left);
         _buffStrip.Name = "LocalBuffStrip";
+        _buffStrip.Visible = false;
         _buffStrip.AnchorLeft = 0.5f;
         _buffStrip.AnchorRight = 0.5f;
         _buffStrip.AnchorTop = 1f;
@@ -405,6 +430,27 @@ public partial class BattleHud : Control
         _buffStrip.OffsetTop = -232f;
         _buffStrip.OffsetRight = 60f;
         _buffStrip.OffsetBottom = -208f;
+
+        DebugLogs = new DebugLogDrawer
+        {
+            Name = "DebugLogDrawer",
+            AnchorLeft = 0f,
+            AnchorRight = 0f,
+            AnchorTop = 1f,
+            AnchorBottom = 1f,
+            OffsetLeft = 376f,
+            OffsetTop = -258f,
+            OffsetRight = 512f,
+            OffsetBottom = -232f,
+            GrowVertical = GrowDirection.Begin,
+        };
+        AddChild(DebugLogs);
+
+        _combatBadgeIdle = CreateCombatBadgeStyle(UiKit.Muted, new Color(0.05f, 0.07f, 0.10f, 0.80f));
+        _combatBadgeOutOfCombat = CreateCombatBadgeStyle(UiKit.Green, new Color(0.06f, 0.16f, 0.12f, 0.90f));
+        _combatBadgeInCombat = CreateCombatBadgeStyle(UiKit.Gold, new Color(0.19f, 0.12f, 0.04f, 0.92f));
+        _combatBadgeDead = CreateCombatBadgeStyle(UiKit.Red, new Color(0.20f, 0.06f, 0.06f, 0.92f));
+        _combatState.AddThemeStyleboxOverride("normal", _combatBadgeOutOfCombat);
 
         _redZoneControl = CreateTopZoneControlLabel("RedZoneControl", -440f, -176f, HorizontalAlignment.Right);
         _blueZoneControl = CreateTopZoneControlLabel("BlueZoneControl", 176f, 440f, HorizontalAlignment.Left);
@@ -779,17 +825,13 @@ public partial class BattleHud : Control
             return;
         }
         var robot = _store.State.GetActiveRobot();
-        if (robot is null || robot.Buffs.Count == 0)
+        BuffBar.SetBuffs(robot?.Buffs);
+        _buffStrip.Text = BuffBar.SummaryText;
+        var localVisible = _settings?.Current.GetHudLayout(HudElementIds.LocalStatus).Visible ?? true;
+        if (!localVisible)
         {
-            _buffStrip.Text = string.Empty;
-            return;
+            BuffBar.Visible = false;
         }
-        var parts = new List<string>(robot.Buffs.Count);
-        foreach (var b in robot.Buffs)
-        {
-            parts.Add($"{DomainLabels.ToBuffDisplayName(b.BuffType)}{b.BuffLevel:+0;-0;0} ({b.LeftTimeSeconds}s)");
-        }
-        _buffStrip.Text = string.Join(" · ", parts);
     }
 
     private void RefreshBaseCombatStats()
@@ -1124,6 +1166,7 @@ public partial class BattleHud : Control
         {
             _combatState.Text = "◇  等待数据";
             SetFontColor(_combatState, UiKit.Muted);
+            _combatState.AddThemeStyleboxOverride("normal", _combatBadgeIdle);
             return;
         }
         if (robot.IsDead || state.IsPendingRespawn)
@@ -1131,20 +1174,23 @@ public partial class BattleHud : Control
             var progress = state.IsPendingRespawn && state.RespawnTotal > 0
                 ? $" ({state.RespawnProgress}/{state.RespawnTotal})"
                 : string.Empty;
-            _combatState.Text = $"◇  等待复活{progress}";
+            _combatState.Text = $"✕  等待复活{progress}";
             SetFontColor(_combatState, UiKit.Red);
+            _combatState.AddThemeStyleboxOverride("normal", _combatBadgeDead);
             return;
         }
         if (state.IsOutOfCombat)
         {
-            _combatState.Text = "◇  已脱战";
+            _combatState.Text = "●  已脱战";
             SetFontColor(_combatState, UiKit.Green);
+            _combatState.AddThemeStyleboxOverride("normal", _combatBadgeOutOfCombat);
         }
         else
         {
             var countdown = state.OutOfCombatCountdown > 0 ? $" {state.OutOfCombatCountdown}s" : string.Empty;
-            _combatState.Text = $"◆  交战中{countdown}";
+            _combatState.Text = $"▲  交战中{countdown}";
             SetFontColor(_combatState, UiKit.Gold);
+            _combatState.AddThemeStyleboxOverride("normal", _combatBadgeInCombat);
         }
     }
 
@@ -1248,13 +1294,15 @@ public partial class BattleHud : Control
         _layoutController.MarkDynamicVisibility(_localLevelLabel);
         _layoutController.MarkDynamicVisibility(_expLabel);
         _layoutController.MarkDynamicVisibility(_expBar);
+        _layoutController.MarkDynamicVisibility(_buffStrip);
+        _layoutController.MarkDynamicVisibility(BuffBar);
         _layoutController.RegisterZone(HudElementIds.LocalStatus, new Control?[]
         {
             Portrait,
             GetNodeOrNull<Control>("ActiveIdPlate"), _activeId, _localHealth, _ammo, _combatState,
             GetNodeOrNull<Control>("AmmoLabel"),
             _energyBar, _localHealthBar, _bufferText, _heatText, _bufferBar, _heatBar,
-            _localLevelLabel, _expLabel, _expBar, _buffStrip,
+            _localLevelLabel, _expLabel, _expBar, _buffStrip, BuffBar,
             GetNodeOrNull<Control>("ExchangePrompt"), GetNodeOrNull<Control>("RunePrompt"),
         });
 
@@ -1321,6 +1369,7 @@ public partial class BattleHud : Control
             RefreshFortressStatus();
         }
         RefreshActiveExperience();
+        RefreshActiveBuffs();
         _minimapDock.ApplySettings(_settings.Current);
         Crosshair.Visible = _settings.Current.ShowCrosshair;
         Crosshair.ShowHeatRing = _settings.Current.ShowCrosshairHeatRing;
@@ -1346,6 +1395,25 @@ public partial class BattleHud : Control
         }
         return string.Join("|", parts);
     }
+
+    private static StyleBoxFlat CreateCombatBadgeStyle(Color border, Color bg) => new()
+    {
+        BgColor = bg,
+        BorderColor = new Color(border, 0.85f),
+        BorderWidthLeft = 3,
+        BorderWidthTop = 1,
+        BorderWidthRight = 1,
+        BorderWidthBottom = 1,
+        CornerRadiusTopLeft = 3,
+        CornerRadiusTopRight = 3,
+        CornerRadiusBottomRight = 3,
+        CornerRadiusBottomLeft = 3,
+        ContentMarginLeft = 10,
+        ContentMarginRight = 10,
+        ContentMarginTop = 2,
+        ContentMarginBottom = 2,
+        AntiAliasing = false,
+    };
 
     private static void SetFontColor(Label label, Color color)
     {

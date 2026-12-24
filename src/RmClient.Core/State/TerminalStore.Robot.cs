@@ -368,7 +368,11 @@ public sealed partial class TerminalStore
             return;
         }
         var existingIndex = robot.Buffs.FindIndex(b => b.BuffType == buffType);
-        if (leftTimeSeconds <= 0)
+        var shouldRemove = buffLevel == 0
+            || (maxTimeSeconds > 0 && leftTimeSeconds <= 0)
+            || maxTimeSeconds < 0
+            || leftTimeSeconds < 0;
+        if (shouldRemove)
         {
             if (existingIndex < 0)
             {

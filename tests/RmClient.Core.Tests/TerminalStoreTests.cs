@@ -611,4 +611,50 @@ public sealed class TerminalStoreTests
             new System.Collections.Generic.Dictionary<string, string> { ["1.upper_left"] = "none" });
         Assert.Null(profile.UpperLeftWidgetId);
     }
+
+    [Fact]
+    public void UpdateRobotBuffRetainsPermanentBuffsAndRemovesExpiredOrZeroLevelBuffs()
+    {
+        var store = new TerminalStore();
+        var events = new System.Collections.Generic.List<RobotBuffUpdatedEvent>();
+        using var sub = store.Bus.Subscribe<RobotBuffUpdatedEvent>(events.Add);
+
+        // Permanent buff (maxTimeSeconds == 0, leftTimeSeconds == 0, buffLevel != 0) is retained and emits event.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 1, buffLevel: 50, maxTimeSeconds: 0, leftTimeSeconds: 0);
+        var buffs = store.State.GetActiveRobot()!.Buffs;
+        Assert.Single(buffs);
+        Assert.Equal(new RobotBuffEntry(1, 50, 0, 0), buffs[0]);
+        Assert.Single(events);
+
+        // Identical permanent buff update is deduplicated.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 1, buffLevel: 50, maxTimeSeconds: 0, leftTimeSeconds: 0);
+        Assert.Single(events);
+
+        // Timed buff coexists with permanent buff.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 2, buffLevel: 25, maxTimeSeconds: 30, leftTimeSeconds: 18);
+        Assert.Equal(2, buffs.Count);
+        Assert.Equal(2, events.Count);
+
+        // Timed buff expires when maxTimeSeconds > 0 and leftTimeSeconds <= 0.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 2, buffLevel: 25, maxTimeSeconds: 30, leftTimeSeconds: 0);
+        Assert.Single(buffs);
+        Assert.Equal(1, buffs[0].BuffType);
+        Assert.Equal(3, events.Count);
+
+        // Expiring an already-absent timed buff does not re-emit.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 2, buffLevel: 25, maxTimeSeconds: 30, leftTimeSeconds: 0);
+        Assert.Equal(3, events.Count);
+
+        // Permanent buff is removed when buffLevel == 0.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 1, buffLevel: 0, maxTimeSeconds: 0, leftTimeSeconds: 0);
+        Assert.Empty(buffs);
+        Assert.Equal(4, events.Count);
+
+        // Timed buff is also removed immediately when buffLevel == 0 even if leftTimeSeconds > 0.
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 5, buffLevel: 10, maxTimeSeconds: 20, leftTimeSeconds: 12);
+        Assert.Single(buffs);
+        store.UpdateRobotBuff(TeamSide.Red, 3, buffType: 5, buffLevel: 0, maxTimeSeconds: 20, leftTimeSeconds: 10);
+        Assert.Empty(buffs);
+        Assert.Equal(6, events.Count);
+    }
 }

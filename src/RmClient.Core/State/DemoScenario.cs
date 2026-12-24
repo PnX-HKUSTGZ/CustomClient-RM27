@@ -26,6 +26,8 @@ public static class DemoScenario
             RemainingSeconds = DurationSeconds,
             Red = CreateTeam(TeamSide.Red),
             Blue = CreateTeam(TeamSide.Blue),
+            IsOutOfCombat = false,
+            OutOfCombatCountdown = 10,
         };
 
         // Simulated HUD module states, not real hardware/driver detection.
@@ -63,7 +65,7 @@ public static class DemoScenario
                 ? RedPositions[i].Mirrored()
                 : RedPositions[i];
 
-            team.Robots.Add(new RobotState
+            var robot = new RobotState
             {
                 Id = id,
                 Title = LiveScenario.RobotTitle(id),
@@ -71,7 +73,14 @@ public static class DemoScenario
                 MaxHealth = maxHealth,
                 Health = maxHealth,
                 MapPosition = position,
-            });
+            };
+            if (id == 3)
+            {
+                // Pre-populate permanent (+50 attack) and timed (+25 defense) buffs for local HUD preview.
+                robot.Buffs.Add(new RobotBuffEntry(BuffType: 1, BuffLevel: 50, MaxTimeSeconds: 0, LeftTimeSeconds: 0));
+                robot.Buffs.Add(new RobotBuffEntry(BuffType: 2, BuffLevel: 25, MaxTimeSeconds: 30, LeftTimeSeconds: 24));
+            }
+            team.Robots.Add(robot);
         }
 
         return team;

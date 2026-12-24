@@ -14,7 +14,7 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
 {
     public override string PageId => "network";
     public override string NavTitle => "网络与多端";
-    public override string NavSubtitle => "MQTT、中继与协同权限";
+    public override string NavSubtitle => "官方 MQTT 与队内协同扩展";
 
     private CheckButton _mqttEnabled = null!;
     private LineEdit _mqttHost = null!;
@@ -54,7 +54,9 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
         AddChild(columns);
 
         // Left card: MQTT & Team Sync
-        var (_, left) = SettingsUiBuilder.CreateCard(columns, "MQTT 通信与跨车战术协同", "配置赛事服务器地址、雷达线格式及跨车协同通道");
+        var (_, left) = SettingsUiBuilder.CreateCard(columns, "MQTT 通信与跨车协同", "区分官方比赛服务器连接与队内格式兼容/跨车同步扩展");
+
+        SettingsUiBuilder.CreateSectionLabel(left, "官方基础配置 · 比赛服务器", UiKit.Cyan);
 
         _mqttEnabled = SettingsUiBuilder.CreateToggle(left, "启用 MQTT 实时通信", OnMqttEnabledToggled);
 
@@ -67,15 +69,17 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
         _mqttPort = SettingsUiBuilder.CreateLineEdit(mqttRow, "3333", () => ApplyMqttNetworkFields());
         _mqttPort.SizeFlagsStretchRatio = 0.3f;
 
+        SettingsUiBuilder.CreateSectionLabel(left, "队内自定义扩展 · 格式与跨车同步", UiKit.Gold);
+
         _mqttRadarFormat = SettingsUiBuilder.CreateChoice(
             left,
-            new[] { "雷达 · 嵌套 (默认)", "雷达 · 扁平 (Packed)" },
+            new[] { "嵌套格式（官方默认）", "扁平格式（旧版兼容）" },
             OnSelectRadarFormat);
-        SettingsUiBuilder.CreateLabeledRow(left, "雷达数据格式", _mqttRadarFormat, 124f);
+        SettingsUiBuilder.CreateLabeledRow(left, "雷达线格式", _mqttRadarFormat, 124f);
 
         _teamSyncMode = SettingsUiBuilder.CreateChoice(
             left,
-            new[] { "关闭 (Off)", "官方地图宏 (MapClick)", "训练场局域网 (LanHub)" },
+            new[] { "关闭", "官方地图标记 (MapClick)", "队内局域网 (LanHub)" },
             OnSelectTeamSyncMode);
         SettingsUiBuilder.CreateLabeledRow(left, "跨车战术协同", _teamSyncMode, 124f);
 
@@ -97,16 +101,16 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
         _lanHubPort.SizeFlagsStretchRatio = 0.3f;
         _lanHubIsHost = SettingsUiBuilder.CreateToggle(
             _lanHubGroup,
-            "本机作为训练场 LanHub 主机",
+            "本机作为队内 LanHub 主机",
             pressed => UpdateSetting(cfg => cfg.LanHubIsHost = pressed),
             fontSize: 15);
 
         // Right card: Multi-client relay & Commander permissions
-        var (_, right) = SettingsUiBuilder.CreateCard(columns, "多端协同与指挥手权限", "设置单机/主控/副屏中继拓扑以及全队广播权限");
+        var (_, right) = SettingsUiBuilder.CreateCard(columns, "多端中继与指挥手 · 队内扩展", "【队内自定义扩展】用于多屏观战调试与全队标记权限管控，不影响官方单机连接");
 
         _clientRoleChoice = SettingsUiBuilder.CreateChoice(
             right,
-            new[] { "单机独立 (Standalone)", "主控主机 (Primary)", "副屏从机 (Secondary)" },
+            new[] { "单机独立（默认）", "主控主机（转发遥测）", "副屏从机（接收转发）" },
             OnSelectClientRole);
         SettingsUiBuilder.CreateLabeledRow(right, "客户端角色", _clientRoleChoice, 112f);
 
@@ -146,7 +150,7 @@ public sealed partial class NetworkMultiClientSettingsPage : SettingsPageBase
 
         _isCommanderToggle = SettingsUiBuilder.CreateToggle(
             right,
-            "本机设为指挥手终端",
+            "本机设为队内指挥手终端",
             pressed => UpdateSetting(cfg => cfg.IsCommanderClient = pressed),
             fontSize: 16);
         _commanderOnlyBroadcastToggle = SettingsUiBuilder.CreateToggle(

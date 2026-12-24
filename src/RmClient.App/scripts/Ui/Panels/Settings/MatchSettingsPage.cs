@@ -14,7 +14,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
 {
     public override string PageId => "match";
     public override string NavTitle => "比赛与机器人";
-    public override string NavSubtitle => "阵营绑定与性能体系";
+    public override string NavSubtitle => "官方阵营绑定与性能体系";
 
     private OptionButton _teamChoice = null!;
     private OptionButton _robotChoice = null!;
@@ -54,7 +54,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         AddChild(columns);
 
         // Left card: Team & Robot binding
-        var (_, left) = SettingsUiBuilder.CreateCard(columns, "阵营与机器人绑定", "选择本机操控的阵营与机器人编号，并同步至本地/MQTT 会话");
+        var (_, left) = SettingsUiBuilder.CreateCard(columns, "阵营与机器人绑定 · 官方", "【官方基础配置】绑定本机操控的阵营与机器人编号，同步至本地或 MQTT 会话");
 
         var teamRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         teamRow.AddThemeConstantOverride("separation", 10);
@@ -94,7 +94,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         statusBox.AddChild(_loginStatusLabel);
 
         // Right card: Robot performance profile
-        var (_, right) = SettingsUiBuilder.CreateCard(columns, "机器人性能体系", "仅在自由阶段或准备阶段可向裁判系统下发体系选择");
+        var (_, right) = SettingsUiBuilder.CreateCard(columns, "机器人性能体系 · 官方", "【官方基础配置】仅在自由阶段或准备阶段可向裁判系统下发性能体系");
 
         _perfStageHint = SettingsUiBuilder.CreateHintLabel(right, "当前处于准备阶段，可修改性能体系。", UiKit.Green);
 
@@ -129,7 +129,7 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
         var cliMqttOverride = state.IsLiveMode && !cfg.MqttEnabled;
         _loginButton.Text = cfg.MqttEnabled ? "应用 MQTT 连接" : "应用连接 / 切换机器人";
         _modeHintLabel.Text = cliMqttOverride
-            ? "通信模式：命令行实时覆写（未写入本地开关）"
+            ? "通信模式：启动参数覆盖（未写入本地开关）"
             : cfg.MqttEnabled
                 ? $"通信模式：MQTT 实时 ({cfg.MqttHost}:{cfg.MqttPort})"
                 : "通信模式：未启用 MQTT";
@@ -137,8 +137,8 @@ public sealed partial class MatchSettingsPage : SettingsPageBase
 
         var teamLabel = state.ActiveTeam.ToDisplayTitle();
         var configSummary = cliMqttOverride
-            ? $"本地配置: {cfg.MqttHost}:{cfg.MqttPort} · ID {cfg.MqttClientId}（已由启动参数覆写）"
-            : $"Broker: {cfg.MqttHost}:{cfg.MqttPort} · ClientID: {cfg.MqttClientId}";
+            ? $"本地配置: {cfg.MqttHost}:{cfg.MqttPort} · 客户端 ID {cfg.MqttClientId}（已由启动参数覆盖）"
+            : $"MQTT 服务器: {cfg.MqttHost}:{cfg.MqttPort} · 客户端 ID: {cfg.MqttClientId}";
         UiKit.SetLabelText(
             _loginStatusLabel,
             $"{state.ConnectionLabel}\n{configSummary}\n当前：{teamLabel} {state.ActiveRobotId}号");

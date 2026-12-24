@@ -86,6 +86,7 @@ public sealed class DemoTelemetrySource : ITelemetrySource
         var elapsed = Math.Max(0, DemoScenario.DurationSeconds - nextSeconds);
         UpdateTeamTelemetry(state.Red, elapsed);
         UpdateTeamTelemetry(state.Blue, elapsed);
+        UpdateDemoCombatAndBuffs(state, elapsed);
         UpdateDemoInvincibility(state.Red);
         UpdateDemoInvincibility(state.Blue);
         PublishDemoCustomBlock(state.ActiveRobotId, elapsed);
@@ -96,6 +97,17 @@ public sealed class DemoTelemetrySource : ITelemetrySource
             _store.AppendSystemEvent("比赛倒计时结束。");
             Stop();
         }
+    }
+
+    private void UpdateDemoCombatAndBuffs(MatchState state, int elapsed)
+    {
+        var combatPhase = elapsed % 20;
+        var isOutOfCombat = combatPhase >= 10;
+        var countdown = isOutOfCombat ? 0 : 10 - combatPhase;
+        _store.UpdateRobotCombatState(isOutOfCombat, countdown, canRemoteHeal: isOutOfCombat, canRemoteAmmo: isOutOfCombat);
+
+        var defenseLeft = 30 - (elapsed % 30);
+        _store.UpdateRobotBuff(state.ActiveTeam, state.ActiveRobotId, buffType: 2, buffLevel: 25, maxTimeSeconds: 30, leftTimeSeconds: defenseLeft);
     }
 
     private void UpdateDemoInvincibility(TeamState team)

@@ -167,6 +167,9 @@ def main() -> int:
                     last_10hz = now
                     phase = state.tick * 0.15
                     state.heat = max(0.0, min(220.0, 50.0 + 35.0 * math.sin(phase)))
+                    combat_phase = state.tick % 20
+                    is_out_of_combat = combat_phase < 10
+                    out_of_combat_countdown = 0 if is_out_of_combat else (20 - combat_phase)
                     srv.send("RobotDynamicStatus", {
                         "current_health": state.health,
                         "current_heat": round(state.heat, 1),
@@ -177,10 +180,10 @@ def main() -> int:
                         "experience_for_upgrade": 300,
                         "total_projectiles_fired": 64 + (state.tick // 5),
                         "remaining_ammo": state.ammo,
-                        "is_out_of_combat": False,
-                        "out_of_combat_countdown": 0,
-                        "can_remote_heal": True,
-                        "can_remote_ammo": True,
+                        "is_out_of_combat": is_out_of_combat,
+                        "out_of_combat_countdown": out_of_combat_countdown,
+                        "can_remote_heal": is_out_of_combat,
+                        "can_remote_ammo": is_out_of_combat,
                     })
 
                 if now - last_5hz >= 0.2:
@@ -293,8 +296,25 @@ def main() -> int:
                         "chassis": state.chassis_level,
                         "sentry_control": state.sentry_mode,
                     })
+                    srv.send("Buff", {
+                        "robot_id": 3,
+                        "buff_type": 2,
+                        "buff_level": 25,
+                        "buff_max_time": 30,
+                        "buff_left_time": 30 - (state.tick % 30),
+                    })
+                    srv.send("Buff", {
+                        "robot_id": 3,
+                        "buff_type": 1,
+                        "buff_level": 50,
+                        "buff_max_time": 0,
+                        "buff_left_time": 0,
+                    })
                     if state.tick % 4 == 1:
                         srv.send("Event", {"event_id": 1, "param": f"sim_tick_{state.tick}"})
+                    if state.tick % 6 == 3:
+                        gate_param = "开启" if (state.tick // 6) % 2 == 0 else "关闭"
+                        srv.send("Event", {"event_id": 10, "param": gate_param})
 
             time.sleep(0.05)
     finally:

@@ -15,7 +15,7 @@ public sealed partial class ControlsInterfaceSettingsPage : SettingsPageBase
 
     public override string PageId => "controls";
     public override string NavTitle => "操控与界面";
-    public override string NavSubtitle => "灵敏度、音量与 HUD 开关";
+    public override string NavSubtitle => "官方操控参数与界面显隐";
 
     private HSlider _sensitivitySlider = null!;
     private Label _sensitivityValue = null!;
@@ -47,7 +47,7 @@ public sealed partial class ControlsInterfaceSettingsPage : SettingsPageBase
         AddChild(columns);
 
         // Left card: Controls & display
-        var (_, left) = SettingsUiBuilder.CreateCard(columns, "操控与画面", "调整键鼠灵敏度、音量平衡与显示输出参数");
+        var (_, left) = SettingsUiBuilder.CreateCard(columns, "操控与画面 · 官方基础", "【官方基础配置】调整键鼠灵敏度、音量与显示输出参数");
 
         (_sensitivitySlider, _sensitivityValue) = SettingsUiBuilder.CreateSliderRow(
             left, "控制灵敏度", 0f, 100f, 1f, string.Empty,
@@ -79,7 +79,9 @@ public sealed partial class ControlsInterfaceSettingsPage : SettingsPageBase
         SettingsUiBuilder.CreateLabeledRow(left, "帧率上限", _fps, 108f);
 
         // Right card: HUD & Custom UI
-        var (_, right) = SettingsUiBuilder.CreateCard(columns, "HUD 显示与自定义 UI", "控制准心、小地图与车端自定义图层的实时显隐");
+        var (_, right) = SettingsUiBuilder.CreateCard(columns, "HUD 显示与车端图层", "【混合配置】准心与小地图属官方基础显示，自定义 UI 属队内车端扩展");
+
+        SettingsUiBuilder.CreateSectionLabel(right, "官方基础 HUD", UiKit.Cyan);
 
         _showCrosshair = SettingsUiBuilder.CreateToggle(right, "显示准心", OnCrosshairToggled);
         _showCrosshairHeatRing = SettingsUiBuilder.CreateToggle(
@@ -97,10 +99,13 @@ public sealed partial class ControlsInterfaceSettingsPage : SettingsPageBase
             });
         });
 
+        SettingsUiBuilder.CreateSectionLabel(right, "队内自定义扩展", UiKit.Gold);
+
         _showCustomUi = SettingsUiBuilder.CreateToggle(
             right,
-            "显示自定义 UI",
+            "显示自定义 UI 图层",
             pressed => UpdateSetting(cfg => cfg.ShowCustomUi = pressed));
+        SettingsUiBuilder.CreateHintLabel(right, "叠加显示车端自定义字节块或调试脚本绘制的图形。");
 
         var spacer = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
         right.AddChild(spacer);
